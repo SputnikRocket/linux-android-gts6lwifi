@@ -5,7 +5,7 @@
 #include <linux/types.h>
 
 #define ANA38401_DIMMING_LEVELS		65
-#define ANA38401_DIMMING_GAMMA_LEN	33
+#define ANA38401_DIMMING_GAMMA_LEN	33	/* 11 bytes for each colour */
 
 struct ana38401_level {
 	u16 cd;		/* luminance */
@@ -15,8 +15,11 @@ struct ana38401_level {
 
 extern const struct ana38401_level ana38401_levels[ANA38401_DIMMING_LEVELS];
 
-/* The gamma register for each level, from the 33 bytes of the MTP */
+/* The gamma at 360 nits, from the panel's calibration: its 33 bytes of MTP */
+void ana38401_calibrated_gamma(const u8 *mtp, u8 *gamma);
+
+/* The gamma for each level, the top one as ana38401_calibrated_gamma()'s */
 int ana38401_dimming_gamma(const u8 *mtp,
-			   u8 (*gamma)[ANA38401_DIMMING_GAMMA_LEN]);
+			   u8 gamma[][ANA38401_DIMMING_GAMMA_LEN]);
 
 #endif

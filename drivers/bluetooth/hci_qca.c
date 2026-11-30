@@ -1839,9 +1839,9 @@ static int qca_regulator_init(struct hci_uart *hu)
 	}
 
 	/*
-	 * Where the circuit that decodes the power pulses also turns the
-	 * controller off while TX is held low, as it is while the port is
-	 * closed, reopening the port would undo the power-on pulse.
+	 * Where the circuit that decodes the power pulses can take the line
+	 * changes that come with closing the port as a power-off pulse,
+	 * reopening the port would undo the power-on pulse.
 	 */
 	if (qcadev->keep_uart_open)
 		return 0;

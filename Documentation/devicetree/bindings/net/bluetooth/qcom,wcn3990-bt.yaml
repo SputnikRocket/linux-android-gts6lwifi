@@ -39,10 +39,10 @@ properties:
   qcom,keep-uart-open:
     type: boolean
     description:
-      The board's circuit that decodes the power-on and power-off pulses on
-      the controller's UART RX line (the host's TX) also turns the
-      controller off while that line is held low, as it is while the host
-      closes the port. Keep the port open after the power-on pulse.
+      Keep the UART open from the power-on pulse on, rather than closing and
+      reopening it, for boards where the circuit that decodes the power
+      pulses on the controller's UART RX line (the host's TX) can take the
+      line changes that come with closing the port as a power-off pulse.
 
 required:
   - compatible

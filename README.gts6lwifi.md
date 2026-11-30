@@ -2,306 +2,386 @@
 
 This is the Android Common Kernel's `android-mainline` branch (Linux 7.3)
 ported to the Samsung Galaxy Tab S6 Wi-Fi, SM-T860 (`gts6lwifi`,
-Snapdragon 855 / SM8150). The Samsung 4.14 kernel in
+Snapdragon 855 / SM8150). Samsung's 4.14 kernel in
 [linux-samsung-gts6lwifi](https://github.com/SputnikRocket/linux-samsung-gts6lwifi)
 served as the hardware reference.
 
-> **Status: boots on hardware, to the Android 17 lock screen.** The
-> userspace this kernel is meant for is AOSP with mainline graphics
-> ([AOSP-android_device_samsung_gts6lwifi](https://github.com/SputnikRocket/AOSP-android_device_samsung_gts6lwifi)):
-> with it, the panel, the GPU (Mesa freedreno), storage (UFS, microSD), USB
-> (adb) and the touchscreen work.
-> [Debugging](#debugging) shows how to read a boot's log without a screen.
+Its userspace is AOSP (Android 17) with mainline graphics, from
+[AOSP-android_device_samsung_gts6lwifi](https://github.com/SputnikRocket/AOSP-android_device_samsung_gts6lwifi):
+that tree builds the boot image around this kernel and installs its
+modules. Everything Android needs for this hardware is on the vendor
+partition, so a generic system image (GSI) can run on it too.
 
-## What is in the tree
+## Status
 
-The first commit is an unmodified snapshot of
-`https://android.googlesource.com/kernel/common` `android-mainline`, commit
-`1836b19cdc0a`. The commits on top are the port:
-
-| Commit | What |
-|---|---|
-| `dt-bindings: arm: qcom,ids` / `soc: qcom: socinfo` | SoC ID 361 (SM8150P), which some SM-T860 board revisions use |
-| `dt-bindings: arm: qcom` | `samsung,gts6lwifi` compatible |
-| `arm64: dts: qcom: Add Samsung Galaxy Tab S6 Wi-Fi` | `sm8150-samsung-gts6lwifi.dts` (and the SM8150P variant) |
-| `...: Add a dtbo placeholder` | `sm8150-samsung-gts6lwifi-dtbo.dtso`, and the base DTBs are built with `-@` |
-| `ANDROID: arm64: configs: Add gts6lwifi fragment` | `arch/arm64/configs/gts6lwifi.config`, applied on top of `gki_defconfig` |
-| `drm/panel: Add Samsung AMSA05RB06` (+ binding) | driver for the AMOLED panel (Anapass ANA38401) |
-| `Input: add STMicroelectronics FTS1BA90A` (+ binding) | driver for the touchscreen |
-| `...: Enable the panel and touchscreen` | DSI/panel/touch nodes in the DT, plus the matching config |
-| `extcon: Add Silicon Mitus SM5705 MUIC` (+ binding) | connects the USB D+/D- lines, which the stock kernel leaves disconnected; the DT node and config follow |
-| `ANDROID: arm64: Raise COMMAND_LINE_SIZE to 4096` | the bootloader appends about 2000 characters, past the 2047 upstream keeps |
-| `ANDROID: usb: gadget: Skip the uevent hook for legacy gadgets` | the USB serial console build warned in `android_set_connected()` |
-| `ANDROID: soc: qcom: rpmh: Skip reads on SoCs that hang on them` | SM8150's RPMh never answers the regulator read-back that 7.3 added, which hung every RPMh regulator (and so storage, USB and the display) |
-| `ANDROID: misc: Add gts6lwifi boot diagnostics` | optional timed restart into recovery that first saves the kernel log to the `debug` partition; the log also goes to Samsung's RAM log buffer |
-| `.github/workflows/build-kernel.yml` | builds `Image`, modules, `boot.img`, `dtbo.img` and a TWRP flashable zip |
-
-### Hardware support
+The tablet boots Android 17 (AOSP).
 
 | Block | State |
 |---|---|
-| CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs | described; drivers built in |
-| Memory map | Samsung's layout: TZ region, PIL carve-outs, TIMA/RKP, sec_debug, plog |
-| UFS (system), microSD | yes |
-| USB | USB 2.0 device mode (adb/MTP gadget). D+/D- run through the SM5705 MUIC, which `extcon-sm5705` connects to the USB PHY (no cable detection yet). The S2MM005 Type-C/PD chip has no mainline driver |
-| Display | yes: `panel-samsung-amsa05rb06` (Anapass ANA38401 DDI) on bonded DSI0/DSI1, command mode with the TE signal, 2560x1600@60 via the MSM DPU. Brightness 2–360 nits (`/sys/class/backlight`, in tenths of a nit above 2 nits: 0 is 2 nits, 3580 is 360). The bootloader splash is a `simple-framebuffer` until the MSM driver takes over |
-| Touchscreen | `fts1ba90a` (STM FTS1BA90A, Samsung firmware) on i2c17, 10 fingers |
-| Power / volume keys, cover hall sensor | yes |
-| Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0` |
-| Adreno 640 | enabled; needs firmware: `qcom/a630_sqe.fw` and `qcom/a640_gmu.bin` from linux-firmware, and the device-signed zap shader as `qcom/sm8150/samsung/gts6lwifi/a640_zap.mdt` |
-| ADSP / CDSP / SLPI | enabled; load `qcom/sm8150/samsung/gts6lwifi/*.mdt`, the stock firmware partition's (apnhlos) `image/` directory (the AOSP build links it there under `/vendor/firmware`) |
-| Modem | enabled; loads `qcom/sm8150/samsung/gts6lwifi-modem/modem.mdt`: the stock `modem` partition's `image/` directory, which the AOSP build copies there next to Samsung's `wlanmdsp.mbn`; rmtfs (read-only) and tqftpserv serve it |
-| Wi-Fi / BT (WCN3998) | enabled (ath10k_snoc, hci_qca); Wi-Fi needs the modem up (it runs the WLAN firmware), and ath10k's `firmware-5.bin` and `board.bin` (Samsung's `bdwlan.bin`); Bluetooth needs `qca/crbtfw21.tlv` and `qca/crnv21.bin`. CH0 (`vreg_l11c_3p3`) is fixed at 3.312 V, as stock |
-| ramoops | on Samsung's own ramoops region (0xc1300000, same layout as stock) |
-| S Pen (Wacom W90xx), audio, charger/fuel gauge, pogo keyboard, cameras | not yet: no mainline drivers |
+| CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works |
+| UFS (system, vendor, data), microSD | Works |
+| USB | USB 2.0 device mode (adb, MTP); see [USB](#usb) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness and Samsung's smart dimming; see [Display](#display) |
+| GPU: Adreno 640 | Works (Mesa freedreno and turnip in userspace) |
+| Touchscreen: STM FTS1BA90A | Works, 10 fingers |
+| Power and volume keys, cover hall sensor | Work |
+| ADSP, CDSP, SLPI, modem | Start; see [Remote processors](#remote-processors). The modem sometimes restarts every 40 s at boot |
+| Wi-Fi: WCN3998 (ath10k) | Station, hotspot on 2.4 GHz, Wi-Fi Direct work. The WLAN firmware crashes when the station leaves a 5 GHz access point |
+| Bluetooth: WCN3998 (hci_qca) | Works (A2DP tested). The fix for Bluetooth at boot (from CI run 67) still has to be tested on the tablet |
+| Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 |
+| S Pen (Wacom W90xx), audio, charger and fuel gauge (SM5705), USB-C/PD (S2MM005), cameras, pogo keyboard | Not yet: no mainline drivers |
 
-## How the bootloader handles this image (and what to flash)
+## What is in the tree
 
-The SM-T860 boots with Qualcomm's ABL (LinuxLoader) as modified by Samsung.
-These are the facts the port depends on, checked against CodeLinaro's ABL
-sources (`QcomModulePkg/Library/BootLib`):
+The first commit imports the Android Common Kernel without history: the
+tree of `https://android.googlesource.com/kernel/common` `android-mainline`
+at commit `1836b19cdc0a` (7.3.0). The commits on top of it are the port:
 
-* **boot.img** is header v1 with an empty ramdisk, as on stock. The kernel is
-  an uncompressed `Image` behind the `UNCOMPRESSED_IMG` + size header, with the
-  base DTBs appended (`Image-dtb`). ABL finds the DTBs right after the Image.
-* **dtbo**. When the dtbo partition holds a valid DTBO image, ABL picks the
-  appended DTB by SoC ID. It must then find an overlay for the board in the
-  dtbo partition and apply it, or it refuses to boot. Samsung's stock overlays
-  target downstream labels the mainline DTB does not have, so **flash the
-  `dtbo.img` from this build together with `boot.img`**. Its single no-op
-  overlay matches every board revision (`qcom,board-id = <8 0>`). It was
-  checked with ABL's own libufdt against both base DTBs.
-* **root filesystem**. This is a system-as-root device that launched with
-  Android 9. ABL appends `skip_initramfs rootwait ro init=/init`, and libavb
-  supplies `root=`. With verification **enabled**, libavb emits a legacy `dm=`
-  verity table that only Android's old 4.x kernels understand. With
-  verification **disabled** it passes `root=PARTUUID=<system>`, which mainline
-  mounts directly. So **vbmeta must have verification disabled**, for example
-  a vbmeta image made with
-  `avbtool make_vbmeta_image --flags 2 --padding_size 4096 --output vbmeta.img`.
-* The kernel runtime size must fit below the DTB load address (about 84 MiB on
-  SM8150), and boot.img must fit the 64 MiB boot partition. The workflow prints
-  both sizes.
+| Where | What |
+|---|---|
+| `arch/arm64/boot/dts/qcom/sm8150-samsung-gts6lwifi.dts` | The board, from Samsung's device tree; `sm8150p-samsung-gts6lwifi.dts` for the board revisions with an SM8150P (SoC ID 361) |
+| `arch/arm64/boot/dts/qcom/sm8150-samsung-gts6lwifi-dtbo.dtso` | The overlay for the dtbo partition, which the bootloader requires (see [Boot](#boot)) |
+| `arch/arm64/configs/gts6lwifi.config` | The config, on top of `gki_defconfig` |
+| `drivers/gpu/drm/panel/panel-samsung-amsa05rb06-*` | The panel driver, and Samsung's smart dimming |
+| `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver |
+| `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC, which connects USB's data lines |
+| `drivers/gpu/drm/msm/` | The DSI host defers its continuous clock where the DT asks (`qcom,defer-continuous-clock`); the DPU turns off autorefresh on every interface of a bonded command mode panel, not only the master's |
+| `drivers/soc/qcom/rpmh*.c`, `drivers/regulator/qcom-rpmh-regulator.c` | No RPMh reads on SM8150, where they hang (see [PMICs](#pmics-and-regulators)) |
+| `drivers/soc/qcom/socinfo.c`, `include/dt-bindings/arm/qcom,ids.h` | SoC ID 361, SM8150P |
+| `arch/arm64/include/uapi/asm/setup.h` | `COMMAND_LINE_SIZE` 4096 (see [Boot](#boot)) |
+| `drivers/misc/gts6lwifi-diag.c` | Boot diagnostics, for diagnostic builds only (see [Debugging](#debugging)) |
+| `drivers/net/wireless/ath/ath10k/` | Temporary switches to find what crashes the WLAN firmware on a 5 GHz disconnect |
+| `drivers/usb/gadget/` | For the USB serial console of diagnostic builds |
+| `Documentation/devicetree/bindings/` | Bindings for the panel, touchscreen and MUIC, the board's compatible and the DSI property |
+| `.github/` | The CI build |
 
-### Flashing
-
-1. The bootloader must be unlocked (OEM unlock), as for any custom kernel.
-2. Flash a vbmeta with verification disabled (see above).
-3. Flash the kernel from TWRP: download the `gts6lwifi-mainline-twrp-<run>`
-   artifact and flash the downloaded `.zip` as it is (Install, then select the
-   zip). Don't unpack it: the artifact *is* the flashable zip. The installer
-   checks that the device is an SM-T860, verifies the images' checksums, and
-   checks that they fit. It then copies the current `boot` and `dtbo`
-   partitions to `/sdcard/gts6lwifi-mainline-backup/<date>/` and flashes
-   `boot.img` and `dtbo.img`. It also warns if vbmeta still has verification
-   enabled. Leave TWRP's zip signature verification off, since the zip is
-   unsigned. The `boot-img` artifact has the same `boot.img` and `dtbo.img`,
-   for flashing them some other way.
-4. To go back, flash the backed-up (or stock) `boot.img` **and** `dtbo.img`,
-   for example from TWRP with Install > Install Image.
-
-Samsung's Android 12 vendor partition is built for its 4.14 kernel. Its HALs
-need downstream drivers (kgsl, sde, ion, qseecom, ...) that mainline does not
-have, so stock Android will not reach the UI. Plan on a GSI with
-mainline-friendly HALs, or a Linux userspace.
+The new drivers, bindings and device trees pass `checkpatch.pl --strict`,
+`dt_binding_check` and `dtbs_check`.
 
 ## Building
 
 ### GitHub Actions
 
-Run **Actions → Build kernel + boot.img → Run workflow**. Inputs:
+Run **Actions > Build kernel > Run workflow**. It builds the kernel, the
+device trees and the modules, and uploads two artifacts:
+
+* `gts6lwifi-mainline-kernel-<run>`: `Image-dtb` (the kernel with the
+  device trees appended, as the bootloader wants it), `dtbo.img`, and
+  `Image`, the DTBs, the config, `System.map` and the build log.
+* `gts6lwifi-mainline-modules-<run>`: the modules, as a tarball of
+  `lib/modules/<release>/` (stripped and signed).
+
+For the AOSP build, take `Image-dtb`, `dtbo.img` and the modules from the
+**same run**: the modules' version magic holds the commit, and they are
+signed with a key made for that build, so they load only into its kernel.
+The AOSP tree's README says where to put them.
 
 | Input | Default | |
 |---|---|---|
-| `defconfig` | `gki_defconfig` | base config |
-| `config_fragments` | `gts6lwifi.config` | merged on top; the build fails if an option in a fragment does not stick |
-| `extra_config` | empty | one-off overrides, e.g. `CONFIG_SM_DISPCC_8250=y` |
-| `dtb_names` | both gts6lwifi DTBs | appended to the kernel |
-| `dtbo_name` | the placeholder | packaged as `dtbo.img` |
-| `cmdline` | empty (workflow default) | boot.img command line |
-| `display` | `msm` | `splash`: no MSM display driver, the splash stays up (diagnostic) |
-| `usb_console` | off | kernel console on a USB serial gadget (diagnostic) |
-| `reboot_to_recovery` | off | save the log to the `debug` partition and restart into TWRP after 30/60/120 s (diagnostic); also logs whether the panel's TE signal arrives (`gts6lwifi_diag.te_probe`) |
-| `display_test` | off | display bring-up (diagnostic): `drm_debug` (`drm.debug=0x02`), or one of the panel driver's bring-up switches (`panel_samsung_amsa05rb06.handover`, `.clock_noncontinuous`, `.stock_init`, see the driver) |
+| `defconfig` | `gki_defconfig` | The base config |
+| `config_fragments` | `gts6lwifi.config` | Merged on top. The build fails if an option in a fragment does not stick |
+| `extra_config` | empty | One-off overrides, e.g. `CONFIG_SM_DISPCC_8250=y` |
+| `dtb_names` | both gts6lwifi DTBs | Appended to the kernel |
+| `dtbo_name` | the gts6lwifi overlay | Packaged as `dtbo.img` |
+| `diagnostics` | off | Builds in the boot diagnostics (see [Debugging](#debugging)); artifacts get a `-diag` suffix |
 
 The build also fails if an RPMh regulator in a DTB asks for a voltage its
 hardware cannot make (`.github/scripts/check-rpmh-voltages.py`): the
-regulator core would then fail every regulator of that PMIC at boot, and
-with them storage, USB and the display, without a single visible error.
-That happened with LDO17A at 3.3 V (it steps 1.504 V + n * 8 mV).
+regulator core would fail all of that PMIC's regulators at boot, and
+storage, USB and the display with them, without a visible error.
 
-The toolchain is the AOSP clang that this ACK branch pins (`CLANG_VERSION` in
-`bazel/constants.scl`). It comes from `prebuilts/clang/host/linux-x86` on the
-`main-kernel` branch, as in ACK's own manifest, and is cached between runs.
-Artifacts: `kernel` (Image, Image-dtb, DTBs, config, System.map, build log),
-`modules`, `boot-img` (boot.img, dtbo.img, SHA256SUMS), and `twrp`.
-The `twrp` artifact is uploaded unpacked, so the zip GitHub serves for download
-is the TWRP flashable zip itself. Its installer is `.github/twrp/update-binary`.
+The toolchain is the AOSP clang this ACK branch pins (`CLANG_VERSION` in
+`bazel/constants.scl`), from `prebuilts/clang/host/linux-x86` on the
+`main-kernel` branch, cached between runs.
 
 ### Locally
 
 ```bash
-export PATH=/path/to/clang-r614150/bin:$PATH
+export PATH=/path/to/clang-<CLANG_VERSION>/bin:$PATH
+```
+
+```bash
 make O=out ARCH=arm64 LLVM=1 gki_defconfig gts6lwifi.config
+```
+
+```bash
 make O=out ARCH=arm64 LLVM=1 -j$(nproc) Image modules \
     qcom/sm8150-samsung-gts6lwifi.dtb qcom/sm8150p-samsung-gts6lwifi.dtb \
     qcom/sm8150-samsung-gts6lwifi-dtbo.dtbo
 ```
 
-Packaging into `Image-dtb`, `boot.img` and `dtbo.img` is the Python in the
-workflow's "Build kernel" and "Build boot.img and dtbo.img" steps. Host packages
-needed: `bc bison flex libssl-dev libelf-dev libdw-dev cpio kmod`, plus pahole
-1.26 or newer for BTF. Ubuntu 24.04's 1.25 fails on this kernel ("Reached the
-limit of per-CPU variables"). The workflow builds v1.30 from source.
+The workflow's Python makes `Image-dtb` and `dtbo.img` from those. Host
+packages: `bc bison flex libssl-dev libelf-dev libdw-dev cpio kmod`, and
+pahole 1.26 or newer for BTF (Ubuntu 24.04's 1.25 stops at "Reached the
+limit of per-CPU variables"; the workflow builds v1.30).
 
-### Config notes
+### The config
 
-* GKI builds binder and ashmem in Rust, which needs Kleaf's Rust toolchain.
-  Plain `make` builds use the C binder (with binderfs) and C ashmem, so the
-  result does not depend on the build machine. Every other `gki_defconfig`
-  option is unchanged.
-* `CONFIG_CMDLINE_FROM_BOOTLOADER` is set, so GKI's built-in command line
-  (including `arm64.no32bit_el0`) is ignored whenever the bootloader passes
-  one. Samsung's always does, so 32-bit apps keep working.
-* The bootloader reads only the boot image header's `cmdline` field, at most
-  511 bytes, and ignores `extra_cmdline`, where `mkbootimg` puts the rest of
-  a longer command line. The workflow refuses a longer one.
-* The command line's `clk_ignore_unused pd_ignore_unused` keeps the
-  bootloader's display pipeline (and with it the splash framebuffer) alive
-  until the MSM display driver takes over.
+* **Built in, or a module.** The boot image's ramdisk holds only Android's
+  first stage init, so whatever is needed to mount the partitions, and the
+  on-board devices that need no firmware, is built in. A driver that loads
+  firmware from `/vendor` when it probes is a module instead, which Android
+  loads from `/vendor/lib/modules` once `/vendor` is mounted: built in, it
+  probes long before that, and its firmware isn't there yet. The modules
+  for this hardware:
 
-## Panel and touchscreen notes
+  | Modules | Firmware they load |
+  |---|---|
+  | `qcom_q6v5_pas` (with `qcom_q6v5`, `qcom_common`, `qcom_pil_info`) | ADSP, CDSP, SLPI and modem |
+  | `cfg80211`, `mac80211`, `ath10k_snoc`, `ath10k_core`, `ath`, `libarc4` | `regulatory.db`; ath10k's `firmware-5.bin` and `board.bin` |
+  | `hci_uart` (with `btqca`) | The Bluetooth controller's firmware and NVM |
 
-Both drivers were written from Samsung's SM-T860 sources, and both work on
-the tablet.
+  The GPU's driver is built in, for the boot display: it loads the GPU's
+  firmware only when the GPU is first used.
+* GKI builds binder and ashmem in Rust, which needs Kleaf's Rust toolchain;
+  this config uses the C versions, so a plain `make` works anywhere.
+* Off: lockdep (which `gki_defconfig` turns on, and which slows every lock
+  down) and module symbol versions (this kernel only loads its own modules).
+* The kernel log is 2 MiB, so the early boot survives Android's first
+  SELinux messages.
+* `CONFIG_CMDLINE_FROM_BOOTLOADER`: GKI's built-in command line (with
+  `arm64.no32bit_el0`) is ignored, as the bootloader always passes one.
 
-* **Panel** (`drivers/gpu/drm/panel/panel-samsung-amsa05rb06-core.c`).
-  Power-up follows the Anapass sequence from the stock driver: supplies,
-  LP-11, reset for 70 ms, wait for TCON_RDY (GPIO 140), init in HS, and
-  Display On at least 220 ms after reset. The DDI needs the clock lane in
-  LP-11 until it signals TCON_RDY and the continuous HS clock from then on;
-  otherwise it raises its error flag after Display On, sends no TE and stays
-  dark. The MSM DSI host forces the clock lane into HS when it powers on,
-  before the panel is reset, so the DT sets `qcom,defer-continuous-clock` on
-  both DSI hosts: they start the continuous clock just before the first
-  command (the `msm.dsi_defer_hs_clock=1` parameter does the same for every
-  DSI host). Commands go over DSI0 only, so the DT bonds the links without
-  `qcom,sync-dual-dsi`. Global parameter writes are a short 0xb0 (offset) and
-  a long 0xb2 (value), the packet types Samsung's tables use. Brightness and
-  colour follow Samsung's driver: 1 s after the first power-on, the driver
-  reads the panel's factory calibration (MTP) and computes its gamma for each
-  of Samsung's 65 brightness levels with Samsung's smart dimming
-  (`panel-samsung-amsa05rb06-dimming.c`, Samsung's code, byte for byte the
-  same results), and sets each level's gamma, AOR and ELVSS; between two
-  levels it dims the brighter one with the AOR, as Samsung's S dimming does.
-  The backlight device counts in tenths of a nit above the 2 nit minimum, so
-  Android's brightness 0.0 is the dimmest on and the bottom of its slider
-  dims too; the AOR's resolution (one unit of the 404 in a frame is about
-  0.3 nits at low brightness) gives steps of at most 6% above 5 nits and
-  1.5% above 20.
-  Until then, and with `mtp_gamma=0`, it uses the placeholder gamma of
-  Samsung's init commands, which leaves the dark greys black. The DDI's colour
-  engine (mDNIe) gets the stock calibration's sRGB mode (`screen_mode`). HBM,
-  ACL and Samsung's per-panel white point correction are not implemented.
-* **Touchscreen** (`drivers/input/touchscreen/fts1ba90a.c`). The controller
-  reports in portrait coordinates (1600x2560), while the panel scans
-  landscape (2560x1600): `touchscreen-inverted-x` and
-  `touchscreen-swapped-x-y` in the `touchscreen@49` node turn the one into
-  the other (x = raw y, y = 1599 - raw x, from taps on the tablet's
-  corners). The driver force-calibrates
-  at probe, as the stock driver does, so don't touch the screen while it
-  boots.
+## Boot
+
+The SM-T860's bootloader is Qualcomm's ABL (LinuxLoader), as modified by
+Samsung. What the port depends on, checked against CodeLinaro's ABL sources
+(`QcomModulePkg/Library/BootLib`):
+
+* **The boot image** is header version 1. The kernel is an uncompressed
+  `Image` behind an `UNCOMPRESSED_IMG` header and its size, with the base
+  DTBs appended (`Image-dtb`). The bootloader picks the DTB by SoC ID
+  (SM8150, 339, or SM8150P, 361), accepting `qcom,board-id = <0 0>`.
+* **The dtbo partition** must hold an overlay for the board, which the
+  bootloader applies, or it refuses to boot. Samsung's overlays target
+  labels the mainline DTB doesn't have, so this tree's `dtbo.img` holds one
+  overlay that changes nothing and matches every board revision
+  (`qcom,board-id = <8 0>`). Its libufdt only applies an overlay with
+  `__fixups__` to a DTB with `__symbols__`, so the DTBs are built with `-@`.
+* **vbmeta** must have verification disabled. With it on, the bootloader
+  hands the kernel a legacy `dm=` verity table that only Android's 4.x
+  kernels understand.
+* **The command line**: the bootloader reads at most 511 bytes of the boot
+  image header's `cmdline`, and ignores `extra_cmdline`, where `mkbootimg`
+  puts the rest of a longer one. It then appends about 2000 characters of
+  its own (serial number, boot device, verified boot state, ...), past the
+  2047 an upstream arm64 kernel keeps: cut there, the rest of
+  `androidboot.*` was lost and a fragment went to init as an argument. So
+  `COMMAND_LINE_SIZE` is 4096 here.
+* **Restart reasons** ("reboot recovery", "reboot bootloader") go in the
+  PMIC's PON register (`mode-recovery`, `mode-bootloader` in the DT), but the
+  bootloader acts on them only after a warm reset. Mainline restarts with
+  PSCI `SYSTEM_RESET`, a cold one, unless `reboot=warm` is on the command
+  line (the AOSP build passes it), which makes it use `SYSTEM_RESET2`.
+* The kernel's runtime size must fit below where the bootloader loads the
+  DTB (about 84 MiB on SM8150), and the boot image in the 64 MiB boot
+  partition.
+
+## Hardware notes
+
+What the port found out about this tablet, beyond what Samsung's device
+tree says.
+
+### Memory
+
+Samsung's firmware uses another carve-out layout than the Qualcomm
+reference board in `sm8150.dtsi`: a larger TZ region, the remote
+processors' regions elsewhere, and Samsung's own regions (TIMA/RKP, modem
+shared memory, its platform log, ramoops at `0xc1300000`, sec_debug). The
+DT deletes the reference nodes that moved and adds the stock ones. rmtfs's
+memory is at `0x9e400000`.
+
+### PMICs and regulators
+
+* **No PM8150B**: SPMI SID 2 doesn't answer, and the SM5705 charges.
+* **RPMh doesn't answer reads** on SM8150 (as reported for SC8180X and
+  SM7150): since 7.3 the RPMh regulator driver reads each regulator's state
+  back at probe, and on this SoC the read never completes and keeps its
+  TCS busy for good, after which every RPMh request waits forever. It hung
+  the regulators, and with them storage, USB and the display. The RSC
+  driver now fails reads on these SoCs before sending them.
+* **LDO17A** (touchscreen AVDD) can't make the 3.3 V Samsung's DT asks for
+  (it steps 1.504 V + n * 8 mV): 3.3 V failed the whole PM8150 regulator
+  device. The DT uses 3.304 V.
+* **LDO11C** (the WCN3998's CH0) needs a fixed 3.312 V: with a range,
+  neither Bluetooth nor Wi-Fi asks for a voltage, and RPMh got no vote.
+* PM8150 S4 (1.8 V) isn't exposed by RPMh; it is always on, a fixed
+  regulator in the DT.
+* GPIOs Linux doesn't own (`gpio-reserved-ranges`): PM8150 GPIOs 2, 5 and
+  8, PM8150L GPIO 7, and the SoC's GPIOs 0-3 (the fingerprint sensor's
+  secure SPI bus) and 126-129. The panel's error flag is PM8150 GPIO 1.
+
+### USB
+
+The USB data lines go through the SM5705's MUIC (I2C 0x25 on `i2c4`,
+interrupt on GPIO 122), which the stock kernel disconnects at shutdown:
+without `extcon-sm5705`, which connects them at probe, USB never
+enumerates. It doesn't detect cables yet. Orientation, roles and power
+delivery are the S2MM005's, which has no mainline driver, so the port is
+USB 2.0, device mode only.
+
+### Display
+
+* The panel is one Anapass ANA38401 DDI with two DSI inputs, each fed a
+  1280x1600 half, in command mode with a tear effect (TE) signal on GPIO 8.
+  DSI0 is the master; DSI1 runs from DSI0's PLL. Commands go over DSI0 only,
+  so the links are bonded but not synced (no `qcom,sync-dual-dsi`).
+* The DDI must come out of reset with the clock lane in LP-11, and needs
+  the continuous HS clock once it signals TCON_RDY (GPIO 140); otherwise it
+  raises its error flag after Display On, sends no TE and stays dark. The
+  MSM DSI host switched the clock lane to HS at power on, so it now waits
+  for the first command where the DT sets `qcom,defer-continuous-clock`.
+* The bootloader leaves autorefresh on for both interfaces, and the DPU
+  driver turned it off for the master only: the slave kept sending frames
+  of its own, and the panel went dark for good.
+* The power sequence is the stock one: supplies, LP-11, reset for 70 ms,
+  wait for TCON_RDY, init commands in HS, Display On at least 220 ms after
+  reset. Global parameter writes are a short 0xb0 (offset) then a long
+  0xb2 (value), the packet types of Samsung's tables.
+* Gamma: Samsung's init commands carry a placeholder gamma, which leaves
+  the dark greys black. One second after the first power-on, the driver
+  reads the panel's factory calibration (MTP) and computes each of
+  Samsung's 65 brightness levels' gamma with Samsung's smart dimming
+  (`panel-samsung-amsa05rb06-dimming.c`: rewritten, with the same results
+  byte for byte), and sets each level's gamma, AOR and ELVSS. Between two
+  levels it dims the brighter one with the AOR, as Samsung's driver does.
+* Brightness: 2 to 360 nits. The backlight device counts tenths of a nit
+  above 2 nits (0 is 2 nits, 3580 is 360), so the bottom of Android's
+  slider dims too. One AOR step is about 0.3 nits at low brightness: steps
+  of at most 6% above 5 nits, 1.5% above 20.
+* Colour: the DDI's colour engine (mDNIe) gets the stock calibration's sRGB
+  mode; the `screen_mode` parameter picks another of Samsung's. HBM, ACL
+  and Samsung's per-panel white point correction aren't implemented.
+* The bootloader's splash is a `simple-framebuffer` (simpledrm) until the
+  MSM driver takes over. simpledrm keeps DRM minor 0, so the MSM driver is
+  `card1`.
+
+### Touchscreen
+
+The controller reports in portrait (1600x2560), the panel scans landscape
+(2560x1600): `touchscreen-inverted-x` and `touchscreen-swapped-x-y` turn
+one into the other. The driver calibrates at probe, as the stock driver
+does: don't touch the screen while the tablet boots.
+
+### Remote processors
+
+* The ADSP, CDSP and SLPI firmware, and the GPU's zap shader, are signed
+  for the device, on its firmware partition (`apnhlos`), in `image/`. The
+  DT names them `qcom/sm8150/samsung/gts6lwifi/<file>`; the AOSP build
+  mounts the partition and links `image/` there under `/vendor/firmware`.
+* The modem's firmware is on its own partition (`modem`, also in
+  `image/`), as `qcom/sm8150/samsung/gts6lwifi-modem/modem.mdt`. rmtfs
+  serves the modem's file system (read-only, `-r`: the modem partitions
+  are never written) and starts the modem; tqftpserv serves its
+  configuration. The protection domain mapper and the QRTR name service
+  are in the kernel.
+* The ADSP, CDSP and SLPI start as soon as their loader, a module, is
+  loaded, as their firmware is there by then.
+
+### Wi-Fi
+
+* The WCN3998's WLAN firmware (`wlanmdsp.mbn`, `WLAN.HL.3.2.0.c3`) runs on
+  the modem DSP, which gets it from tqftpserv. tqftpserv only looks next to
+  the modem's own firmware, and Samsung's copy is on the stock vendor
+  partition, so the AOSP build puts it in the modem's directory.
+* ath10k needs `ath10k/WCN3990/hw1.0/firmware-5.bin` (linux-firmware) and
+  the board's RF data: linux-firmware's `board-2.bin` has no entry for this
+  board, so Samsung's `bdwlan.bin` is installed as `board.bin`.
+* cfg80211 reads `regulatory.db` when it initializes, once: built in, it
+  did so at 0.4 s, before `/vendor` was mounted, and Wi-Fi stayed in the
+  world domain, with no 5 GHz channel open to an access point. That is why
+  the Wi-Fi stack is modules.
+* **Known issue**: the WLAN firmware crashes every time the station leaves
+  a 5 GHz access point, about 9 ms after the deauthentication goes out
+  (`PDM: service 'wlan_process' crash`), and never on 2.4 GHz. ath10k
+  restarts it. `ath10k_core`'s `skip_flush_peer`, `skip_flush_htt`,
+  `skip_disassoc_txbf` and `skip_ps_setup` parameters (in
+  `/sys/module/ath10k_core/parameters/`) each skip one of the commands sent
+  around the disconnect, to find the one the firmware trips on. They are
+  temporary.
+* A 5 GHz hotspot needs Android to set the access point's country, through
+  a vendor Wi-Fi HAL this device doesn't have; 2.4 GHz works.
+
+### Bluetooth
+
+* The controller is on `uart13`. Its pins are set up as Samsung's: one
+  state for the port open and closed, TX pulled up, RTS pulled down. The
+  controller takes power-on and power-off commands as pulses on its RX
+  line (our TX), so a pin state change around hci_qca's power-on pulse
+  could read as another pulse. With TX, RTS and CTS handed to the GPIO
+  block while the port was closed, the modem's WLAN firmware also mostly
+  failed to start.
+* No wakeup interrupt on RX (GPIO 46): requesting it muxes the pin to GPIO
+  behind pinctrl's back, and the UART only gets RX back when its pin state
+  is applied again, which at boot it wasn't before hci_qca's first commands
+  (no byte received, the controller apparently dead until a later rebind).
+  So Bluetooth can't wake the tablet from suspend.
+* The firmware (`qca/crbtfw21.tlv`) and NVM (`qca/crnv21.bin`) are
+  Samsung's, from the stock vendor partition, so hci_uart is a module.
+* The controller has no address of its own: the AOSP build sets one at
+  boot.
+
+### Modem restarts
+
+At some boots the modem restarts every 40 s, until ath10k has finished its
+QMI handshake with the WLAN firmware. Not understood yet. ath10k's debug
+messages are built in, off until `ath10k_core`'s `debug_mask` is set (e.g.
+`0x300020` for QMI, SNOC and boot).
 
 ## Debugging
 
-* **Kernel log over USB**. This panel only updates when the display engine
-  sends it frames, so before the MSM display driver works nothing the kernel
-  draws on the splash ever shows. Build with the workflow's `usb_console`
-  option instead: the tablet then appears as a USB serial port ("Gadget
-  Serial") carrying the kernel console from the start of boot. Android's own
-  USB (adb, MTP) doesn't work in that build. On FreeBSD (umodem driver):
+* **Boot diagnostics**: build with the workflow's `diagnostics` option. The
+  kernel then copies its log into Samsung's RAM log buffer (`sec_log=` on
+  the command line), and writes it to the `debug` partition at every
+  orderly restart or power-off: memory didn't survive restarts in testing,
+  and the bootloader overwrites the main log slot at every boot, so it goes
+  to the slot for off-mode charging logs, 6 MiB in. It also leaves a
+  status word in the PMIC's RTC alarm (which devices have a driver, whether
+  a probe was stuck; `STATUS_*` in `drivers/misc/gts6lwifi-diag.c`), which
+  the bootloader prints at the next boot (`[SAPA] ALARM=` in TWRP's
+  `/proc/last_kmsg`). For a boot that never restarts, add these to the
+  command line (the AOSP build's `BOARD_KERNEL_CMDLINE`), to save the log
+  every 15 s and restart into recovery 60 s into the boot:
 
-  ```bash
-  sudo kldload -n umodem; until [ -e /dev/cuaU0 ]; do sleep 0.2; done; sudo cu -l /dev/cuaU0 -s 115200
+  ```
+  gts6lwifi_diag.save_every=15 gts6lwifi_diag.reboot_after=60
   ```
 
-  Start that, plug the tablet in, then boot it. Check which `/dev/cuaU*`
-  ports exist beforehand: the stock system also has a serial port
-  ("SAMSUNG SAMSUNGAndroid"), and another device may already own `cuaU0`.
-  On Linux the port is `/dev/ttyACM0` (`picocom /dev/ttyACM0`).
-  `sudo usbconfig` (FreeBSD) or `lsusb` (Linux) lists USB devices; the
-  kernel's gadget is 0525:a4a7 "Gadget Serial".
-
-  USB only works once the SM5705 MUIC driver has connected D+/D- (see
-  `extcon-sm5705.c`): the stock kernel disconnects them at shutdown.
-
-* **Last kernel log after a failed boot**. Restarts on this tablet are hard
-  resets (the bootloader logs `HARD_RESET by PS_HOLD`, even when the kernel
-  asks for a warm one), which apparently lose memory: pstore and the RAM log
-  buffer below came back without the mainline log. Samsung's kernels save
-  their log to the `debug` partition at each restart (1 MiB in, 2 MiB long),
-  and the bootloader copies its RAM log buffer over that slot at every boot.
-  So at every orderly restart or power-off this kernel writes its log, in
-  the same format, to the slot for off-mode charging logs, which nothing
-  else writes here (6 MiB in, 2 MiB long; `drivers/misc/gts6lwifi-diag.c`).
-  It writes with bios rather than through a file, as SELinux does not let
-  Android's init, often the task restarting the tablet, write to a block
-  device. For a boot that never restarts, build with the workflow's
-  `reboot_to_recovery` option, which also saves the log every 15 s
-  (`gts6lwifi_diag.save_every`): that many seconds into the boot the kernel
-  sets the recovery restart reason and restarts into TWRP
-  (`gts6lwifi_diag.reboot_after`), forcing the reset if that hangs. Getting
-  to TWRP that way already shows the kernel was still running. Then, in
-  TWRP's terminal or over adb:
+  Then, in TWRP:
 
   ```bash
   dd if=/dev/block/by-name/debug of=/sdcard/mainline-klog.bin bs=1048576 skip=6 count=2
   ```
 
-  The log is plain text after a 16-byte header. If it holds no
-  `-gts6lwifi` lines, the kernel did not find the partition: storage did not
-  come up.
-
-  If even that finds no partition, the status word still gets through: at
-  the same restarts the kernel puts it in the PMIC's RTC alarm value, which
-  TWRP's kernel prints at boot (`dmesg | grep sapa_load_alarm`, the `pmic=`
-  value) and the bootloader too (`[SAPA] ALARM=` in `/proc/last_kmsg`). It
-  starts with hex `a` or `b`; the other bits say which devices have a driver
-  bound, and whether a probe was still stuck (`status_devices[]` and
-  `STATUS_*` in `drivers/misc/gts6lwifi-diag.c`).
-
-  The kernel also copies its log into Samsung's RAM log buffer (`sec_log=`
-  on the bootloader's command line), shown in TWRP's `/proc/last_kmsg` if
-  memory ever survives a reset; the end of that file also holds the
-  bootloader's own log of each boot, with the reset and boot reasons.
-* **Framebuffer console**. `console=tty0` (in AOSP's command line) puts the
-  kernel log on the boot splash, from about 0.4 s until the MSM display
-  driver takes over. The splash depends on no PMIC regulator, so a boot that
-  stalls before the display, storage or USB come up still shows its log
-  there: photograph it. With `gts6lwifi_diag.save_every=15`, a probe that is
-  stuck is named every 15 s ("... is busy, probably stuck in probe"), and
-  `hung_task_timeout_secs=20` prints the stack of a task blocked that long.
-  One build (CI run 55) hung that way every time, with the PM8150
-  regulators never bound and a probe stuck, while the splash still held
-  the PM8150's L14A. The same kernel booted every time with the DT that no
-  longer lists it, and the build before it booted with the old DT: a race,
-  with simpledrm probing as the PM8150 regulators come up as one side of
-  it.
-* **Serial**. `ttyMSM0` on GPIO 85/86, 115200n8.
-* If the bootloader rejects the image, its screen message tells which step
-  failed: no matching DTB, DTBO not found or not applied, or the
-  signature/vbmeta check.
+  The log is plain text after a 16-byte header.
+* **Kernel log on the screen**: `console=tty0` (in the AOSP command line)
+  shows the log on the splash until the MSM driver takes over; the splash
+  depends on no PMIC regulator, so a boot that stalls before storage or the
+  display shows its log there. With `extra_config` set to
+  `CONFIG_DRM_MSM=n CONFIG_SM_DISPCC_8250=n`, nothing replaces the splash.
+* **Kernel log over USB**: with `extra_config` set to
+  `CONFIG_USB_G_SERIAL=y CONFIG_U_SERIAL_CONSOLE=y` and
+  `console=ttyGS0,115200` on the command line, the tablet is a USB serial
+  port ("Gadget Serial", 0525:a4a7) with the kernel console from the start
+  of the boot, buffered until the host opens it (`/dev/ttyACM0` on Linux).
+  adb doesn't work in such a build.
+* **Serial**: `ttyMSM0` on GPIO 85/86, 115200n8.
+* If the bootloader rejects the image, its screen says which step failed:
+  no matching DTB, no DTBO applied, or the verified boot check.
 
 ## Updating to a newer android-mainline
 
-The base is a history-less import, so make a new import commit from the newer
-tree and move the port commits onto it:
+The base is a history-less import: make a new import commit from the newer
+tree, and move the port onto it.
 
 ```bash
 git fetch --depth=1 https://android.googlesource.com/kernel/common android-mainline
+```
+
+```bash
 old=$(git rev-list --max-parents=0 HEAD)
 new=$(git commit-tree 'FETCH_HEAD^{tree}' -m "Import Android Common Kernel android-mainline ($(git rev-parse --short FETCH_HEAD))")
 git rebase --onto "$new" "$old"
 ```
 
-The workflow picks up a new `CLANG_VERSION` automatically.
+The workflow picks up the new `CLANG_VERSION` by itself.

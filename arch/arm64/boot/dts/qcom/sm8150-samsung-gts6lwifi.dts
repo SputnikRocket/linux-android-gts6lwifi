@@ -908,19 +908,10 @@
 	};
 
 	/*
-	 * As Samsung sets them up, and so while the port is closed too, but
-	 * for RX: the WCN3998's Bluetooth part takes its power-on and
-	 * power-off commands as pulses on our TX, and with TX, RTS and CTS
-	 * handed to the GPIO block (TX pulled up) while closed, the modem's
-	 * WLAN firmware mostly failed to start (the modem restarting every
-	 * 40 s), and never did with them on the UART.
-	 *
-	 * RX is also the UART's wakeup interrupt, and requesting that
-	 * interrupt muxes the pin to GPIO behind pinctrl's back: the sleep
-	 * state has RX on GPIO (as the interrupt leaves it), so that the
-	 * default state is applied again, RX included, each time the port
-	 * opens. With only a default state, RX stayed on GPIO and the UART
-	 * never received a byte.
+	 * As Samsung sets them up, in the one state for the port open and
+	 * closed: with TX, RTS and CTS handed to the GPIO block (TX pulled up)
+	 * while closed, the modem's WLAN firmware mostly failed to start (the
+	 * modem restarting every 40 s), and never did with them on the UART.
 	 */
 	qup_uart13_default: qup-uart13-default-state {
 		cts-pins {
@@ -947,36 +938,6 @@
 		rx-pins {
 			pins = "gpio46";
 			function = "qup13";
-			drive-strength = <2>;
-			bias-disable;
-		};
-	};
-
-	qup_uart13_sleep: qup-uart13-sleep-state {
-		cts-pins {
-			pins = "gpio43";
-			function = "qup13";
-			drive-strength = <2>;
-			bias-disable;
-		};
-
-		rts-pins {
-			pins = "gpio44";
-			function = "qup13";
-			drive-strength = <2>;
-			bias-pull-down;
-		};
-
-		tx-pins {
-			pins = "gpio45";
-			function = "qup13";
-			drive-strength = <2>;
-			bias-pull-up;
-		};
-
-		rx-pins {
-			pins = "gpio46";
-			function = "gpio";
 			drive-strength = <2>;
 			bias-disable;
 		};
@@ -1042,13 +1003,17 @@
 	status = "okay";
 };
 
+/*
+ * No wakeup interrupt on RX (GPIO 46): requesting it muxes the pin to GPIO
+ * behind pinctrl's back, and the UART only gets RX back if its default
+ * pin state is applied again afterwards, which, at boot, it wasn't before
+ * hci_qca's first commands (no byte received, the controller never
+ * answering until a later rebind). Bluetooth can't wake the system from
+ * suspend without it.
+ */
 &uart13 {
-	/delete-property/ interrupts;
-	interrupts-extended = <&intc GIC_SPI 585 IRQ_TYPE_LEVEL_HIGH>,
-			      <&tlmm 46 IRQ_TYPE_EDGE_FALLING>;
 	pinctrl-0 = <&qup_uart13_default>;
-	pinctrl-1 = <&qup_uart13_sleep>;
-	pinctrl-names = "default", "sleep";
+	pinctrl-names = "default";
 
 	status = "okay";
 
@@ -1059,9 +1024,6 @@
 		vddxo-supply = <&vreg_l7a_1p8>;
 		vddrf-supply = <&vreg_l2c_1p3>;
 		vddch0-supply = <&vreg_l11c_3p3>;
-
-		/* As Samsung's Bluetooth HAL, which never closes it during bring-up */
-		qcom,keep-uart-open;
 	};
 };
 

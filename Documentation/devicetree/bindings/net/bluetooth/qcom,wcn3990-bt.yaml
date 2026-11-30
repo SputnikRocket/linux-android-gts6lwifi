@@ -36,14 +36,6 @@ properties:
   vddxo-supply:
     description: VDD_XO supply regulator handle
 
-  qcom,keep-uart-open:
-    type: boolean
-    description:
-      Keep the UART open from the power-on pulse on, rather than closing and
-      reopening it, for boards where the circuit that decodes the power
-      pulses on the controller's UART RX line (the host's TX) can take the
-      line changes that come with closing the port as a power-off pulse.
-
 required:
   - compatible
   - vddch0-supply

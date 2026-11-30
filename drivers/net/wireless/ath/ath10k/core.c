@@ -53,6 +53,24 @@ module_param(fw_diag_log, bool, 0644);
 module_param_named(frame_mode, ath10k_frame_mode, uint, 0644);
 module_param_named(coredump_mask, ath10k_coredump_mask, ulong, 0444);
 
+/*
+ * Bring-up switches for the WCN3998 on the Galaxy Tab S6 (gts6lwifi), whose
+ * WLAN firmware crashes when the station leaves a 5 GHz access point: each
+ * skips one of the commands ath10k sends around the disconnect.
+ */
+bool ath10k_skip_flush_peer;
+bool ath10k_skip_flush_htt;
+bool ath10k_skip_disassoc_txbf;
+bool ath10k_skip_ps_setup;
+module_param_named(skip_flush_peer, ath10k_skip_flush_peer, bool, 0644);
+module_param_named(skip_flush_htt, ath10k_skip_flush_htt, bool, 0644);
+module_param_named(skip_disassoc_txbf, ath10k_skip_disassoc_txbf, bool, 0644);
+module_param_named(skip_ps_setup, ath10k_skip_ps_setup, bool, 0644);
+MODULE_PARM_DESC(skip_flush_peer, "Don't flush the AP peer's TIDs on a dropping flush");
+MODULE_PARM_DESC(skip_flush_htt, "Don't flush HTT tx on a dropping flush");
+MODULE_PARM_DESC(skip_disassoc_txbf, "Don't reset the vdev's TxBF on disassociation");
+MODULE_PARM_DESC(skip_ps_setup, "Don't send station power save settings");
+
 MODULE_PARM_DESC(debug_mask, "Debugging mask");
 MODULE_PARM_DESC(uart_print, "Uart target debugging");
 MODULE_PARM_DESC(skip_otp, "Skip otp failure for calibration in testmode");

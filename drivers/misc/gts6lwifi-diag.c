@@ -35,24 +35,8 @@
  *   bound, and a few more. The top three bits are 101 (hex a or b), which
  *   keeps the alarm decades away.
  *
- * - gts6lwifi_diag.te_probe=1 logs, a few times during the boot, whether
- *   the display panel's tear effect (TE) signal reaches the display engine,
- *   from the interface blocks' tear check counters (see te_probe_intf()).
- *
- * - gts6lwifi_diag.dsi_dump=1 logs the display hardware's registers (DSI
- *   controllers, PHYs and PLLs; the display engine's top, control,
- *   interface and pingpong blocks) as the bootloader left them, with its
- *   picture working, and again a few seconds into the boot, as Linux set
- *   them, to compare the two.
- *
  * Panics restart with a warm reset while the log buffer is in use, in case
  * that keeps memory.
- *
- * Not a diagnostic, but board specific too: a restart with a command
- * ("reboot recovery", "reboot bootloader") is a warm reset, as in
- * Qualcomm's and Samsung's kernels. The bootloader acts on the restart
- * reason qcom-pon.c leaves in the PMIC only after one: with mainline's
- * cold reset, "adb reboot recovery" booted Android again.
  */
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
@@ -61,7 +45,6 @@
 #include <linux/bitfield.h>
 #include <linux/blkdev.h>
 #include <linux/console.h>
-#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/fs.h>
 #include <linux/hrtimer.h>
@@ -75,10 +58,8 @@
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
-#include <linux/of_address.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
-#include <linux/pm_runtime.h>
 #include <linux/reboot.h>
 #include <linux/regmap.h>
 #include <linux/sizes.h>
@@ -361,9 +342,9 @@ static enum save_result save_log_to_debug_partition(void)
 	ret = write_klog(file_bdev(file), klog);
 	fput(file);
 
-	if (ret)
+	if (ret) {
 		pr_err("writing the log to %s failed: %d\n", dev_name(dev), ret);
-	else {
+	} else {
 		pr_info("saved %zu bytes of kernel log\n", len);
 		result = SAVE_DONE;
 	}
@@ -601,239 +582,10 @@ static struct notifier_block save_log_nb = {
 	.priority = INT_MAX,
 };
 
-static int warm_restart_notify(struct notifier_block *nb, unsigned long action,
-			       void *data)
-{
-	const char *cmd = data;
-
-	if (action == SYS_RESTART && cmd && *cmd)
-		reboot_mode = REBOOT_WARM;
-
-	return NOTIFY_DONE;
-}
-
-static struct notifier_block warm_restart_nb = {
-	.notifier_call = warm_restart_notify,
-};
-
-/*
- * A command mode panel pulses TE once a frame, and each pulse resets the
- * read pointer line counter of the tear check feeding it to the vertical
- * display size (vsync_init_val). From DPU 5.0 (SM8150) on, the tear check
- * is in the interface (INTF) blocks, not the pingpong ones. Without TE the
- * counter runs on, at the rate of the configured refresh, up to
- * sync_cfg_height (twice the frame) before it wraps, which also halves the
- * frame rate. So a counter that goes past one frame's lines means no TE.
- */
-static bool te_probe;
-module_param(te_probe, bool, 0444);
-MODULE_PARM_DESC(te_probe,
-		 "Log whether the display panel's TE signal reaches the display engine");
-
-#define DPU_INTF_TEAR_MDP_VSYNC_SEL	0x280
-#define DPU_INTF_TEAR_TEAR_CHECK_EN	0x284
-#define DPU_INTF_TEAR_SYNC_CONFIG_HEIGHT 0x28c
-#define DPU_INTF_TEAR_VSYNC_INIT_VAL	0x294
-#define DPU_INTF_TEAR_INT_COUNT_VAL	0x298
-#define DPU_INTF_TEAR_AUTOREFRESH_CONFIG 0x2b4
-
-/* INTF_1 and INTF_2 (DSI0 and DSI1) in SM8150's DPU */
-static const u32 te_probe_intf_offsets[] = { 0x6a800, 0x6b000 };
-static const unsigned int te_probe_at_s[] = { 3, 6, 12, 25, 45 };
-static unsigned int te_probe_step;
-static void __iomem *te_probe_mdp;
-
-static void te_probe_intf(unsigned int index)
-{
-	void __iomem *intf = te_probe_mdp + te_probe_intf_offsets[index];
-	u32 first, last, val, line, max_line = 0, min_line = U16_MAX;
-	unsigned int i, wraps = 0, prev = 0;
-	ktime_t start;
-	s64 us;
-
-	/* Bit 31 enables it, the low bits are the frame count */
-	pr_info("te_probe: intf%u: autorefresh %#x\n", index + 1,
-		readl(intf + DPU_INTF_TEAR_AUTOREFRESH_CONFIG));
-
-	if (!readl(intf + DPU_INTF_TEAR_TEAR_CHECK_EN)) {
-		pr_info("te_probe: intf%u: tear check off\n", index + 1);
-		return;
-	}
-
-	start = ktime_get();
-	first = readl(intf + DPU_INTF_TEAR_INT_COUNT_VAL);
-	for (i = 0; i < 2000; i++) {		/* 100 ms */
-		val = readl(intf + DPU_INTF_TEAR_INT_COUNT_VAL);
-		line = FIELD_GET(GENMASK(15, 0), val);
-		max_line = max(max_line, line);
-		min_line = min(min_line, line);
-		if (i && line < prev)
-			wraps++;
-		prev = line;
-		udelay(50);
-	}
-	last = readl(intf + DPU_INTF_TEAR_INT_COUNT_VAL);
-	us = ktime_us_delta(ktime_get(), start);
-
-	pr_info("te_probe: intf%u: %u frames and %u counter resets in %lld us; line counter %u..%u (init %u, height %u, vsync source %u)\n",
-		index + 1,
-		(u16)(FIELD_GET(GENMASK(31, 16), last) - FIELD_GET(GENMASK(31, 16), first)),
-		wraps, us, min_line, max_line,
-		(u32)FIELD_GET(GENMASK(15, 0), readl(intf + DPU_INTF_TEAR_VSYNC_INIT_VAL)),
-		(u32)FIELD_GET(GENMASK(15, 0), readl(intf + DPU_INTF_TEAR_SYNC_CONFIG_HEIGHT)),
-		readl(intf + DPU_INTF_TEAR_MDP_VSYNC_SEL) & 0xf);
-}
-
-static bool dsi_dump;
-module_param(dsi_dump, bool, 0444);
-MODULE_PARM_DESC(dsi_dump,
-		 "Log the display hardware's registers as the bootloader left them and as Linux set them");
-
-struct dsi_dump_region {
-	const char *name;
-	phys_addr_t base;
-	u32 len;
-};
-
-/* SM8150, from its device tree and the DPU 5.0 catalog */
-static const struct dsi_dump_region dsi_dump_regions[] = {
-	{ "dsi0",	0x0ae94000, 0x400 },
-	{ "dsi0_phy",	0x0ae94400, 0x200 },
-	{ "dsi0_lane",	0x0ae94600, 0x280 },
-	{ "dsi0_pll",	0x0ae94900, 0x260 },
-	{ "dsi1",	0x0ae96000, 0x400 },
-	{ "dsi1_phy",	0x0ae96400, 0x200 },
-	{ "dsi1_lane",	0x0ae96600, 0x280 },
-	{ "dsi1_pll",	0x0ae96900, 0x260 },
-	{ "mdp_top",	0x0ae01000, 0x45c },
-	{ "ctl0",	0x0ae02000, 0x1e0 },
-	{ "intf1",	0x0ae6b800, 0x2c0 },
-	{ "intf2",	0x0ae6c000, 0x2c0 },
-	{ "pp0",	0x0ae71000, 0xd4 },
-	{ "pp1",	0x0ae71800, 0xd4 },
-};
-
-/* Eight registers a line, lines of zeros left out */
-static void dsi_dump_all(const char *when)
-{
-	unsigned int r, off, i, n;
-	char line[8 * 9 + 1];
-
-	for (r = 0; r < ARRAY_SIZE(dsi_dump_regions); r++) {
-		const struct dsi_dump_region *reg = &dsi_dump_regions[r];
-		void __iomem *base = ioremap(reg->base, reg->len);
-
-		if (!base) {
-			pr_info("dsi_dump: %s: cannot map %s\n", when, reg->name);
-			continue;
-		}
-
-		for (off = 0; off < reg->len; off += 32) {
-			u32 val, any = 0;
-			int pos = 0;
-
-			n = min(8U, (reg->len - off) / 4);
-			for (i = 0; i < n; i++) {
-				val = readl(base + off + 4 * i);
-				any |= val;
-				pos += scnprintf(line + pos, sizeof(line) - pos,
-						 " %08x", val);
-			}
-			if (any)
-				pr_info("dsi_dump: %s %s+%03x:%s\n", when,
-					reg->name, off, line);
-		}
-		iounmap(base);
-	}
-}
-
-/* Linux's side, once the display is on: only while all of it is powered */
-static void dsi_dump_linux(void)
-{
-	static const char * const compats[] = {
-		"qcom,sm8150-dpu", "qcom,sm8150-dsi-ctrl",
-	};
-	struct device *held[3];
-	unsigned int c, n = 0;
-	struct device_node *np;
-
-	for (c = 0; c < ARRAY_SIZE(compats); c++) {
-		for_each_compatible_node(np, NULL, compats[c]) {
-			struct platform_device *pdev = of_find_device_by_node(np);
-
-			if (!pdev)
-				continue;
-			if (n == ARRAY_SIZE(held) ||
-			    pm_runtime_get_if_active(&pdev->dev) <= 0) {
-				put_device(&pdev->dev);
-				of_node_put(np);
-				pr_info("dsi_dump: display not powered, no dump\n");
-				goto out;
-			}
-			held[n++] = &pdev->dev;
-		}
-	}
-
-	if (n == ARRAY_SIZE(held))
-		dsi_dump_all("linux");
-	else
-		pr_info("dsi_dump: display devices missing, no dump\n");
-out:
-	while (n--) {
-		pm_runtime_put(held[n]);
-		put_device(held[n]);
-	}
-}
-
-static void te_probe_work_fn(struct work_struct *work);
-static DECLARE_DELAYED_WORK(te_probe_work, te_probe_work_fn);
-
-static void te_probe_work_fn(struct work_struct *work)
-{
-	struct device_node *np;
-	struct platform_device *pdev;
-	unsigned int i;
-
-	if (dsi_dump && te_probe_step == 0)
-		dsi_dump_linux();
-	if (!te_probe)
-		return;
-
-	np = of_find_compatible_node(NULL, NULL, "qcom,sm8150-dpu");
-	pdev = np ? of_find_device_by_node(np) : NULL;
-	if (!pdev || !device_is_bound(&pdev->dev)) {
-		pr_info("te_probe: no display engine\n");
-		goto next;
-	}
-
-	if (!te_probe_mdp)
-		te_probe_mdp = of_iomap(np, 0);
-
-	/* Its registers are only there while it is powered */
-	if (!te_probe_mdp || pm_runtime_get_if_active(&pdev->dev) <= 0) {
-		pr_info("te_probe: display engine not powered\n");
-		goto next;
-	}
-	for (i = 0; i < ARRAY_SIZE(te_probe_intf_offsets); i++)
-		te_probe_intf(i);
-	pm_runtime_put(&pdev->dev);
-
-next:
-	if (pdev)
-		put_device(&pdev->dev);
-	of_node_put(np);
-
-	if (++te_probe_step < ARRAY_SIZE(te_probe_at_s))
-		schedule_delayed_work(&te_probe_work,
-				      (te_probe_at_s[te_probe_step] -
-				       te_probe_at_s[te_probe_step - 1]) * HZ);
-}
-
 static int __init gts6lwifi_diag_init(void)
 {
 	sec_log_init();
 	register_reboot_notifier(&save_log_nb);
-	register_reboot_notifier(&warm_restart_nb);
 
 	if (reboot_after) {
 		pr_info("restarting into recovery in %u s\n", reboot_after);
@@ -846,14 +598,8 @@ static int __init gts6lwifi_diag_init(void)
 		schedule_delayed_work(&save_work, (unsigned long)save_every * HZ);
 	}
 
-	/* Before the display driver touches anything: the bootloader's setup */
-	if (dsi_dump)
-		dsi_dump_all("boot");
-
-	if (te_probe || dsi_dump)
-		schedule_delayed_work(&te_probe_work, te_probe_at_s[0] * HZ);
-
 	return 0;
 }
+
 /* Early, to keep as much as possible of a boot that stops early */
 core_initcall(gts6lwifi_diag_init);

@@ -1364,4 +1364,10 @@ int ath10k_core_fetch_board_file(struct ath10k *ar, int bd_ie_type);
 int ath10k_core_check_dt(struct ath10k *ar);
 void ath10k_core_free_board_files(struct ath10k *ar);
 
+/* gts6lwifi bring-up switches (core.c) */
+extern bool ath10k_skip_flush_peer;
+extern bool ath10k_skip_flush_htt;
+extern bool ath10k_skip_disassoc_txbf;
+extern bool ath10k_skip_ps_setup;
+
 #endif /* _CORE_H_ */

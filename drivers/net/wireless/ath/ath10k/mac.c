@@ -1960,6 +1960,9 @@ static int ath10k_mac_vif_setup_ps(struct ath10k_vif *arvif)
 	if (arvif->vif->type != NL80211_IFTYPE_STATION)
 		return 0;
 
+	if (ath10k_skip_ps_setup)
+		return 0;
+
 	enable_ps = arvif->ps;
 
 	if (enable_ps && ath10k_mac_num_vifs_started(ar) > 1 &&
@@ -3205,11 +3208,13 @@ static void ath10k_bss_disassoc(struct ieee80211_hw *hw,
 
 	arvif->def_wep_key_idx = -1;
 
-	ret = ath10k_mac_vif_recalc_txbf(ar, vif, vht_cap);
-	if (ret) {
-		ath10k_warn(ar, "failed to recalc txbf for vdev %i: %d\n",
-			    arvif->vdev_id, ret);
-		return;
+	if (!ath10k_skip_disassoc_txbf) {
+		ret = ath10k_mac_vif_recalc_txbf(ar, vif, vht_cap);
+		if (ret) {
+			ath10k_warn(ar, "failed to recalc txbf for vdev %i: %d\n",
+				    arvif->vdev_id, ret);
+			return;
+		}
 	}
 
 	arvif->is_up = false;
@@ -8128,11 +8133,13 @@ static void ath10k_flush(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		if (vif && vif->type == NL80211_IFTYPE_STATION) {
 			bitmap = ~(1 << WMI_MGMT_TID);
 			list_for_each_entry(arvif, &ar->arvifs, list) {
-				if (arvif->vdev_type == WMI_VDEV_TYPE_STA)
+				if (arvif->vdev_type == WMI_VDEV_TYPE_STA &&
+				    !ath10k_skip_flush_peer)
 					ath10k_wmi_peer_flush(ar, arvif->vdev_id,
 							      arvif->bssid, bitmap);
 			}
-			ath10k_htt_flush_tx(&ar->htt);
+			if (!ath10k_skip_flush_htt)
+				ath10k_htt_flush_tx(&ar->htt);
 		}
 		return;
 	}

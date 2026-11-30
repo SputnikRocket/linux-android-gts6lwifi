@@ -81,72 +81,30 @@
 #define ANA38401_MTP		0xd8	/* at offset 0x5a */
 #define ANA38401_MTP_OFFSET	0x5a
 
-/* Samsung's placeholder in its init commands: uncalibrated */
+/*
+ * Samsung's init commands carry this placeholder gamma, which its driver
+ * replaces right after with one from the panel's calibration (with the
+ * gamma offset index at 4, the DDI does not add the calibration itself).
+ * With the placeholder, this panel shows its dark greys far too dark, so
+ * it is only used until the calibration has been read.
+ *
+ * On top of it, Samsung's smart dimming: each of its 65 brightness levels
+ * has a gamma computed from the calibration (for gamma 2.15 below 360
+ * nits, with corrections for each level), and its own AOR and ELVSS.
+ * Without it, the 360-nit gamma dimmed with the AOR alone turns the greys
+ * red at mid brightness and black at the bottom.
+ */
 static const u8 ana38401_gamma_nominal[ANA38401_GAMMA_LEN] = {
 	0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x80, 0x80, 0x00,
 	0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x80, 0x80, 0x00,
 	0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x80, 0x80, 0x00,
 };
 
-/*
- * Samsung's init commands carry a placeholder gamma, which its driver
- * replaces right after with one from the panel's calibration (with the
- * gamma offset index at 4, the DDI does not add the calibration itself).
- * With the placeholder, this panel shows its dark greys far too dark.
- */
-static bool mtp_gamma = true;
-module_param(mtp_gamma, bool, 0644);
-MODULE_PARM_DESC(mtp_gamma,
-		 "Use the gamma from the panel's factory calibration (default), not the uncalibrated placeholder. Applied each time the panel is switched on");
-
-/*
- * Samsung's smart dimming: each of its 65 brightness levels has a gamma
- * computed from the calibration (for gamma 2.15 below 360 nits, with
- * corrections for each level), and its own AOR and ELVSS. Without it, the
- * 360-nit gamma is dimmed with the AOR alone, which turns the greys red at
- * mid brightness and black at the bottom.
- */
-static bool smart_dimming = true;
-module_param(smart_dimming, bool, 0644);
-MODULE_PARM_DESC(smart_dimming,
-		 "Set each brightness level's own gamma, AOR and ELVSS, and dim between levels with the AOR, as Samsung's driver does (default), not the 360-nit gamma dimmed with the AOR. Needs mtp_gamma; applied at the next brightness change");
-
 /* Reading the calibration after the first Display On, from a work item */
 #define AMSA05RB06_CALIB_DELAY_MS	1000
 
 /* Display On must not be sent earlier than this after reset (TCON_RDY) */
 #define AMSA05RB06_DISPLAY_ON_DELAY_MS	220
-
-/*
- * Bring-up switches, each testing one way this driver differs from the
- * stock one while the panel takes frames but shows no correct picture.
- */
-static bool handover;
-module_param(handover, bool, 0444);
-MODULE_PARM_DESC(handover,
-		 "Keep the panel as the bootloader left it at the first power-on: no reset, no commands");
-
-static bool clock_noncontinuous;
-module_param(clock_noncontinuous, bool, 0444);
-MODULE_PARM_DESC(clock_noncontinuous,
-		 "Let the DSI clock lane rest in LP-11 between transfers, so the panel is reset and waits for TCON_RDY before the HS clock starts, as in the Anapass power sequence");
-
-static bool stock_init;
-module_param(stock_init, bool, 0444);
-MODULE_PARM_DESC(stock_init,
-		 "Initialise the panel with the stock command list byte for byte: AOR for 360 nits, no tear effect command");
-
-/*
- * Reading the panel goes through a bus turnaround, and the first modeset
- * runs inside this driver's probe (from mipi_dsi_attach()): reads there
- * have kept the probe from finishing, and storage and USB from probing
- * after it, more than once. So read only from a work item, seconds after
- * Display On. Off by default.
- */
-static bool status_log;
-module_param(status_log, bool, 0444);
-MODULE_PARM_DESC(status_log,
-		 "Log the panel's own view (power mode, DSI errors, error flag) for 30 s after it is switched on");
 
 /*
  * The DDI's colour engine (Samsung's mDNIe), with Samsung's modes. auto is
@@ -167,20 +125,12 @@ module_param(screen_mode, charp, 0644);
 MODULE_PARM_DESC(screen_mode,
 		 "Colour mode: srgb (the stock calibration's sRGB mode; default); Samsung's for the UI, auto (Samsung's default, \"Vivid\"), natural (sRGB), standard, dynamic, movie; natural_cool (natural's gamut, the panel's white); or off (the DDI's own state after reset). Applied each time the panel is switched on");
 
-/* When to read the panel's status again, in ms after Display On */
-static const unsigned int amsa05rb06_status_ms[] = {
-	5000, 10000, 20000, 30000,
-};
-
 struct amsa05rb06 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi[2];
 	struct regulator_bulk_data *supplies;
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *tcon_rdy_gpio;
-	struct gpio_desc *err_fg_gpio;
-	struct delayed_work status_work;
-	unsigned int status_step;
 	struct delayed_work calib_work;
 	/* Command sequences (0xb0 offset, then a write or read) stay whole */
 	struct mutex cmd_lock;
@@ -190,12 +140,8 @@ struct amsa05rb06 {
 	/* ... and for each brightness level (ana38401_levels) */
 	u8 level_gamma[ANA38401_DIMMING_LEVELS][ANA38401_GAMMA_LEN];
 	bool level_gamma_ok;
-	ktime_t display_on;
 	ktime_t reset_released;
 	bool prepared;
-	bool calibration_logged;
-	/* handover: on as the bootloader left it, so send it nothing */
-	bool handed_over;
 };
 
 static const struct regulator_bulk_data amsa05rb06_supplies[] = {
@@ -534,10 +480,9 @@ static void amsa05rb06_set_brightness(struct amsa05rb06 *ctx,
 				      struct mipi_dsi_multi_context *dsi_ctx,
 				      unsigned int bl)
 {
-	bool calibrated = mtp_gamma && ctx->gamma_calibrated;
 	unsigned int dnits = amsa05rb06_bl_to_dnits(bl);
 
-	if (calibrated && smart_dimming && ctx->level_gamma_ok) {
+	if (ctx->level_gamma_ok) {
 		/*
 		 * Between two levels, as Samsung's S dimming: the brighter
 		 * level's gamma and ELVSS, and a longer AOR, which brings it
@@ -564,8 +509,7 @@ static void amsa05rb06_set_brightness(struct amsa05rb06 *ctx,
 	} else {
 		amsa05rb06_write_aor(dsi_ctx, amsa05rb06_dnits_to_aor(dnits));
 		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ELVSS, 0x0f);
-		ana38401_write_gamma(dsi_ctx, calibrated ? ctx->gamma :
-				     ana38401_gamma_nominal);
+		ana38401_write_gamma(dsi_ctx, ctx->gamma);
 	}
 	ana38401_gpara_write(dsi_ctx, ANA38401_GP_UPDATE, 0x01);
 }
@@ -576,37 +520,17 @@ static int amsa05rb06_on(struct amsa05rb06 *ctx)
 
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_TSP_SYNC, 0x15);
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_GAMMA_IDX, 0x04);
-	if (stock_init) {
-		ana38401_write_gamma(&dsi_ctx, ana38401_gamma_nominal);
-		amsa05rb06_write_aor(&dsi_ctx, AMSA05RB06_AOR_MIN);
-		ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ELVSS, 0x0f);
-	} else {
-		amsa05rb06_set_brightness(ctx, &dsi_ctx,
-					  backlight_get_brightness(ctx->panel.backlight));
-	}
+	amsa05rb06_set_brightness(ctx, &dsi_ctx,
+				  backlight_get_brightness(ctx->panel.backlight));
 	/* ACL off: 16 frame average, 60% start */
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL_FRAMES, 0x04);
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL_START, 0x99);
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL, 0x10);
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_UPDATE, 0x01);
 	amsa05rb06_set_screen_mode(ctx, &dsi_ctx);
-	if (!stock_init)
-		mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx,
-					       MIPI_DSI_DCS_TEAR_MODE_VBLANK);
+	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
 
 	return dsi_ctx.accum_err;
-}
-
-static int amsa05rb06_read_reg(struct mipi_dsi_device *dsi, u8 cmd)
-{
-	u8 val;
-	ssize_t ret;
-
-	ret = mipi_dsi_dcs_read(dsi, cmd, &val, 1);
-	if (ret < 0)
-		return ret;
-
-	return ret == 1 ? val : -EIO;
 }
 
 /*
@@ -675,9 +599,11 @@ static void ana38401_gamma_from_mtp(const u8 *mtp, u8 *gamma)
 }
 
 /*
- * Read the calibration once, after the first Display On: the first
- * power-on runs inside this driver's probe, where reads are not safe (see
- * status_log). Then apply its gamma right away, and at every power-on.
+ * Read the calibration once, from a work item after the first Display On:
+ * reading the panel goes through a bus turnaround, and the first power-on
+ * runs inside this driver's probe (from mipi_dsi_attach()), where reads
+ * have kept the probe from finishing, and storage and USB from probing
+ * after it. Then apply its gamma right away, and at every power-on.
  */
 static void amsa05rb06_calib_work(struct work_struct *work)
 {
@@ -707,8 +633,8 @@ static void amsa05rb06_calib_work(struct work_struct *work)
 
 	ana38401_gamma_from_mtp(mtp, ctx->gamma);
 	ctx->gamma_calibrated = true;
-	dev_info(&dsi->dev, "gamma from the panel's calibration: %*ph\n",
-		 ANA38401_GAMMA_LEN, ctx->gamma);
+	dev_dbg(&dsi->dev, "gamma from the panel's calibration: %*ph\n",
+		ANA38401_GAMMA_LEN, ctx->gamma);
 
 	ret = ana38401_dimming_gamma(mtp, ctx->level_gamma);
 	if (ret)
@@ -719,118 +645,13 @@ static void amsa05rb06_calib_work(struct work_struct *work)
 	else
 		ctx->level_gamma_ok = true;
 	if (ctx->level_gamma_ok)
-		dev_info(&dsi->dev, "smart dimming: %u levels from the panel's calibration\n",
-			 ANA38401_DIMMING_LEVELS);
+		dev_dbg(&dsi->dev, "smart dimming: %u levels from the panel's calibration\n",
+			ANA38401_DIMMING_LEVELS);
 
 	amsa05rb06_set_brightness(ctx, &dsi_ctx,
 				  backlight_get_brightness(ctx->panel.backlight));
 out:
 	mutex_unlock(&ctx->cmd_lock);
-}
-
-/*
- * Bring-up: the panel's own calibration, which Samsung's driver reads at
- * the first power-on: the gamma MTP and HBM gamma (for its smart dimming),
- * the white point's measured colour coordinates (for its mDNIe white
- * point correction), the ELVSS setting, and the manufacture date and cell
- * ID. Logged once, with status_log.
- */
-static void amsa05rb06_log_calibration(struct amsa05rb06 *ctx)
-{
-	static const struct {
-		const char *name;
-		u8 reg, offset, len;
-	} reads[] = {
-		{ "gamma MTP", 0xd8, 0x5a, 33 },
-		{ "HBM gamma", 0xd4, 0x5b, 33 },
-		{ "white coordinates", 0xd8, 0x7b, 4 },
-		{ "ELVSS", 0xd2, 0x70, 1 },
-		{ "date and cell ID", 0xd8, 0x86, 7 },
-	};
-	struct mipi_dsi_device *dsi = ctx->dsi[0];
-	u8 buf[33];
-	int i, ret;
-
-	if (ctx->calibration_logged)
-		return;
-	ctx->calibration_logged = true;
-
-	for (i = 0; i < ARRAY_SIZE(reads); i++) {
-		ret = ana38401_read(dsi, reads[i].reg, reads[i].offset, buf,
-				    reads[i].len);
-		if (ret)
-			dev_info(&dsi->dev, "calibration: %s: read failed: %d\n",
-				 reads[i].name, ret);
-		else
-			dev_info(&dsi->dev, "calibration: %s: %*ph\n",
-				 reads[i].name, reads[i].len, buf);
-	}
-}
-
-/*
- * Bring-up: what the panel itself says, while it takes frames but shows
- * no correct picture. Power mode bits: 7 booster on, 4 sleep out,
- * 3 normal mode, 2 display on. Signal mode bit 7: TE output on. The DSI
- * error count is of packets the panel received with ECC or CRC errors
- * (bit 7: overflow). The error flag is the panel's ESD detect output.
- */
-static void amsa05rb06_status_log(struct amsa05rb06 *ctx)
-{
-	struct mipi_dsi_device *dsi = ctx->dsi[0];
-
-	dev_info(&dsi->dev,
-		 "status at %lld ms: power mode %d, signal mode %d, DSI errors %d, diagnostic %d, TCON_RDY %d, error flag %d\n",
-		 ktime_ms_delta(ktime_get(), ctx->display_on),
-		 amsa05rb06_read_reg(dsi, MIPI_DCS_GET_POWER_MODE),
-		 amsa05rb06_read_reg(dsi, MIPI_DCS_GET_SIGNAL_MODE),
-		 amsa05rb06_read_reg(dsi, MIPI_DCS_GET_ERROR_COUNT_ON_DSI),
-		 amsa05rb06_read_reg(dsi, MIPI_DCS_GET_DIAGNOSTIC_RESULT),
-		 ctx->tcon_rdy_gpio ?
-			gpiod_get_value_cansleep(ctx->tcon_rdy_gpio) : -ENOENT,
-		 ctx->err_fg_gpio ?
-			gpiod_get_value_cansleep(ctx->err_fg_gpio) : -ENOENT);
-}
-
-static void amsa05rb06_status_work(struct work_struct *work)
-{
-	struct amsa05rb06 *ctx = container_of(to_delayed_work(work),
-					      struct amsa05rb06, status_work);
-	unsigned int next;
-	s64 now;
-
-	mutex_lock(&ctx->cmd_lock);
-	if (ctx->status_step == 0) {
-		struct mipi_dsi_device *dsi = ctx->dsi[0];
-
-		dev_info(&dsi->dev, "status: IDs %d %d %d\n",
-			 amsa05rb06_read_reg(dsi, 0xda),
-			 amsa05rb06_read_reg(dsi, 0xdb),
-			 amsa05rb06_read_reg(dsi, 0xdc));
-		amsa05rb06_log_calibration(ctx);
-	}
-	amsa05rb06_status_log(ctx);
-	mutex_unlock(&ctx->cmd_lock);
-
-	if (++ctx->status_step >= ARRAY_SIZE(amsa05rb06_status_ms))
-		return;
-
-	next = amsa05rb06_status_ms[ctx->status_step];
-	now = ktime_ms_delta(ktime_get(), ctx->display_on);
-	schedule_delayed_work(&ctx->status_work,
-			      msecs_to_jiffies(next > now ? next - now : 0));
-}
-
-/* Called from .enable, right after Display On: no reads here (see above) */
-static void amsa05rb06_status_start(struct amsa05rb06 *ctx)
-{
-	if (!status_log)
-		return;
-
-	ctx->display_on = ktime_get();
-	ctx->status_step = 0;
-
-	schedule_delayed_work(&ctx->status_work,
-			      msecs_to_jiffies(amsa05rb06_status_ms[0]));
 }
 
 static int amsa05rb06_prepare(struct drm_panel *panel)
@@ -843,12 +664,6 @@ static int amsa05rb06_prepare(struct drm_panel *panel)
 				    ctx->supplies);
 	if (ret < 0)
 		return ret;
-
-	if (ctx->handed_over) {
-		ctx->prepared = true;
-		dev_info(dev, "handover: keeping the panel as the bootloader left it\n");
-		return 0;
-	}
 
 	msleep(20);
 
@@ -869,9 +684,6 @@ static int amsa05rb06_prepare(struct drm_panel *panel)
 	ctx->prepared = true;
 	mutex_unlock(&ctx->cmd_lock);
 
-	dev_info(dev, "panel initialised%s\n",
-		 mtp_gamma && ctx->gamma_calibrated ? ", calibrated gamma" : "");
-
 	return 0;
 }
 
@@ -881,23 +693,13 @@ static int amsa05rb06_enable(struct drm_panel *panel)
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
 	s64 elapsed = ktime_ms_delta(ktime_get(), ctx->reset_released);
 
-	/* Already on */
-	if (ctx->handed_over) {
-		amsa05rb06_status_start(ctx);
-		return 0;
-	}
-
 	if (elapsed < AMSA05RB06_DISPLAY_ON_DELAY_MS)
 		msleep(AMSA05RB06_DISPLAY_ON_DELAY_MS - elapsed);
 
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-	if (!dsi_ctx.accum_err) {
-		dev_info(&ctx->dsi[0]->dev, "display on\n");
-		if (mtp_gamma && !ctx->gamma_calibrated)
-			schedule_delayed_work(&ctx->calib_work,
-					      msecs_to_jiffies(AMSA05RB06_CALIB_DELAY_MS));
-		amsa05rb06_status_start(ctx);
-	}
+	if (!dsi_ctx.accum_err && !ctx->gamma_calibrated)
+		schedule_delayed_work(&ctx->calib_work,
+				      msecs_to_jiffies(AMSA05RB06_CALIB_DELAY_MS));
 
 	return dsi_ctx.accum_err;
 }
@@ -908,7 +710,6 @@ static int amsa05rb06_disable(struct drm_panel *panel)
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
 
 	cancel_delayed_work_sync(&ctx->calib_work);
-	cancel_delayed_work_sync(&ctx->status_work);
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 100);
 
@@ -922,7 +723,6 @@ static int amsa05rb06_unprepare(struct drm_panel *panel)
 	mutex_lock(&ctx->cmd_lock);
 	ctx->prepared = false;
 	mutex_unlock(&ctx->cmd_lock);
-	ctx->handed_over = false;
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	usleep_range(5000, 6000);
 	regulator_bulk_disable(ARRAY_SIZE(amsa05rb06_supplies), ctx->supplies);
@@ -971,7 +771,7 @@ static int amsa05rb06_bl_update_status(struct backlight_device *bl)
 	guard(mutex)(&ctx->cmd_lock);
 
 	/* Applied by amsa05rb06_on() when the panel is next powered */
-	if (!ctx->prepared || ctx->handed_over)
+	if (!ctx->prepared)
 		return 0;
 
 	amsa05rb06_set_brightness(ctx, &dsi_ctx, backlight_get_brightness(bl));
@@ -1021,9 +821,7 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 	if (ret < 0)
 		return ret;
 
-	/* For a handover, leave the panel out of reset, as the bootloader did */
-	ctx->reset_gpio = devm_gpiod_get(dev, "reset",
-					 handover ? GPIOD_OUT_LOW : GPIOD_OUT_HIGH);
+	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset-gpios\n");
@@ -1033,12 +831,6 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, PTR_ERR(ctx->tcon_rdy_gpio),
 				     "Failed to get tcon-rdy-gpios\n");
 
-	ctx->err_fg_gpio = devm_gpiod_get_optional(dev, "err-fg", GPIOD_IN);
-	if (IS_ERR(ctx->err_fg_gpio))
-		return dev_err_probe(dev, PTR_ERR(ctx->err_fg_gpio),
-				     "Failed to get err-fg-gpios\n");
-
-	INIT_DELAYED_WORK(&ctx->status_work, amsa05rb06_status_work);
 	INIT_DELAYED_WORK(&ctx->calib_work, amsa05rb06_calib_work);
 	ret = devm_mutex_init(dev, &ctx->cmd_lock);
 	if (ret)
@@ -1063,7 +855,6 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 				     "Cannot register secondary DSI device\n");
 
 	ctx->dsi[0] = dsi;
-	ctx->handed_over = handover;
 	mipi_dsi_set_drvdata(dsi, ctx);
 	mipi_dsi_set_drvdata(ctx->dsi[1], ctx);
 
@@ -1082,8 +873,6 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 		ctx->dsi[i]->format = MIPI_DSI_FMT_RGB888;
 		/* Command mode, continuous HS clock, commands in HS */
 		ctx->dsi[i]->mode_flags = 0;
-		if (clock_noncontinuous)
-			ctx->dsi[i]->mode_flags |= MIPI_DSI_CLOCK_NON_CONTINUOUS;
 
 		ret = devm_mipi_dsi_attach(dev, ctx->dsi[i]);
 		if (ret < 0) {
@@ -1101,7 +890,6 @@ static void amsa05rb06_remove(struct mipi_dsi_device *dsi)
 	struct amsa05rb06 *ctx = mipi_dsi_get_drvdata(dsi);
 
 	cancel_delayed_work_sync(&ctx->calib_work);
-	cancel_delayed_work_sync(&ctx->status_work);
 	drm_panel_remove(&ctx->panel);
 }
 

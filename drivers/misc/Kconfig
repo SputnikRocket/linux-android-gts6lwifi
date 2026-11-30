@@ -394,14 +394,16 @@ config GTS6LWIFI_DIAG
 	bool "Samsung Galaxy Tab S6 (gts6lwifi) boot diagnostics"
 	depends on ARM64 && PRINTK
 	help
-	  Keep the kernel log in Samsung's log buffer in reserved memory,
-	  where the next Samsung kernel (stock Android, or TWRP) shows it in
-	  /proc/last_kmsg, and optionally restart into recovery a set time
-	  into the boot (gts6lwifi_diag.reboot_after=<seconds>). For bringing
-	  up the Galaxy Tab S6 (SM-T860) without a display or USB.
+	  Leave a trace of a boot that goes wrong on the Galaxy Tab S6 Wi-Fi
+	  (SM-T860), for bringing up a kernel without a display or USB: the
+	  kernel log, in Samsung's log buffer in reserved memory (shown by
+	  the next Samsung kernel in /proc/last_kmsg) and, at each restart,
+	  in Samsung's debug partition; a status word in the PMIC's RTC
+	  alarm, which the bootloader prints; and, on request, a restart into
+	  recovery a set time into the boot
+	  (gts6lwifi_diag.reboot_after=<seconds>).
 
-	  It only does anything when the bootloader passes sec_log= on the
-	  command line. If unsure, say N.
+	  The log buffer needs sec_log= on the command line. If unsure, say N.
 
 config SRAM
 	bool "Generic on-chip SRAM driver"

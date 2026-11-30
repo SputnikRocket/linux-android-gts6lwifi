@@ -8,8 +8,8 @@
  * the device tree the stock kernel runs with.
  *
  * Not described yet, for lack of a mainline driver: the Wacom W90xx
- * digitizer (i2c14 @ 0x56), the S2MM005 USB-PD controller, the SM5705
- * charger/fuel gauge/MUIC, the Cirrus Logic audio path and the pogo-pin
+ * digitizer (i2c14 @ 0x56), the S2MM005 USB-PD controller, the SM5705's
+ * charger and fuel gauge, the Cirrus Logic audio path and the pogo-pin
  * keyboard.
  */
 
@@ -63,39 +63,6 @@
 	aliases {
 		serial0 = &uart2;
 		serial1 = &uart13;
-	};
-
-	firmware {
-		/*
-		 * Android's first-stage init mounts vendor and product from
-		 * here, as on stock (the bootloader cannot boot a ramdisk with
-		 * system as root). /dev/block/by-name comes from
-		 * androidboot.boot_devices. No AVB: the vbmeta that this
-		 * kernel needs has verification disabled.
-		 */
-		android {
-			compatible = "android,firmware";
-
-			fstab {
-				compatible = "android,fstab";
-
-				product {
-					compatible = "android,product";
-					dev = "/dev/block/by-name/product";
-					type = "ext4";
-					mnt_flags = "ro,errors=panic";
-					fsmgr_flags = "wait";
-				};
-
-				vendor {
-					compatible = "android,vendor";
-					dev = "/dev/block/by-name/vendor";
-					type = "ext4";
-					mnt_flags = "ro,barrier=1,discard";
-					fsmgr_flags = "wait";
-				};
-			};
-		};
 	};
 
 	chosen {

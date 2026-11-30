@@ -16,8 +16,8 @@
  * Samsung's stock overlays target downstream labels that the mainline
  * DTB does not have, so they fail to apply and the device does not boot.
  *
- * Package this as dtbo.img (an Android DTBO table with this single entry)
- * and flash it together with the mainline boot.img.
+ * Packaged as dtbo.img (an Android DTBO table with this single entry), for
+ * the dtbo partition.
  */
 
 /dts-v1/;

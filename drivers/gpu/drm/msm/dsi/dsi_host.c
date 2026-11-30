@@ -34,18 +34,6 @@
 
 #define DSI_RESET_TOGGLE_DELAY_MS 20
 
-/*
- * Some panels (Anapass DDIs) need the clock lane in LP-11 while they come
- * out of reset, and the continuous HS clock only once they are ready for
- * commands. For them (qcom,defer-continuous-clock), keep the clock lane out
- * of HS at power on and switch it to continuous HS just before the first
- * transfer. The parameter does the same for every DSI host, to try it out.
- */
-static bool dsi_defer_hs_clock;
-module_param(dsi_defer_hs_clock, bool, 0444);
-MODULE_PARM_DESC(dsi_defer_hs_clock,
-		 "Start the continuous DSI HS clock at the first command, not at power on, on every DSI host");
-
 static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc_config *dsc);
 
 static int dsi_get_version(const void __iomem *base, u32 *major, u32 *minor)
@@ -1969,7 +1957,13 @@ static int dsi_host_parse_dt(struct msm_dsi_host *msm_host)
 	const char *te_source;
 	int ret = 0;
 
-	msm_host->defer_hs_clock = dsi_defer_hs_clock ||
+	/*
+	 * Some panels (Anapass DDIs) need the clock lane in LP-11 while they
+	 * come out of reset, and the continuous HS clock only once they are
+	 * ready for commands: for them, keep the clock lane out of HS at power
+	 * on, and switch it to continuous HS just before the first transfer.
+	 */
+	msm_host->defer_hs_clock =
 		of_property_read_bool(np, "qcom,defer-continuous-clock");
 
 	/*
@@ -2486,7 +2480,7 @@ void msm_dsi_host_start_hs_clock(struct mipi_dsi_host *host)
 
 	msm_host->hs_clock_pending = false;
 	dsi_set_continuous_clock(msm_host, msm_host->hs_clock_phy, true);
-	dev_info(&msm_host->pdev->dev, "continuous HS clock started\n");
+	dev_dbg(&msm_host->pdev->dev, "continuous HS clock started\n");
 }
 
 int msm_dsi_host_enable(struct mipi_dsi_host *host)

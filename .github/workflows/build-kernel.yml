@@ -1,4 +1,4 @@
-name: Build kernel + boot.img (gts6lwifi / SM-T860, android-mainline)
+name: Build kernel (gts6lwifi / SM-T860, android-mainline)
 
 on:
   workflow_dispatch:
@@ -23,49 +23,17 @@ on:
         description: "Overlay packaged as dtbo.img (path under arch/arm64/boot/dts, without .dtbo). Leave the default unless you know why: the stock dtbo does not apply to the mainline DTB."
         type: string
         default: "qcom/sm8150-samsung-gts6lwifi-dtbo"
-      cmdline:
-        description: "Kernel command line for boot.img, at most 511 bytes with the options the other inputs add (the bootloader reads no more). Empty = BOOT_CMDLINE from this workflow."
-        type: string
-        default: ""
-      display:
-        description: "msm = panel on the MSM display driver. splash = leave the bootloader's splash framebuffer (and the kernel log on it) up for the whole boot, without the MSM display driver and dispcc: a diagnostic build."
-        type: choice
-        options:
-          - msm
-          - splash
-        default: msm
-      usb_console:
-        description: "Kernel console over USB (CDC ACM serial gadget, console=ttyGS0): read the boot log from a PC without a working screen. Android's own USB (adb, MTP) does not work in such a build: a diagnostic build."
+      diagnostics:
+        description: "Boot diagnostics (drivers/misc/gts6lwifi-diag.c): the kernel log kept in Samsung's RAM log buffer and saved to the debug partition at each restart, and a status word in the PMIC's RTC alarm. See README.gts6lwifi.md."
         type: boolean
         default: false
-      display_test:
-        description: "Display bring-up (diagnostic): drm_debug = the MSM display driver's debug messages (drm.debug=0x02); handover = keep the panel as the bootloader left it (no reset, no commands); clock_noncontinuous = DSI clock lane in LP-11 between transfers (Anapass order: HS clock after TCON_RDY); stock_init = the stock panel init byte for byte."
-        type: choice
-        options:
-          - "off"
-          - drm_debug
-          - handover
-          - clock_noncontinuous
-          - stock_init
-        default: "off"
-      reboot_to_recovery:
-        description: "Save the kernel log to the debug partition and restart into recovery (TWRP) this many seconds into the boot, to read the log there (off = never): a diagnostic build."
-        type: choice
-        options:
-          - "off"
-          - "30"
-          - "60"
-          - "120"
-        default: "off"
 
 permissions:
   contents: read
 
-# A new run replaces an older one of the same variant on the same branch;
-# different variants (display, usb_console, reboot_to_recovery,
-# display_test) build side by side.
+# A new run replaces an older one of the same variant on the same branch
 concurrency:
-  group: kernel-${{ github.ref }}-${{ inputs.display || 'msm' }}-${{ inputs.usb_console && 'usbcon' || 'plain' }}-${{ inputs.reboot_to_recovery || 'off' }}-${{ inputs.display_test || 'off' }}
+  group: kernel-${{ github.ref }}-${{ inputs.diagnostics && 'diag' || 'plain' }}
   cancel-in-progress: true
 
 env:
@@ -77,31 +45,6 @@ env:
   # pahole generates the BTF that gki_defconfig enables. Ubuntu's 1.25 cannot
   # handle this kernel (it stops at 4096 per-CPU variables), so build a newer one.
   PAHOLE_VERSION: v1.30
-  # ---- boot.img header. Same values as the stock SM-T860 boot image
-  # (firmware T860XXS5DWH1, Android 12, Aug 2023 patch level). os_version / patch
-  # level matter: Android's keystore binds keys to them, so keep them equal to the
-  # firmware you run.
-  BOOT_HEADER_VERSION: "1"
-  BOOT_PAGESIZE: "4096"
-  BOOT_BASE: "0x00000000"
-  BOOT_KERNEL_OFFSET: "0x00008000"
-  BOOT_RAMDISK_OFFSET: "0x00000000"
-  BOOT_SECOND_OFFSET: "0x00000000"
-  BOOT_TAGS_OFFSET: "0x01e00000"
-  BOOT_BOARD: SRPSD11A005
-  BOOT_OS_VERSION: "12.0.0"
-  BOOT_OS_PATCH_LEVEL: "2023-08"
-  # The stock command line minus the downstream-only options, plus what a
-  # mainline kernel on this board needs:
-  #  - consoles on the debug UART and on the boot-splash framebuffer
-  #  - androidboot.usbcontroller / boot_devices: mainline device names
-  #  - clk_ignore_unused pd_ignore_unused: keep the display pipeline the
-  #    bootloader set up alive, as there is no panel driver yet
-  #  - sec_log=: Samsung's RAM log buffer (gts6lwifi-diag.c). The bootloader
-  #    appends the same value, but its additions run past the 2047 characters
-  #    a mainline kernel keeps of the command line, so give it early as well
-  BOOT_CMDLINE: "console=ttyMSM0,115200n8 console=tty0 androidboot.hardware=qcom androidboot.console=ttyMSM0 androidboot.memcg=1 androidboot.usbcontroller=a600000.usb androidboot.boot_devices=soc@0/1d84000.ufshc firmware_class.path=/vendor/firmware_mnt/image loop.max_part=7 clk_ignore_unused pd_ignore_unused fbcon=font:TER16x32 sec_log=0x200000@0xC1600000"
-  BOOT_PARTITION_SIZE: "67108864"   # the boot partition is 64 MiB; the build fails if the image would not fit
 
 jobs:
   build:
@@ -113,13 +56,9 @@ jobs:
       EXTRA_CONFIG: ${{ inputs.extra_config }}
       DTB_NAMES: ${{ inputs.dtb_names }}
       DTBO_NAME: ${{ inputs.dtbo_name }}
-      CMDLINE_INPUT: ${{ inputs.cmdline }}
-      DISPLAY_MODE: ${{ inputs.display || 'msm' }}
+      DIAGNOSTICS: ${{ inputs.diagnostics && 'true' || 'false' }}
       # Appended to artifact names, so diagnostic builds can't be mistaken for normal ones
-      USB_CONSOLE: ${{ inputs.usb_console && 'true' || 'false' }}
-      REBOOT_AFTER: ${{ inputs.reboot_to_recovery || 'off' }}
-      DISPLAY_TEST: ${{ inputs.display_test || 'off' }}
-      VARIANT: ${{ inputs.display == 'splash' && '-splash' || '' }}${{ inputs.usb_console && '-usbcon' || '' }}${{ (inputs.reboot_to_recovery && inputs.reboot_to_recovery != 'off') && format('-reboot{0}', inputs.reboot_to_recovery) || '' }}${{ (inputs.display_test && inputs.display_test != 'off') && format('-{0}', inputs.display_test) || '' }}
+      VARIANT: ${{ inputs.diagnostics && '-diag' || '' }}
 
     steps:
       - name: Checkout kernel source
@@ -235,8 +174,8 @@ jobs:
           clang --version | head -n1
           pahole --version
 
-          # dist/kernel -> "kernel" artifact, dist/modules -> "modules", dist/boot -> "boot-img"
-          mkdir -p dist/kernel dist/modules dist/boot
+          # dist/kernel -> "kernel" artifact, dist/modules -> "modules"
+          mkdir -p dist/kernel dist/modules
           LOG=dist/kernel/build.log
 
           read -r -a fragments <<<"${CONFIG_FRAGMENTS:-}"
@@ -255,16 +194,9 @@ jobs:
             KBUILD_BUILD_USER=build-user KBUILD_BUILD_HOST=build-host
           )
 
-          # display=splash: without the MSM display driver and dispcc nothing reprograms
-          # the display, so the bootloader's splash (with the kernel log) stays up
-          if [ "$DISPLAY_MODE" = splash ]; then
-            EXTRA_CONFIG="CONFIG_DRM_MSM=n CONFIG_SM_DISPCC_8250=n ${EXTRA_CONFIG:-}"
-            echo "::notice title=Diagnostic build::display=splash: MSM display driver and dispcc left out"
-          fi
-          # usb_console: a built-in serial gadget takes the USB port for the kernel console
-          if [ "$USB_CONSOLE" = true ]; then
-            EXTRA_CONFIG="CONFIG_USB_G_SERIAL=y CONFIG_U_SERIAL_CONSOLE=y ${EXTRA_CONFIG:-}"
-            echo "::notice title=Diagnostic build::usb_console: kernel console on the USB serial gadget (ttyGS0)"
+          if [ "$DIAGNOSTICS" = true ]; then
+            EXTRA_CONFIG="CONFIG_GTS6LWIFI_DIAG=y ${EXTRA_CONFIG:-}"
+            echo "::notice title=Diagnostic build::boot diagnostics (gts6lwifi-diag) built in"
           fi
 
           make "${make_args[@]}" "$DEFCONFIG" "${fragments[@]}"
@@ -343,6 +275,26 @@ jobs:
           print(f"Image-dtb: {len(img)} byte Image (runtime size {image_size >> 20} MiB) + {len(dtbs)} DTBs ({sum(map(len, dtbs))} bytes)")
           PY
 
+          # dtbo.img: an Android DTBO table (big-endian, as AOSP's mkdtboimg writes it)
+          # holding the one overlay, checked as ABL's LoadAndValidateDtboImg checks it
+          if [ -n "${DTBO_NAME:-}" ]; then
+            python3 - "$B/dts/$DTBO_NAME.dtbo" dist/kernel/dtbo.img <<'PY'
+          import struct, sys
+          ov = open(sys.argv[1], "rb").read()
+          assert ov[:4] == bytes.fromhex("d00dfeed"), "the overlay is not a flattened device tree"
+          hdr_size = entry_size = 32
+          table = struct.pack(">8I", 0xD7B7AB1E, hdr_size + entry_size + len(ov), hdr_size, entry_size, 1, hdr_size, 4096, 0)
+          table += struct.pack(">8I", len(ov), hdr_size + entry_size, 0, 0, 0, 0, 0, 0)
+          open(sys.argv[2], "wb").write(table + ov)
+          t = open(sys.argv[2], "rb").read()
+          magic, total, hsz, esz, cnt, eoff = struct.unpack(">6I", t[:24])
+          dsz, doff = struct.unpack(">2I", t[eoff:eoff + 8])
+          assert (magic, total, hsz, esz, cnt) == (0xD7B7AB1E, len(t), 32, 32, 1) and eoff + cnt * esz <= len(t) \
+              and t[doff:doff + dsz] == ov, "dtbo.img read-back check failed"
+          print("dtbo.img: %d bytes, 1 overlay of %d bytes; read-back OK" % (len(t), dsz))
+          PY
+          fi
+
           for f in Image Image-dtb; do cp "$B/$f" dist/kernel/; done
           mkdir -p dist/kernel/dtbs
           for n in "${dtb_names[@]}"; do cp "$B/dts/$n.dtb" dist/kernel/dtbs/; done
@@ -379,149 +331,6 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # boot.img is assembled here, not taken from a stock image: the header is written from the
-      # BOOT_* values (same layout as AOSP's mkbootimg for header v1) around the kernel built above,
-      # an empty ramdisk (what the stock image has) and Samsung's SEANDROIDENFORCE trailer.
-      # dtbo.img is an Android DTBO table holding the one placeholder overlay.
-      - name: Build boot.img and dtbo.img
-        run: |
-          set -euo pipefail
-          B="$GITHUB_WORKSPACE/out/arch/arm64/boot"
-          export BOOT_CMDLINE="${CMDLINE_INPUT:-$BOOT_CMDLINE}"
-          # Last console= is /dev/console, so Android init's output goes there too
-          if [ "$USB_CONSOLE" = true ]; then
-            BOOT_CMDLINE="$BOOT_CMDLINE console=ttyGS0,115200 ignore_loglevel"
-          fi
-          case "$DISPLAY_TEST" in
-            off) ;;
-            drm_debug) BOOT_CMDLINE="$BOOT_CMDLINE drm.debug=0x02" ;;
-            handover|clock_noncontinuous|stock_init) BOOT_CMDLINE="$BOOT_CMDLINE panel_samsung_amsa05rb06.$DISPLAY_TEST=1" ;;
-            *) echo "::error::unknown display_test: $DISPLAY_TEST"; exit 1 ;;
-          esac
-          # Diagnostic: save the whole log (debug partition, RAM log buffer), restart into TWRP
-          if [ "$REBOOT_AFTER" != off ]; then
-            BOOT_CMDLINE="$BOOT_CMDLINE gts6lwifi_diag.reboot_after=$REBOOT_AFTER gts6lwifi_diag.save_every=15 gts6lwifi_diag.te_probe=1 panel_samsung_amsa05rb06.status_log=1"
-            case " $BOOT_CMDLINE " in *" ignore_loglevel "*) ;; *) BOOT_CMDLINE="$BOOT_CMDLINE ignore_loglevel" ;; esac
-            echo "::notice title=Diagnostic build::reboot_to_recovery: restarts into recovery $REBOOT_AFTER s into the boot"
-          fi
-          dtbo=""
-          [ -z "${DTBO_NAME:-}" ] || dtbo="$B/dts/$DTBO_NAME.dtbo"
-
-          python3 - "$B/Image-dtb" "$GITHUB_WORKSPACE/dist/boot" "$dtbo" <<'PY'
-          import hashlib, os, struct, sys
-          kernel_path, out_dir, dtbo_path = sys.argv[1:4]
-          e = os.environ
-          def need(ok, msg):                                  # fail with a GitHub error annotation, not a traceback
-              if not ok:
-                  print("::error title=boot.img::" + msg); sys.exit(1)
-          num = lambda k: int(e[k], 0)
-          page, base, ver = num("BOOT_PAGESIZE"), num("BOOT_BASE"), num("BOOT_HEADER_VERSION")
-          need(ver == 1, "only boot image header v1 is implemented")
-          pad = lambda b: b + b"\0" * (-len(b) % page)
-          roundup = lambda n: -(-n // page) * page
-
-          y, m = e["BOOT_OS_PATCH_LEVEL"].split("-")
-          a, b, c = (int(x) for x in e["BOOT_OS_VERSION"].split("."))
-          os_word = ((a << 14 | b << 7 | c) << 11) | ((int(y) - 2000) << 4 | int(m))
-
-          kernel = open(kernel_path, "rb").read()
-          need(kernel.startswith(b"UNCOMPRESSED_IMG"), "kernel is not an Image-dtb")
-          img_end = 20 + struct.unpack("<I", kernel[16:20])[0]
-          need(kernel[img_end:][:4] == bytes.fromhex("d00dfeed"), "Image-dtb has no appended device tree (check dtb_names)")
-
-          # empty cpio "newc" archive: just the TRAILER!!! entry
-          nz = b"TRAILER!!!\0"
-          ramdisk = (b"070701" + b"".join(b"%08X" % v for v in [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(nz), 0]) + nz).ljust(124, b"\0")
-
-          # Samsung's bootloader ignores extra_cmdline, where mkbootimg puts what
-          # does not fit in the first 511 bytes: keep the whole line in cmdline
-          board, cmd = e["BOOT_BOARD"].encode(), " ".join(e["BOOT_CMDLINE"].split()).encode()
-          need(len(cmd) <= 511, "kernel command line is %d bytes; the bootloader reads only the first 511" % len(cmd))
-          cmd_main, cmd_extra = cmd, b""
-          sha = hashlib.sha1()                                # header 'id': kernel, ramdisk, second, recovery_dtbo
-          for blob in (kernel, ramdisk, b""):
-              sha.update(blob); sha.update(struct.pack("<I", len(blob)))
-          sha.update(struct.pack("<I", 0))
-          h = b"ANDROID!" + struct.pack(
-              "<10I", len(kernel), base + num("BOOT_KERNEL_OFFSET"), len(ramdisk), base + num("BOOT_RAMDISK_OFFSET"),
-              0, base + num("BOOT_SECOND_OFFSET"), base + num("BOOT_TAGS_OFFSET"), page, ver, os_word)
-          h += board.ljust(16, b"\0") + cmd_main.ljust(512, b"\0") + sha.digest().ljust(32, b"\0") + cmd_extra.ljust(1024, b"\0")
-          h += struct.pack("<IQI", 0, 0, 1648)                # recovery_dtbo size / offset, header size
-          assert len(h) == 1648
-          data = pad(pad(h) + pad(kernel) + pad(ramdisk) + b"SEANDROIDENFORCE")
-          need(len(data) <= num("BOOT_PARTITION_SIZE"),
-               "image is %d bytes, larger than the %d byte boot partition" % (len(data), num("BOOT_PARTITION_SIZE")))
-          open(f"{out_dir}/boot.img", "wb").write(data)
-
-          # Read the file back from disk and check every part of it, the way the bootloader will walk it.
-          d = open(f"{out_dir}/boot.img", "rb").read()
-          ks, ka, rs, ra, ss, sa, ta, ps, hv, ov = struct.unpack("<10I", d[8:48])
-          r_off = ps + roundup(ks)
-          dtbs, off = [], img_end
-          while off < len(kernel):                            # the DTBs must tile the rest of the kernel exactly
-              need(kernel[off:off + 4] == bytes.fromhex("d00dfeed"), "appended data at +%d is not a DTB" % off)
-              size = struct.unpack(">I", kernel[off + 4:off + 8])[0]
-              dtbs.append(size); off += size
-          checks = [
-              (d[:8] == b"ANDROID!", "magic"),
-              ((ks, rs, ss, ps, hv, ov) == (len(kernel), len(ramdisk), 0, page, ver, os_word), "sizes / page size / version / os version"),
-              ((ka, ra, sa, ta) == tuple(base + num(k) for k in ("BOOT_KERNEL_OFFSET", "BOOT_RAMDISK_OFFSET", "BOOT_SECOND_OFFSET", "BOOT_TAGS_OFFSET")), "load addresses"),
-              (d[48:64].rstrip(b"\0") == board, "board name"),
-              (d[64:576].rstrip(b"\0") + d[608:1632].rstrip(b"\0") == cmd, "cmdline / extra_cmdline"),
-              (d[ps + 20 + 56:ps + 20 + 60] == b"ARM\x64", "arm64 Image header after UNCOMPRESSED_IMG"),
-              (d[ps:ps + ks] == kernel, "kernel"),
-              (d[r_off:r_off + rs] == ramdisk, "ramdisk"),
-              (d[r_off + roundup(rs):][:16] == b"SEANDROIDENFORCE", "SEANDROIDENFORCE trailer"),
-              (off == len(kernel), "DTBs run past the end of the kernel"),
-          ]
-          for ok, what in checks:
-              need(ok, "read-back check failed: " + what)
-          print("boot.img: %d bytes; kernel %d bytes = %d byte Image + %d DTBs %s; ramdisk %d bytes; cmdline %d bytes; read-back OK"
-                % (len(d), ks, img_end - 20, len(dtbs), dtbs, rs, len(cmd)))
-
-          # dtbo.img: Android DTBO table (big-endian header, as AOSP mkdtboimg writes it) with one entry
-          if dtbo_path:
-              ov = open(dtbo_path, "rb").read()
-              need(ov[:4] == bytes.fromhex("d00dfeed"), "dtbo is not a flattened device tree")
-              hdr_size = entry_size = 32
-              table = struct.pack(">8I", 0xD7B7AB1E, hdr_size + entry_size + len(ov), hdr_size, entry_size, 1, hdr_size, page, 0)
-              table += struct.pack(">8I", len(ov), hdr_size + entry_size, 0, 0, 0, 0, 0, 0)
-              open(f"{out_dir}/dtbo.img", "wb").write(table + ov)
-              t = open(f"{out_dir}/dtbo.img", "rb").read()       # the checks ABL's LoadAndValidateDtboImg makes
-              magic, total, hsz, esz, cnt, eoff = struct.unpack(">6I", t[:24])
-              dsz, doff = struct.unpack(">2I", t[eoff:eoff + 8])
-              need((magic, total, hsz, esz, cnt) == (0xD7B7AB1E, len(t), 32, 32, 1) and eoff + cnt * esz <= len(t)
-                   and t[doff:doff + dsz] == ov, "dtbo.img read-back check failed")
-              print("dtbo.img: %d bytes, 1 overlay of %d bytes; read-back OK" % (len(t), dsz))
-          PY
-
-          cd dist/boot
-          ls -l
-          sha256sum -- *.img | tee SHA256SUMS
-
-      # The TWRP zip is uploaded unpacked: GitHub zips an artifact for download,
-      # so the downloaded artifact *is* the flashable zip (META-INF/ at its root).
-      # The installer is .github/twrp/update-binary.
-      - name: Build TWRP flashable zip
-        run: |
-          set -euo pipefail
-          if [ ! -f dist/boot/dtbo.img ]; then
-            echo "::warning::no dtbo.img (dtbo_name is empty), so no TWRP zip: the installer flashes boot and dtbo together"
-            exit 0
-          fi
-          z=dist/twrp
-          mkdir -p "$z/META-INF/com/google/android"
-          cp .github/twrp/update-binary .github/twrp/updater-script "$z/META-INF/com/google/android/"
-          cp dist/boot/boot.img dist/boot/dtbo.img "$z/"
-          (cd "$z" && sha256sum boot.img dtbo.img > SHA256SUMS)
-          find "$z" -type f | sort
-          # Check it the way TWRP will use it: zip it, then unpack the installer and images
-          (cd "$z" && zip -qr "$RUNNER_TEMP/twrp-check.zip" .)
-          unzip -l "$RUNNER_TEMP/twrp-check.zip"
-          unzip -q -o "$RUNNER_TEMP/twrp-check.zip" META-INF/com/google/android/update-binary boot.img dtbo.img SHA256SUMS -d "$RUNNER_TEMP/twrp-check"
-          (cd "$RUNNER_TEMP/twrp-check" && sha256sum -c SHA256SUMS)
-          sh -n "$RUNNER_TEMP/twrp-check/META-INF/com/google/android/update-binary"
-
       - name: Job summary
         if: success()
         run: |
@@ -533,20 +342,15 @@ jobs:
             echo "| Toolchain | AOSP clang-$CLANG_VERSION |"
             echo "| Config | \`$DEFCONFIG ${CONFIG_FRAGMENTS:-}\` ${EXTRA_CONFIG:++ \`$EXTRA_CONFIG\`} |"
             echo "| Image | $(stat -c %s dist/kernel/Image) bytes |"
-            echo "| boot.img | $(stat -c %s dist/boot/boot.img) of $BOOT_PARTITION_SIZE bytes |"
             echo "| DTBs | ${DTB_NAMES} |"
-            echo "| USB console | ${USB_CONSOLE}$([ "$USB_CONSOLE" = true ] && echo ' (diagnostic: kernel log on the USB serial gadget, no adb)') |"
-            echo "| Display | ${DISPLAY_MODE}$([ "$DISPLAY_MODE" = splash ] && echo ' (diagnostic: bootloader splash + kernel log, no MSM display driver)') |"
-            echo "| Restart to recovery | ${REBOOT_AFTER}$([ "$REBOOT_AFTER" != off ] && echo " s into the boot (diagnostic: log saved to the debug partition, read it in TWRP)") |"
+            echo "| Boot diagnostics | ${DIAGNOSTICS} |"
             echo
-            echo "Flash \`boot.img\` **and** \`dtbo.img\` together on an unlocked bootloader with a vbmeta that has"
-            echo "verification disabled; see README.gts6lwifi.md:"
-            echo
-            echo "- **TWRP**: download \`gts6lwifi-mainline-twrp-${GITHUB_RUN_NUMBER}${VARIANT}\` and flash the downloaded .zip as it is"
-            echo "  (Install > select zip). It backs up the current boot and dtbo to \`/sdcard/gts6lwifi-mainline-backup/\`."
+            echo "For the AOSP device configuration: \`Image-dtb\` and \`dtbo.img\` from"
+            echo "\`gts6lwifi-mainline-kernel-${GITHUB_RUN_NUMBER}${VARIANT}\`, and the modules from"
+            echo "\`gts6lwifi-mainline-modules-${GITHUB_RUN_NUMBER}${VARIANT}\` of the same run; see README.gts6lwifi.md."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Separate artifacts: kernel (Image/DTBs/config/log), modules, boot images, TWRP zip
+      # Separate artifacts: kernel (Image, Image-dtb, DTBs, dtbo.img, config, log), modules
       - name: Upload kernel artifact
         if: always()
         uses: actions/upload-artifact@v4
@@ -564,20 +368,3 @@ jobs:
           path: dist/modules/
           retention-days: 30
           compression-level: 0   # already a .tar.gz
-
-      - name: Upload boot images artifact
-        if: always() && hashFiles('dist/boot/boot.img') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: gts6lwifi-mainline-boot-img-${{ github.run_number }}${{ env.VARIANT }}
-          path: dist/boot/
-          retention-days: 30
-
-      # Uploaded unpacked, so the artifact download is the flashable zip itself
-      - name: Upload TWRP flashable zip artifact
-        if: always() && hashFiles('dist/twrp/META-INF/com/google/android/update-binary') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: gts6lwifi-mainline-twrp-${{ github.run_number }}${{ env.VARIANT }}
-          path: dist/twrp/
-          retention-days: 30

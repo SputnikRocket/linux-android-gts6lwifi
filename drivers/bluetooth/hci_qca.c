@@ -229,6 +229,7 @@ struct qca_serdev {
 	u32 oper_speed;
 	bool bdaddr_property_broken;
 	bool support_hfp_hw_offload;
+	bool keep_uart_open;
 	const char *firmware_name[2];
 };
 
@@ -1837,6 +1838,14 @@ static int qca_regulator_init(struct hci_uart *hu)
 		break;
 	}
 
+	/*
+	 * Where the circuit that decodes the power pulses also turns the
+	 * controller off while TX is held low, as it is while the port is
+	 * closed, reopening the port would undo the power-on pulse.
+	 */
+	if (qcadev->keep_uart_open)
+		return 0;
+
 	return qca_port_reopen(hu);
 }
 
@@ -2419,6 +2428,9 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 
 	qcadev->bdaddr_property_broken = device_property_read_bool(&serdev->dev,
 			"qcom,local-bd-address-broken");
+
+	qcadev->keep_uart_open = device_property_read_bool(&serdev->dev,
+			"qcom,keep-uart-open");
 
 	if (data)
 		qcadev->btsoc_type = data->soc_type;

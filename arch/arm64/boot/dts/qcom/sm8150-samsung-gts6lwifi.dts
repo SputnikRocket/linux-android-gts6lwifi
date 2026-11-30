@@ -317,6 +317,43 @@
 			no-map;
 		};
 	};
+
+	/*
+	 * The WCN3998's PMU, for its Bluetooth part: the supplies, then its
+	 * reference clock, PM8150's RF_CLK2, which otherwise only ath10k
+	 * (and, presumably, the WLAN firmware on the modem) asks for. The
+	 * WLAN part takes the same supplies directly, as the hotspot broke
+	 * (the WLAN firmware crashed on the switch to access point) with
+	 * WLAN powered through the PMU too.
+	 */
+	wcn3998-pmu {
+		compatible = "qcom,wcn3998-pmu";
+
+		vddio-supply = <&vreg_s4a_1p8>;
+		vddxo-supply = <&vreg_l7a_1p8>;
+		vddrf-supply = <&vreg_l2c_1p3>;
+		vddch0-supply = <&vreg_l11c_3p3>;
+
+		clocks = <&rpmhcc RPMH_RF_CLK2>;
+
+		regulators {
+			vreg_pmu_io: ldo0 {
+				regulator-name = "vreg_pmu_io";
+			};
+
+			vreg_pmu_xo: ldo1 {
+				regulator-name = "vreg_pmu_xo";
+			};
+
+			vreg_pmu_rf: ldo2 {
+				regulator-name = "vreg_pmu_rf";
+			};
+
+			vreg_pmu_ch0: ldo3 {
+				regulator-name = "vreg_pmu_ch0";
+			};
+		};
+	};
 };
 
 &apps_rsc {
@@ -909,10 +946,13 @@
 
 	/*
 	 * As Samsung sets them up, in the one state for the port open and
-	 * closed: the WCN3998 takes its power-on and power-off commands as
-	 * pulses on its UART RX line (our TX), so TX stays with the UART and
-	 * pulled up while the port is closed and reopened around the power-on
-	 * pulse, rather than being handed to the GPIO block in between.
+	 * closed. The WCN3998 takes its power-on and power-off commands as
+	 * pulses on its UART RX line (our TX), and its Bluetooth part stays
+	 * off while TX is held low, as it is with the port closed. Handed to
+	 * the GPIO block and pulled up while closed instead, TX apparently
+	 * kept Bluetooth half on whenever the chip was powered for WLAN: the
+	 * modem's WLAN firmware then mostly failed to start (the modem
+	 * restarting every 40 s), and never did with this setup.
 	 */
 	qup_uart13_default: qup-uart13-default-state {
 		cts-pins {
@@ -1016,10 +1056,13 @@
 	bluetooth {
 		compatible = "qcom,wcn3998-bt";
 
-		vddio-supply = <&vreg_s4a_1p8>;
-		vddxo-supply = <&vreg_l7a_1p8>;
-		vddrf-supply = <&vreg_l2c_1p3>;
-		vddch0-supply = <&vreg_l11c_3p3>;
+		vddio-supply = <&vreg_pmu_io>;
+		vddxo-supply = <&vreg_pmu_xo>;
+		vddrf-supply = <&vreg_pmu_rf>;
+		vddch0-supply = <&vreg_pmu_ch0>;
+
+		/* TX held low (port closed) turns the controller off */
+		qcom,keep-uart-open;
 	};
 };
 

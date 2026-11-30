@@ -568,36 +568,6 @@ static int ana38401_read(struct mipi_dsi_device *dsi, u8 reg, u8 offset,
 	return 0;
 }
 
-/* The MTP's offsets are sign and magnitude */
-static int ana38401_mtp_offset(u8 v)
-{
-	return v & 0x80 ? -(int)(v & 0x7f) : v;
-}
-
-/*
- * The gamma at 360 nits, from the panel's calibration, as Samsung's
- * gamma_cell_determine_max(): each grey point's value is 128 plus its
- * offset, and V255's is 256 plus its offset (V255[8] holds the sign of the
- * offset in the MTP, and bit 8 of the value in the gamma register).
- */
-static void ana38401_gamma_from_mtp(const u8 *mtp, u8 *gamma)
-{
-	int c, i;
-
-	for (c = 0; c < 3; c++) {
-		const u8 *m = &mtp[c * 11];
-		u8 *g = &gamma[c * 11];
-		int v255 = 256 + (m[9] ? -m[7] : m[7]);
-
-		for (i = 0; i < 7; i++)		/* V11 to V203 */
-			g[i] = 128 + ana38401_mtp_offset(m[i]);
-		g[7] = v255 & 0xff;
-		g[8] = 128 + ana38401_mtp_offset(m[8]);	/* V3 */
-		g[9] = v255 >= 256 ? 0x80 : 0;
-		g[10] = 0;				/* VT */
-	}
-}
-
 /*
  * Read the calibration once, from a work item after the first Display On:
  * reading the panel goes through a bus turnaround, and the first power-on
@@ -631,7 +601,7 @@ static void amsa05rb06_calib_work(struct work_struct *work)
 		goto out;
 	}
 
-	ana38401_gamma_from_mtp(mtp, ctx->gamma);
+	ana38401_calibrated_gamma(mtp, ctx->gamma);
 	ctx->gamma_calibrated = true;
 	dev_dbg(&dsi->dev, "gamma from the panel's calibration: %*ph\n",
 		ANA38401_GAMMA_LEN, ctx->gamma);
@@ -639,14 +609,8 @@ static void amsa05rb06_calib_work(struct work_struct *work)
 	ret = ana38401_dimming_gamma(mtp, ctx->level_gamma);
 	if (ret)
 		dev_warn(&dsi->dev, "no smart dimming: %d\n", ret);
-	else if (memcmp(ctx->level_gamma[ANA38401_DIMMING_LEVELS - 1],
-			ctx->gamma, ANA38401_GAMMA_LEN))
-		dev_warn(&dsi->dev, "no smart dimming: its 360-nit gamma differs\n");
 	else
 		ctx->level_gamma_ok = true;
-	if (ctx->level_gamma_ok)
-		dev_dbg(&dsi->dev, "smart dimming: %u levels from the panel's calibration\n",
-			ANA38401_DIMMING_LEVELS);
 
 	amsa05rb06_set_brightness(ctx, &dsi_ctx,
 				  backlight_get_brightness(ctx->panel.backlight));

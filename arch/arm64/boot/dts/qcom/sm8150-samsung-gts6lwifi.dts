@@ -65,6 +65,12 @@
 		serial1 = &uart13;
 	};
 
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion";
+		charge-full-design-microamp-hours = <7040000>;
+	};
+
 	chosen {
 		#address-cells = <2>;
 		#size-cells = <2>;
@@ -568,6 +574,24 @@
 	};
 };
 
+/* The SM5705's fuel gauge, at an address of its own */
+&i2c11 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	fuel-gauge@71 {
+		compatible = "siliconmitus,sm5705-fuel-gauge";
+		reg = <0x71>;
+
+		interrupts-extended = <&tlmm 37 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&fuel_int_n>;
+		pinctrl-names = "default";
+
+		monitored-battery = <&battery>;
+	};
+};
+
 &i2c17 {
 	clock-frequency = <400000>;
 
@@ -821,6 +845,13 @@
 		function = "mdp_vsync";
 		drive-strength = <2>;
 		bias-pull-down;
+	};
+
+	fuel_int_n: fuel-int-n-state {
+		pins = "gpio37";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
 	};
 
 	muic_int_n: muic-int-n-state {

@@ -10,12 +10,17 @@
  * the gauge measures and computes from it, and only reads: with no model
  * loaded, the state of charge is unknown.
  *
+ * The gauge doesn't measure the battery's temperature: a thermistor in the
+ * battery does, through an ADC of the board's (an IIO channel), if there
+ * is one.
+ *
  * The register formats are those of Samsung's driver for the Galaxy Tab S6
  * (SM-T860).
  */
 
 #include <linux/bits.h>
 #include <linux/i2c.h>
+#include <linux/iio/consumer.h>
 #include <linux/math.h>
 #include <linux/minmax.h>
 #include <linux/mod_devicetable.h>
@@ -46,6 +51,7 @@ struct sm5705_fg {
 	struct regmap *regmap;
 	struct power_supply *psy;
 	struct power_supply_battery_info *info;
+	struct iio_channel *temp;	/* the battery's thermistor, if any */
 };
 
 /* Fixed point with 11 fractional bits, in micro units */
@@ -167,6 +173,14 @@ static int sm5705_fg_get_property(struct power_supply *psy,
 			return -ENODATA;
 		val->intval = fg->info->charge_full_design_uah;
 		return 0;
+	case POWER_SUPPLY_PROP_TEMP:
+		if (!fg->temp)
+			return -ENODATA;
+		ret = iio_read_channel_processed(fg->temp, &val->intval);
+		if (ret)
+			return ret;
+		val->intval /= 100;	/* millidegrees to decidegrees */
+		return 0;
 	default:
 		return -EINVAL;
 	}
@@ -181,6 +195,7 @@ static const enum power_supply_property sm5705_fg_properties[] = {
 	POWER_SUPPLY_PROP_VOLTAGE_OCV,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+	POWER_SUPPLY_PROP_TEMP,
 };
 
 static const struct power_supply_desc sm5705_fg_desc = {
@@ -220,6 +235,14 @@ static int sm5705_fg_probe(struct i2c_client *client)
 	ret = regmap_read(fg->regmap, SM5705_FG_REG_DEVICE_ID, &id);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot read the device ID\n");
+
+	fg->temp = devm_iio_channel_get(dev, "temp");
+	if (IS_ERR(fg->temp)) {
+		if (PTR_ERR(fg->temp) != -ENODEV)
+			return dev_err_probe(dev, PTR_ERR(fg->temp),
+					     "cannot get the temperature channel\n");
+		fg->temp = NULL;
+	}
 
 	psy_cfg.drv_data = fg;
 	psy_cfg.fwnode = dev_fwnode(dev);

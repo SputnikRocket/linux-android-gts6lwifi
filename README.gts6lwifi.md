@@ -374,10 +374,16 @@ Four speakers, two at each end, each with a Cirrus Logic CS35L41 amplifier
 * Stock leaves the amplifiers' boost converter at its defaults, which are
   mainline's values for a 1.0 uH inductor and less than 20 uF.
 * Stock runs Cirrus's speaker protection on the amplifiers' DSPs ("DSP1
-  Firmware: Protection", `PCM Source: DSP`); without its firmware and tuning
-  (`cs35l41-dsp1-spk-prot*` from the stock vendor partition), the
-  amplifiers play the TDM slot directly (`PCM Source: ASP`), unprotected:
-  keep the volume moderate.
+  Firmware: Protection", `PCM Source: DSP`), and so does Android here: its
+  audio HAL preloads the DSPs ("DSP1 Preload Switch"), routes the speakers
+  through them, and writes each speaker's calibration (stock's, from the EFS
+  partition) to the firmware's `CAL_*` coefficients each time a stream
+  starts. Those are volatile: they can only be written while the DSP runs.
+  The firmware and tuning are stock's (`cs35l41-dsp1-spk-prot.wmfw` and
+  `.bin`, one tuning for all four), which wm_adsp looks for under the
+  amplifiers' subsystem ID: `cirrus/cs35l41-dsp1-spk-prot-samsung-gts6lwifi.*`.
+  Without them, the amplifiers play the TDM slot directly (`PCM Source:
+  ASP`), unprotected: keep the volume moderate.
 * Stereo follows the screen's rotation, as on stock: the audio HAL maps
   left and right onto the four channels from the rotation Android gives it.
 * The microphones are on a Cirrus Logic CS48L33 codec (SPI, QUP SE3, with a

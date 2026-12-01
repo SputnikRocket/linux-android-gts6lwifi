@@ -196,15 +196,15 @@ config EXTCON_SM5502
 
 config EXTCON_SM5705
 	tristate "Silicon Mitus SM5705 MUIC USB path support"
-	depends on I2C
+	depends on I2C && POWER_SUPPLY
 	select REGMAP_I2C
 	help
 	  Say Y here to enable the MUIC block of the Silicon Mitus SM5705
 	  power management IC, as found in the Samsung Galaxy Tab S6. The
 	  MUIC switches the D+/D- lines of the USB connector, and USB has
 	  no data lines until this driver connects them to the USB PHY.
-
-	  Cable detection is not supported yet.
+	  It also reports the USB port as a power supply: whether a cable
+	  is plugged in, and the kind of port it leads to.
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called extcon-sm5705.

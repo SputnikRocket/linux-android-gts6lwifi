@@ -10,30 +10,57 @@
  * to automatic mode, so the IC can still tell chargers apart while the
  * device is off. Without a driver, USB therefore has no data lines.
  *
- * This driver does only what USB needs: connect D+/D- to the USB PHY while
- * the kernel runs, and hand the switch back to automatic mode at shutdown.
- * It does not detect cables yet. Register layout taken from Samsung's
- * SM-T860 kernel (drivers/muic/universal/muic_regmap_sm5705.c).
+ * This driver connects D+/D- to the USB PHY while the kernel runs, and
+ * hands the switch back to automatic mode at shutdown. It also reports the
+ * USB port as a power supply: online while VBUS is up, with the kind of
+ * port the MUIC detected (BC1.2: standard, charging or dedicated charging
+ * port), so that user space knows when the tablet is plugged in. Register
+ * layout taken from Samsung's SM-T860 kernel
+ * (drivers/muic/universal/muic_regmap_sm5705.c).
  */
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/i2c.h>
+#include <linux/interrupt.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/power_supply.h>
 #include <linux/regmap.h>
 
 #define SM5705_REG_DEVICE_ID		0x01
 #define SM5705_REG_CONTROL		0x02
 /* Set: automatic switching. Clear: MANUAL_SW1 selects the path. */
 #define SM5705_CONTROL_AUTO_SW		BIT(2)
+#define SM5705_CONTROL_MASK_INT		BIT(0)
+/* Interrupts: read to clear */
+#define SM5705_REG_INT1			0x03
+#define SM5705_REG_INT2			0x04
+#define SM5705_REG_INT3			0x05
+#define SM5705_REG_INTMASK1		0x06
+/* Unmasked: attach, detach and bit 5, as on stock */
+#define SM5705_INTMASK1_VALUE		0xdc
+#define SM5705_REG_INTMASK2		0x07
+#define SM5705_REG_DEVICE_TYPE1		0x0a
+#define SM5705_DEVICE_TYPE1_DCP		BIT(6)
+#define SM5705_DEVICE_TYPE1_CDP		BIT(5)
+#define SM5705_DEVICE_TYPE1_SDP		BIT(2)
 #define SM5705_REG_MANUAL_SW1		0x13
 #define SM5705_MANUAL_SW1_DM		GENMASK(7, 5)
 #define SM5705_MANUAL_SW1_DP		GENMASK(4, 2)
 #define SM5705_REG_MAX			0x37
 
+#define SM5705_REG_RESERVED_ID1		0x15
+#define SM5705_RESERVED_ID1_VBUS_VALID	BIT(0)
+
 #define SM5705_SW_OPEN			0x0
 #define SM5705_SW_USB			0x1
+
+struct sm5705_muic {
+	struct device *dev;
+	struct regmap *regmap;
+	struct power_supply *usb;
+};
 
 static const struct regmap_config sm5705_muic_regmap_config = {
 	.reg_bits = 8,
@@ -75,17 +102,132 @@ static void sm5705_muic_release_action(void *data)
 	sm5705_muic_release(data);
 }
 
+static int sm5705_muic_get_online(struct sm5705_muic *muic, int *online)
+{
+	unsigned int val;
+	int ret;
+
+	ret = regmap_read(muic->regmap, SM5705_REG_RESERVED_ID1, &val);
+	if (ret)
+		return ret;
+
+	*online = !!(val & SM5705_RESERVED_ID1_VBUS_VALID);
+	return 0;
+}
+
+static int sm5705_muic_get_usb_type(struct sm5705_muic *muic, int *type)
+{
+	unsigned int val;
+	int ret;
+
+	ret = regmap_read(muic->regmap, SM5705_REG_DEVICE_TYPE1, &val);
+	if (ret)
+		return ret;
+
+	if (val & SM5705_DEVICE_TYPE1_DCP)
+		*type = POWER_SUPPLY_USB_TYPE_DCP;
+	else if (val & SM5705_DEVICE_TYPE1_CDP)
+		*type = POWER_SUPPLY_USB_TYPE_CDP;
+	else if (val & SM5705_DEVICE_TYPE1_SDP)
+		*type = POWER_SUPPLY_USB_TYPE_SDP;
+	else
+		*type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	return 0;
+}
+
+static int sm5705_muic_get_property(struct power_supply *psy,
+				    enum power_supply_property psp,
+				    union power_supply_propval *val)
+{
+	struct sm5705_muic *muic = power_supply_get_drvdata(psy);
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_ONLINE:
+		return sm5705_muic_get_online(muic, &val->intval);
+	case POWER_SUPPLY_PROP_USB_TYPE:
+		return sm5705_muic_get_usb_type(muic, &val->intval);
+	default:
+		return -EINVAL;
+	}
+}
+
+static const enum power_supply_property sm5705_muic_properties[] = {
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_USB_TYPE,
+};
+
+static const struct power_supply_desc sm5705_muic_usb_desc = {
+	.name = "sm5705-usb",
+	.type = POWER_SUPPLY_TYPE_USB,
+	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
+		     BIT(POWER_SUPPLY_USB_TYPE_SDP) |
+		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
+		     BIT(POWER_SUPPLY_USB_TYPE_DCP),
+	.properties = sm5705_muic_properties,
+	.num_properties = ARRAY_SIZE(sm5705_muic_properties),
+	.get_property = sm5705_muic_get_property,
+};
+
+/* A cable came or went, or VBUS changed: clear the interrupts, tell users */
+static irqreturn_t sm5705_muic_irq(int irq, void *data)
+{
+	struct sm5705_muic *muic = data;
+	unsigned int val;
+
+	regmap_read(muic->regmap, SM5705_REG_INT1, &val);
+	regmap_read(muic->regmap, SM5705_REG_INT2, &val);
+	regmap_read(muic->regmap, SM5705_REG_INT3, &val);
+
+	power_supply_changed(muic->usb);
+
+	return IRQ_HANDLED;
+}
+
+static int sm5705_muic_init_irq(struct sm5705_muic *muic, int irq)
+{
+	unsigned int val;
+	int ret;
+
+	/* Clear what is pending, unmask as stock does, then enable */
+	regmap_read(muic->regmap, SM5705_REG_INT1, &val);
+	regmap_read(muic->regmap, SM5705_REG_INT2, &val);
+	regmap_read(muic->regmap, SM5705_REG_INT3, &val);
+
+	ret = regmap_write(muic->regmap, SM5705_REG_INTMASK1,
+			   SM5705_INTMASK1_VALUE);
+	if (!ret)
+		ret = regmap_write(muic->regmap, SM5705_REG_INTMASK2, 0);
+	if (ret)
+		return ret;
+
+	ret = devm_request_threaded_irq(muic->dev, irq, NULL, sm5705_muic_irq,
+					IRQF_ONESHOT, "sm5705-muic", muic);
+	if (ret)
+		return ret;
+
+	return regmap_clear_bits(muic->regmap, SM5705_REG_CONTROL,
+				 SM5705_CONTROL_MASK_INT);
+}
+
 static int sm5705_muic_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
+	struct power_supply_config psy_cfg = {};
+	struct sm5705_muic *muic;
 	struct regmap *regmap;
 	unsigned int id;
 	int ret;
+
+	muic = devm_kzalloc(dev, sizeof(*muic), GFP_KERNEL);
+	if (!muic)
+		return -ENOMEM;
 
 	regmap = devm_regmap_init_i2c(client, &sm5705_muic_regmap_config);
 	if (IS_ERR(regmap))
 		return dev_err_probe(dev, PTR_ERR(regmap),
 				     "failed to initialise regmap\n");
+	muic->dev = dev;
+	muic->regmap = regmap;
 
 	ret = regmap_read(regmap, SM5705_REG_DEVICE_ID, &id);
 	if (ret)
@@ -101,6 +243,21 @@ static int sm5705_muic_probe(struct i2c_client *client)
 
 	i2c_set_clientdata(client, regmap);
 	dev_info(dev, "device ID %#04x, D+/D- connected to USB\n", id);
+
+	psy_cfg.drv_data = muic;
+	psy_cfg.fwnode = dev_fwnode(dev);
+	muic->usb = devm_power_supply_register(dev, &sm5705_muic_usb_desc,
+					       &psy_cfg);
+	if (IS_ERR(muic->usb))
+		return dev_err_probe(dev, PTR_ERR(muic->usb),
+				     "failed to register the USB power supply\n");
+
+	if (client->irq > 0) {
+		ret = sm5705_muic_init_irq(muic, client->irq);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to set up the interrupt\n");
+	}
 
 	return 0;
 }
@@ -136,5 +293,5 @@ static struct i2c_driver sm5705_muic_driver = {
 };
 module_i2c_driver(sm5705_muic_driver);
 
-MODULE_DESCRIPTION("Silicon Mitus SM5705 MUIC USB path driver");
+MODULE_DESCRIPTION("Silicon Mitus SM5705 MUIC driver");
 MODULE_LICENSE("GPL");

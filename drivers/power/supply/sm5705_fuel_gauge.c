@@ -12,7 +12,8 @@
  *
  * The gauge doesn't measure the battery's temperature: a thermistor in the
  * battery does, through an ADC of the board's (an IIO channel), if there
- * is one.
+ * is one. Against the battery's temperature limits, from the device tree,
+ * it gives the battery's health.
  *
  * The register formats are those of Samsung's driver for the Galaxy Tab S6
  * (SM-T860).
@@ -20,6 +21,7 @@
 
 #include <linux/bits.h>
 #include <linux/i2c.h>
+#include <linux/limits.h>
 #include <linux/iio/consumer.h>
 #include <linux/math.h>
 #include <linux/minmax.h>
@@ -136,6 +138,56 @@ static int sm5705_fg_get_status(struct sm5705_fg *fg, int *status)
 	return 0;
 }
 
+static int sm5705_fg_get_temp(struct sm5705_fg *fg, int *decidegrees)
+{
+	int ret;
+
+	if (!fg->temp)
+		return -ENODATA;
+
+	ret = iio_read_channel_processed(fg->temp, decidegrees);
+	if (ret)
+		return ret;
+
+	*decidegrees /= 100;	/* from millidegrees */
+	return 0;
+}
+
+/* The limits are in degrees, INT_MIN or INT_MAX if there are none */
+static bool sm5705_fg_above(int decidegrees, int limit)
+{
+	return limit != INT_MAX && decidegrees > limit * 10;
+}
+
+static bool sm5705_fg_below(int decidegrees, int limit)
+{
+	return limit != INT_MIN && decidegrees < limit * 10;
+}
+
+static int sm5705_fg_get_health(struct sm5705_fg *fg, int *health)
+{
+	struct power_supply_battery_info *info = fg->info;
+	int temp, ret;
+
+	if (!info)
+		return -ENODATA;
+
+	ret = sm5705_fg_get_temp(fg, &temp);
+	if (ret)
+		return ret;
+
+	if (sm5705_fg_above(temp, info->temp_alert_max) ||
+	    sm5705_fg_above(temp, info->temp_max))
+		*health = POWER_SUPPLY_HEALTH_OVERHEAT;
+	else if (sm5705_fg_below(temp, info->temp_alert_min) ||
+		 sm5705_fg_below(temp, info->temp_min))
+		*health = POWER_SUPPLY_HEALTH_COLD;
+	else
+		*health = POWER_SUPPLY_HEALTH_GOOD;
+
+	return 0;
+}
+
 static int sm5705_fg_get_property(struct power_supply *psy,
 				  enum power_supply_property psp,
 				  union power_supply_propval *val)
@@ -150,6 +202,8 @@ static int sm5705_fg_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_PRESENT:
 		val->intval = 1;
 		return 0;
+	case POWER_SUPPLY_PROP_HEALTH:
+		return sm5705_fg_get_health(fg, &val->intval);
 	case POWER_SUPPLY_PROP_TECHNOLOGY:
 		val->intval = fg->info ? fg->info->technology :
 					 POWER_SUPPLY_TECHNOLOGY_UNKNOWN;
@@ -174,13 +228,7 @@ static int sm5705_fg_get_property(struct power_supply *psy,
 		val->intval = fg->info->charge_full_design_uah;
 		return 0;
 	case POWER_SUPPLY_PROP_TEMP:
-		if (!fg->temp)
-			return -ENODATA;
-		ret = iio_read_channel_processed(fg->temp, &val->intval);
-		if (ret)
-			return ret;
-		val->intval /= 100;	/* millidegrees to decidegrees */
-		return 0;
+		return sm5705_fg_get_temp(fg, &val->intval);
 	default:
 		return -EINVAL;
 	}
@@ -189,6 +237,7 @@ static int sm5705_fg_get_property(struct power_supply *psy,
 static const enum power_supply_property sm5705_fg_properties[] = {
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_HEALTH,
 	POWER_SUPPLY_PROP_TECHNOLOGY,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
@@ -251,7 +300,7 @@ static int sm5705_fg_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(fg->psy),
 				     "cannot register the battery\n");
 
-	/* Optional: the battery's design capacity and technology */
+	/* Optional: the battery's design capacity, technology and limits */
 	if (power_supply_get_battery_info(fg->psy, &fg->info))
 		fg->info = NULL;
 

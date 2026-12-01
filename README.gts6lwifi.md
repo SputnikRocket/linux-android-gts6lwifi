@@ -389,9 +389,21 @@ configured by `/vendor/etc/sensors`. Linux can only reach them through
 the SLPI's sensor service, over QRTR, as libssc and hexagonrpcd do for
 postmarketOS: hexagonrpcd serves the SLPI its configuration files over
 FastRPC (the `sdsp` channel, already in `sm8150.dtsi`), and a sensors HAL
-would subscribe to the sensors through the service. None of that is done
-yet. The grip (SAR) sensors,
+would subscribe to the sensors through the service. The sensors run in the
+SLPI's sensor protection domain (stock's `sscrpcd sensorspd`), which the PD
+mapper now lists for SM8150, as for SDM845 and SM8250; the AOSP tree runs
+hexagonrpcd. The sensors HAL isn't written yet. The grip (SAR) sensors,
 ABOV A96T3x6, are on bit-banged I2C buses of the main processor.
+
+### Vibrator
+
+A linear resonant actuator, behind a driver chip that PM8150's GPIO 10
+enables and that takes a PWM: GCC's GP1 clock, out on GPIO 136
+(`clk-pwm`, with the GP clocks now able to take any rate, as on SDM845).
+The chip drives the motor at the PWM's rate divided by 128 (about 205 Hz),
+and as strongly as its duty cycle departs from 50%: `pwm-vibrator`, a force
+feedback input device, which the AOSP tree's vibrator HAL drives below 50%,
+as stock does.
 
 ### Cameras
 

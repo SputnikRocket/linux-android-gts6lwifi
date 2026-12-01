@@ -20,6 +20,8 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
 #include "sm8150.dtsi"
 #include "pm8150.dtsi"
 /* No PM8150B: the SM5705 charges, and SPMI SID 2 does not answer */
@@ -290,6 +292,46 @@
 			no-map;
 		};
 	};
+
+	sound {
+		compatible = "qcom,sm8150-sndcard";
+		model = "Samsung Galaxy Tab S6";
+
+		pinctrl-0 = <&sec_tdm_active>;
+		pinctrl-names = "default";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		/*
+		 * The four speakers, two at each end, on one TDM slot each in
+		 * the order of their amplifiers here, as on stock: front
+		 * left, front right, rear left, rear right (Samsung's names).
+		 * Which play left or right follows the screen's rotation: the
+		 * audio HAL maps its stereo onto the four slots.
+		 */
+		speaker-dai-link {
+			link-name = "Speakers";
+
+			cpu {
+				sound-dai = <&q6afedai SECONDARY_TDM_RX_0>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&speaker_amp_fl 0>, <&speaker_amp_fr 0>,
+					    <&speaker_amp_rl 0>, <&speaker_amp_rr 0>;
+			};
+		};
+	};
 };
 
 &apps_rsc {
@@ -558,6 +600,100 @@
 	firmware-name = "qcom/sm8150/samsung/gts6lwifi/a640_zap.mdt";
 };
 
+/*
+ * The speaker amplifiers, sharing their interrupt and reset lines, with
+ * Samsung's names: RR, RL, FR and FL. Their boost converter values are the
+ * chip's defaults, which stock runs them with: those of a 1 uH inductor and
+ * less than 20 uF.
+ */
+&i2c1 {
+	clock-frequency = <1000000>;
+
+	status = "okay";
+
+	speaker_amp_rr: amplifier@40 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x40>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "RR";
+
+		interrupts-extended = <&tlmm 133 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&speaker_amp_int_n>, <&speaker_amp_reset_n>;
+		pinctrl-names = "default";
+
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
+
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+
+	speaker_amp_rl: amplifier@41 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x41>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "RL";
+
+		interrupts-extended = <&tlmm 133 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_LOW>;
+
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
+
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+
+	speaker_amp_fr: amplifier@42 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x42>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "FR";
+
+		interrupts-extended = <&tlmm 133 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_LOW>;
+
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
+
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+
+	speaker_amp_fl: amplifier@43 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x43>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "FL";
+
+		interrupts-extended = <&tlmm 133 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_LOW>;
+
+		VA-supply = <&vreg_s4a_1p8>;
+		VP-supply = <&vph_pwr>;
+
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+	};
+};
+
 &i2c4 {
 	clock-frequency = <400000>;
 
@@ -767,6 +903,24 @@
 	status = "okay";
 };
 
+&q6afedai {
+	dai@28 {
+		reg = <SECONDARY_TDM_RX_0>;
+		qcom,tdm-sync-mode = <0>;
+		qcom,tdm-sync-src = <1>;
+		qcom,tdm-data-out = <0>;
+		qcom,tdm-invert-sync = <0>;
+		qcom,tdm-data-delay = <1>;
+		qcom,tdm-data-align = <0>;
+	};
+};
+
+&q6asmdai {
+	dai@0 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+	};
+};
+
 &qupv3_id_0 {
 	status = "okay";
 };
@@ -835,10 +989,11 @@
 
 &tlmm {
 	/*
-	 * GPIOs 0-3 are the secure fingerprint-sensor SPI bus (QUP SE0);
-	 * 126-129 are reserved on the reference design as well.
+	 * GPIOs 0-3 are the secure fingerprint sensor's SPI bus (QUP SE0).
+	 * 126-129, reserved on the reference design, are the speakers' TDM
+	 * interface here.
 	 */
-	gpio-reserved-ranges = <0 4>, <126 4>;
+	gpio-reserved-ranges = <0 4>;
 
 	mdp_vsync_te: mdp-vsync-te-state {
 		pins = "gpio8";
@@ -849,6 +1004,27 @@
 
 	fuel_int_n: fuel-int-n-state {
 		pins = "gpio37";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	sec_tdm_active: sec-tdm-active-state {
+		pins = "gpio126", "gpio127", "gpio128", "gpio129";
+		function = "sec_mi2s";
+		drive-strength = <12>;
+		bias-disable;
+	};
+
+	speaker_amp_int_n: speaker-amp-int-n-state {
+		pins = "gpio133";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	speaker_amp_reset_n: speaker-amp-reset-n-state {
+		pins = "gpio148";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;

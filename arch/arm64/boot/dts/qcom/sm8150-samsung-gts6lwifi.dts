@@ -352,6 +352,126 @@
 	};
 
 	/*
+	 * The board's thermistors that Samsung's thermal management reads,
+	 * besides the battery's (the fuel gauge's temperature): near the AP,
+	 * near the charger and near the Wi-Fi power amplifier. Samsung turns
+	 * their ADC voltages into temperatures with tables of its own. These
+	 * are those tables, in 5 degree steps, for the ADC's reading as a
+	 * standard 100 kOhm NTC: taken as it is, it would be 3 to 4 degrees
+	 * high for the AP's thermistor below 80 degrees, and more above.
+	 */
+	ap_therm_sensor: thermal-sensor-ap {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8150_adc ADC5_AMUX_THM1_100K_PU>;
+		io-channel-names = "sensor-channel";
+		temperature-lookup-table = <
+			90000 113888
+			85000 97500
+			80000 86956
+			75000 79166
+			70000 73026
+			65000 68023
+			60000 63800
+			55000 59237
+			50000 53308
+			45000 48116
+			40000 43139
+			35000 38802
+			30000 33823
+			25000 28532
+			20000 22946
+			15000 18378
+			10000 13148
+			5000 7549
+			0 3225
+			(-5000) (-1159)
+			(-10000) (-6339)
+			(-15000) (-11695)
+			(-20000) (-16042)
+		>;
+	};
+
+	charger_therm_sensor: thermal-sensor-charger {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8150l_adc ADC5_AMUX_THM3_100K_PU>;
+		io-channel-names = "sensor-channel";
+		temperature-lookup-table = <
+			90000 90277
+			85000 85434
+			80000 80384
+			75000 75333
+			70000 70131
+			65000 65116
+			60000 61300
+			55000 56525
+			50000 51323
+			45000 46558
+			40000 41395
+			35000 36250
+			30000 31421
+			25000 26513
+			20000 22098
+			15000 16711
+			10000 11527
+			5000 6421
+			0 1451
+			(-5000) (-3354)
+			(-10000) (-7888)
+			(-15000) (-13221)
+			(-20000) (-18542)
+		>;
+	};
+
+	pa_therm_sensor: thermal-sensor-pa {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pm8150l_adc ADC5_AMUX_THM2_100K_PU>;
+		io-channel-names = "sensor-channel";
+		temperature-lookup-table = <
+			90000 104642
+			85000 91666
+			80000 82884
+			75000 75666
+			70000 70263
+			65000 65465
+			60000 61400
+			55000 56355
+			50000 51102
+			45000 46103
+			40000 40930
+			35000 36145
+			30000 31078
+			25000 26376
+			20000 21160
+			15000 16126
+			10000 11111
+			5000 6078
+			0 1182
+			(-5000) (-3903)
+			(-10000) (-8874)
+			(-15000) (-14153)
+			(-20000) (-19167)
+		>;
+	};
+
+	thermal-zones {
+		/* Read on demand, by Android's thermal HAL */
+		ap-thermal {
+			thermal-sensors = <&ap_therm_sensor>;
+		};
+
+		charger-thermal {
+			thermal-sensors = <&charger_therm_sensor>;
+		};
+
+		pa-thermal {
+			thermal-sensors = <&pa_therm_sensor>;
+		};
+	};
+
+	/*
 	 * The period gives GP1 the closest rate to stock's (26277 Hz) the
 	 * clock driver can make: 26229.5 Hz, the XO divided by 15 and 244/5.
 	 * The duty cycle can then be at most 52%: as on stock, the vibrator
@@ -757,6 +877,13 @@
 		pinctrl-0 = <&fuel_int_n>;
 		pinctrl-names = "default";
 
+		/*
+		 * Samsung's table for the battery's thermistor is within 1.3
+		 * degrees of a standard 100 kOhm NTC's
+		 */
+		io-channels = <&pm8150l_adc ADC5_AMUX_THM1_100K_PU>;
+		io-channel-names = "temp";
+
 		monitored-battery = <&battery>;
 	};
 };
@@ -884,6 +1011,42 @@
 /* Same base as the reference design, 16 MiB larger */
 &mpss_mem {
 	reg = <0x0 0x8d800000 0x0 0xa000000>;
+};
+
+&pm8150_adc {
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "ap_therm";
+	};
+};
+
+&pm8150l_adc {
+	channel@4d {
+		reg = <ADC5_AMUX_THM1_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "batt_therm";
+	};
+
+	channel@4e {
+		reg = <ADC5_AMUX_THM2_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "pa_therm";
+	};
+
+	channel@4f {
+		reg = <ADC5_AMUX_THM3_100K_PU>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		qcom,pre-scaling = <1 1>;
+		label = "chg_therm";
+	};
 };
 
 &pm8150_gpios {

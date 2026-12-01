@@ -42,6 +42,8 @@ properties:
       The fuel gauge uses the following battery properties:
       - charge-full-design-microamp-hours
       - device-chemistry
+      - alert-celsius and operating-range-celsius, for the battery's
+        health, against the temperature from io-channels
 
 required:
   - compatible

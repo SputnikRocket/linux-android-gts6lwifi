@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Silicon Mitus SM5705 fuel gauge
+ *
+ * The SM5705's fuel gauge has an I2C address of its own, often on another
+ * bus than the rest of the PMIC. It runs its own algorithm on a model of
+ * the battery, which has to be loaded into it once: it keeps it while it
+ * has power, which it takes from the battery, so the model the bootloader
+ * or another kernel loaded stays across reboots. This driver reports what
+ * the gauge measures and computes from it, and only reads: with no model
+ * loaded, the state of charge is unknown.
+ *
+ * The register formats are those of Samsung's driver for the Galaxy Tab S6
+ * (SM-T860).
+ */
+
+#include <linux/bits.h>
+#include <linux/i2c.h>
+#include <linux/math.h>
+#include <linux/minmax.h>
+#include <linux/mod_devicetable.h>
+#include <linux/module.h>
+#include <linux/power_supply.h>
+#include <linux/regmap.h>
+
+#define SM5705_FG_REG_DEVICE_ID		0x00
+#define SM5705_FG_REG_SOC		0x05	/* percent, 8.8 */
+#define SM5705_FG_REG_OCV		0x06	/* volts, 4.11 */
+#define SM5705_FG_REG_VOLTAGE		0x07	/* volts, 3.11 */
+#define SM5705_FG_REG_CURRENT		0x08	/* amperes, sign and 2.11 */
+#define SM5705_FG_REG_OP_STATUS		0x10
+#define SM5705_FG_OP_STATUS_MODEL	BIT(4)	/* a battery model is loaded */
+#define SM5705_FG_REG_RESET		0x91
+#define SM5705_FG_RESET_DONE		GENMASK(15, 12)	/* 0 until initialised */
+
+#define SM5705_FG_OCV_MASK		GENMASK(14, 0)
+#define SM5705_FG_VOLTAGE_MASK		GENMASK(13, 0)
+#define SM5705_FG_CURRENT_MASK		GENMASK(12, 0)
+#define SM5705_FG_CURRENT_SIGN		BIT(15)
+
+/* Below this, either way, the battery is neither charging nor discharging */
+#define SM5705_FG_IDLE_CURRENT_UA	10000
+
+struct sm5705_fg {
+	struct device *dev;
+	struct regmap *regmap;
+	struct power_supply *psy;
+	struct power_supply_battery_info *info;
+};
+
+/* Fixed point with 11 fractional bits, in micro units */
+static int sm5705_fg_to_micro(unsigned int val)
+{
+	return DIV_ROUND_CLOSEST(val * 15625, 32);	/* val * 1000000 / 2048 */
+}
+
+static int sm5705_fg_read(struct sm5705_fg *fg, unsigned int reg,
+			  unsigned int *val)
+{
+	int ret = regmap_read(fg->regmap, reg, val);
+
+	if (ret)
+		dev_err(fg->dev, "cannot read register %#x: %d\n", reg, ret);
+	return ret;
+}
+
+static bool sm5705_fg_model_loaded(struct sm5705_fg *fg)
+{
+	unsigned int status, reset;
+
+	if (sm5705_fg_read(fg, SM5705_FG_REG_OP_STATUS, &status) ||
+	    sm5705_fg_read(fg, SM5705_FG_REG_RESET, &reset))
+		return false;
+
+	return (status & SM5705_FG_OP_STATUS_MODEL) &&
+	       (reset & SM5705_FG_RESET_DONE);
+}
+
+static int sm5705_fg_get_capacity(struct sm5705_fg *fg, int *percent)
+{
+	unsigned int val;
+	int ret;
+
+	if (!sm5705_fg_model_loaded(fg))
+		return -ENODATA;
+
+	ret = sm5705_fg_read(fg, SM5705_FG_REG_SOC, &val);
+	if (ret)
+		return ret;
+
+	*percent = min(DIV_ROUND_CLOSEST(val, 256), 100);
+	return 0;
+}
+
+static int sm5705_fg_get_current(struct sm5705_fg *fg, int *ua)
+{
+	unsigned int val;
+	int ret;
+
+	ret = sm5705_fg_read(fg, SM5705_FG_REG_CURRENT, &val);
+	if (ret)
+		return ret;
+
+	*ua = sm5705_fg_to_micro(val & SM5705_FG_CURRENT_MASK);
+	if (val & SM5705_FG_CURRENT_SIGN)
+		*ua = -*ua;
+	return 0;
+}
+
+/*
+ * From the current through the battery, as long as there is no charger
+ * driver to ask
+ */
+static int sm5705_fg_get_status(struct sm5705_fg *fg, int *status)
+{
+	int ua, percent, ret;
+
+	ret = sm5705_fg_get_current(fg, &ua);
+	if (ret)
+		return ret;
+
+	if (ua > SM5705_FG_IDLE_CURRENT_UA)
+		*status = POWER_SUPPLY_STATUS_CHARGING;
+	else if (ua > -SM5705_FG_IDLE_CURRENT_UA &&
+		 !sm5705_fg_get_capacity(fg, &percent) && percent == 100)
+		*status = POWER_SUPPLY_STATUS_FULL;
+	else
+		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+
+	return 0;
+}
+
+static int sm5705_fg_get_property(struct power_supply *psy,
+				  enum power_supply_property psp,
+				  union power_supply_propval *val)
+{
+	struct sm5705_fg *fg = power_supply_get_drvdata(psy);
+	unsigned int reg;
+	int ret;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_STATUS:
+		return sm5705_fg_get_status(fg, &val->intval);
+	case POWER_SUPPLY_PROP_PRESENT:
+		val->intval = 1;
+		return 0;
+	case POWER_SUPPLY_PROP_TECHNOLOGY:
+		val->intval = fg->info ? fg->info->technology :
+					 POWER_SUPPLY_TECHNOLOGY_UNKNOWN;
+		return 0;
+	case POWER_SUPPLY_PROP_CAPACITY:
+		return sm5705_fg_get_capacity(fg, &val->intval);
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+		ret = sm5705_fg_read(fg, SM5705_FG_REG_VOLTAGE, &reg);
+		if (!ret)
+			val->intval = sm5705_fg_to_micro(reg & SM5705_FG_VOLTAGE_MASK);
+		return ret;
+	case POWER_SUPPLY_PROP_VOLTAGE_OCV:
+		ret = sm5705_fg_read(fg, SM5705_FG_REG_OCV, &reg);
+		if (!ret)
+			val->intval = sm5705_fg_to_micro(reg & SM5705_FG_OCV_MASK);
+		return ret;
+	case POWER_SUPPLY_PROP_CURRENT_NOW:
+		return sm5705_fg_get_current(fg, &val->intval);
+	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+		if (!fg->info || fg->info->charge_full_design_uah < 0)
+			return -ENODATA;
+		val->intval = fg->info->charge_full_design_uah;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static const enum power_supply_property sm5705_fg_properties[] = {
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_TECHNOLOGY,
+	POWER_SUPPLY_PROP_CAPACITY,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_VOLTAGE_OCV,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+};
+
+static const struct power_supply_desc sm5705_fg_desc = {
+	.name = "sm5705-fuel-gauge",
+	.type = POWER_SUPPLY_TYPE_BATTERY,
+	.properties = sm5705_fg_properties,
+	.num_properties = ARRAY_SIZE(sm5705_fg_properties),
+	.get_property = sm5705_fg_get_property,
+};
+
+static const struct regmap_config sm5705_fg_regmap_config = {
+	.reg_bits = 8,
+	.val_bits = 16,
+	.val_format_endian = REGMAP_ENDIAN_LITTLE,
+	.max_register = 0xff,
+	.cache_type = REGCACHE_NONE,
+};
+
+static int sm5705_fg_probe(struct i2c_client *client)
+{
+	struct device *dev = &client->dev;
+	struct power_supply_config psy_cfg = {};
+	struct sm5705_fg *fg;
+	unsigned int id;
+	int ret;
+
+	fg = devm_kzalloc(dev, sizeof(*fg), GFP_KERNEL);
+	if (!fg)
+		return -ENOMEM;
+
+	fg->dev = dev;
+	fg->regmap = devm_regmap_init_i2c(client, &sm5705_fg_regmap_config);
+	if (IS_ERR(fg->regmap))
+		return dev_err_probe(dev, PTR_ERR(fg->regmap),
+				     "cannot set up the registers\n");
+
+	ret = regmap_read(fg->regmap, SM5705_FG_REG_DEVICE_ID, &id);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot read the device ID\n");
+
+	psy_cfg.drv_data = fg;
+	psy_cfg.fwnode = dev_fwnode(dev);
+	fg->psy = devm_power_supply_register(dev, &sm5705_fg_desc, &psy_cfg);
+	if (IS_ERR(fg->psy))
+		return dev_err_probe(dev, PTR_ERR(fg->psy),
+				     "cannot register the battery\n");
+
+	/* Optional: the battery's design capacity and technology */
+	if (power_supply_get_battery_info(fg->psy, &fg->info))
+		fg->info = NULL;
+
+	if (sm5705_fg_model_loaded(fg))
+		dev_info(dev, "device ID %#x, battery model loaded\n", id);
+	else
+		dev_warn(dev, "device ID %#x, no battery model loaded: state of charge unknown\n",
+			 id);
+
+	return 0;
+}
+
+static const struct of_device_id sm5705_fg_of_match[] = {
+	{ .compatible = "siliconmitus,sm5705-fuel-gauge" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, sm5705_fg_of_match);
+
+static const struct i2c_device_id sm5705_fg_id[] = {
+	{ "sm5705-fuel-gauge" },
+	{ }
+};
+MODULE_DEVICE_TABLE(i2c, sm5705_fg_id);
+
+static struct i2c_driver sm5705_fg_driver = {
+	.driver = {
+		.name = "sm5705-fuel-gauge",
+		.of_match_table = sm5705_fg_of_match,
+	},
+	.probe = sm5705_fg_probe,
+	.id_table = sm5705_fg_id,
+};
+module_i2c_driver(sm5705_fg_driver);
+
+MODULE_DESCRIPTION("Silicon Mitus SM5705 fuel gauge driver");
+MODULE_LICENSE("GPL");

@@ -1051,6 +1051,18 @@ config FUEL_GAUGE_SC27XX
 	  Say Y here to enable support for fuel gauge with SC27XX
 	  PMIC chips.
 
+config FUEL_GAUGE_SM5705
+	tristate "Silicon Mitus SM5705 fuel gauge driver"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Say Y here to enable support for the fuel gauge of the Silicon
+	  Mitus SM5705 PMIC, as in the Samsung Galaxy Tab S6. It reports the
+	  battery's state of charge, voltage and current.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called sm5705_fuel_gauge.
+
 config FUEL_GAUGE_STC3117
        tristate "STMicroelectronics STC3117 fuel gauge driver"
        depends on CRC8

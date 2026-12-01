@@ -760,9 +760,12 @@
 /*
  * The speaker amplifiers, sharing their interrupt and reset lines, with
  * Samsung's names: RR, RL, FR and FL. The reset line is active high, as on
- * stock: the driver sets it to take the amplifiers out of reset. Their boost converter values are the
- * chip's defaults, which stock runs them with: those of a 1 uH inductor and
- * less than 20 uF.
+ * stock: the driver sets it to take the amplifiers out of reset. Their boost
+ * converter values are the chip's defaults, which stock runs them with: those
+ * of a 1 uH inductor and less than 20 uF. Their DSPs' firmware is named after
+ * the tablet (the subsystem ID): stock's speaker protection, with one tuning
+ * for all four, as cirrus/cs35l41-dsp1-spk-prot-samsung-gts6lwifi.wmfw and
+ * .bin.
  */
 &i2c1 {
 	clock-frequency = <1000000>;
@@ -789,6 +792,7 @@
 		cirrus,asp-sdout-hiz = <3>;
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
+		cirrus,subsystem-id = "samsung-gts6lwifi";
 	};
 
 	speaker_amp_rl: amplifier@41 {
@@ -809,6 +813,7 @@
 		cirrus,asp-sdout-hiz = <3>;
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
+		cirrus,subsystem-id = "samsung-gts6lwifi";
 	};
 
 	speaker_amp_fr: amplifier@42 {
@@ -829,6 +834,7 @@
 		cirrus,asp-sdout-hiz = <3>;
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
+		cirrus,subsystem-id = "samsung-gts6lwifi";
 	};
 
 	speaker_amp_fl: amplifier@43 {
@@ -849,6 +855,7 @@
 		cirrus,asp-sdout-hiz = <3>;
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
+		cirrus,subsystem-id = "samsung-gts6lwifi";
 	};
 };
 

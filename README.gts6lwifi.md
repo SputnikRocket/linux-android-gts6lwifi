@@ -29,7 +29,11 @@ The tablet boots Android 17 (AOSP).
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot on 2.4 GHz, Wi-Fi Direct work. The WLAN firmware crashes when the station leaves a 5 GHz access point |
 | Bluetooth: WCN3998 (hci_qca) | Works (A2DP tested). The fix for Bluetooth at boot (from CI run 67) still has to be tested on the tablet |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 |
-| S Pen (Wacom W90xx), audio, charger and fuel gauge (SM5705), USB-C/PD (S2MM005), cameras, pogo keyboard | Not yet: no mainline drivers |
+| Battery: SM5705 fuel gauge | Driver written, to be tested; see [Battery and charging](#battery-and-charging) |
+| Speakers: four CS35L41 amplifiers | Audio DSP services, sound card and amplifiers described, to be tested; see [Speakers](#speakers) |
+| Sensors: accelerometer, gyroscope, magnetometer, light | On the SLPI; see [Sensors](#sensors) |
+| Cameras: S5K3M5, S5K5E9, S5K4HA | Not yet; see [Cameras](#cameras) |
+| Charger (SM5705), S Pen (Wacom W90xx), USB-C/PD (S2MM005), grip sensors, vibrator, microphones, pogo keyboard | Not yet: no mainline drivers |
 
 ## What is in the tree
 
@@ -45,6 +49,8 @@ at commit `1836b19cdc0a` (7.3.0). The commits on top of it are the port:
 | `drivers/gpu/drm/panel/panel-samsung-amsa05rb06-*` | The panel driver, and Samsung's smart dimming |
 | `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver |
 | `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC, which connects USB's data lines |
+| `drivers/power/supply/sm5705_fuel_gauge.c` | The SM5705's fuel gauge |
+| `arch/arm64/boot/dts/qcom/sm8150.dtsi`, `sound/soc/qcom/sm8250.c` | SM8150's audio DSP services (APR); TDM speakers on the SM8250 machine driver, which now also takes SM8150 |
 | `drivers/gpu/drm/msm/` | The DSI host defers its continuous clock where the DT asks (`qcom,defer-continuous-clock`); the DPU turns off autorefresh on every interface of a bonded command mode panel, not only the master's |
 | `drivers/soc/qcom/rpmh*.c`, `drivers/regulator/qcom-rpmh-regulator.c` | No RPMh reads on SM8150, where they hang (see [PMICs](#pmics-and-regulators)) |
 | `drivers/soc/qcom/socinfo.c`, `include/dt-bindings/arm/qcom,ids.h` | SoC ID 361, SM8150P |
@@ -52,7 +58,7 @@ at commit `1836b19cdc0a` (7.3.0). The commits on top of it are the port:
 | `drivers/misc/gts6lwifi-diag.c` | Boot diagnostics, for diagnostic builds only (see [Debugging](#debugging)) |
 | `drivers/net/wireless/ath/ath10k/` | Temporary switches to find what crashes the WLAN firmware on a 5 GHz disconnect |
 | `drivers/usb/gadget/` | For the USB serial console of diagnostic builds |
-| `Documentation/devicetree/bindings/` | Bindings for the panel, touchscreen and MUIC, the board's compatible and the DSI property |
+| `Documentation/devicetree/bindings/` | Bindings for the panel, touchscreen, MUIC and fuel gauge, the board's compatible, the DSI property and the SM8150 sound card |
 | `.github/` | The CI build |
 
 The new drivers, bindings and device trees pass `checkpatch.pl --strict`,
@@ -320,6 +326,80 @@ does: don't touch the screen while the tablet boots.
   Samsung's, from the stock vendor partition, so hci_uart is a module.
 * The controller has no address of its own: the AOSP build sets one at
   boot.
+
+### Battery and charging
+
+The SM5705 PMIC charges (at 0x49 on QUP SE4, with the MUIC at 0x25), with
+its fuel gauge at an address of its own on another bus (0x71 on QUP SE11,
+alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
+
+* The fuel gauge computes the state of charge from a model of the battery,
+  which it keeps while the battery powers it: stock loads it, from the
+  `battery_params` of its device tree. `sm5705_fuel_gauge` only reads,
+  so the state of charge it reports is the model's that stock loaded; with
+  none (bit 4 of register 0x10 clear), it is unknown. Voltage, open-circuit
+  voltage and current come from registers 0x07, 0x06 and 0x08 (fixed point
+  with 11 fractional bits), the state of charge from 0x05 (8.8 percent).
+  The charging state follows the current until the charger has a driver.
+* The battery's temperature is a thermistor on the PMIC's ADC (stock's
+  `temp_table_adc`), not the fuel gauge's.
+* Still to do: the charger (input and charge current limits, charge
+  termination and status, from Samsung's `sm5705_charger.c`), as part of an
+  SM5705 MFD driver with its flash LEDs (the camera's flash) and haptics;
+  loading the battery model when it is missing. Until the gauge is tested,
+  Android keeps the health HAL that reports a full battery: one that read
+  an unknown or wrong state of charge could shut the tablet down.
+
+### Speakers
+
+Four speakers, two at each end, each with a Cirrus Logic CS35L41 amplifier
+(0x40 to 0x43 on QUP SE1, at 1 MHz). Samsung names them FL, FR, RL and RR.
+
+* They share one interrupt (GPIO 133) and one reset line (GPIO 148), and
+  take audio over the secondary TDM interface (GPIO 126 to 129, reserved on
+  Qualcomm's reference board but not here): 8 slots of 32 bits at 48 kHz,
+  a 12.288 MHz bit clock, the frame sync one bit before the slot (DSP_A).
+  Stock gives each amplifier one slot (FL 0, FR 1, RL 2, RR 3) and the
+  stream four channels.
+* Mainline's CS35L41 driver takes the slot width from the sample width, so
+  the speakers' link carries 32-bit samples, a channel per amplifier, in
+  the order the link lists them. The SM8250 machine driver does this for
+  any TDM port; it now also takes `qcom,sm8150-sndcard`.
+* The audio DSP services (APR: q6core, q6afe, q6asm, q6adm) are the
+  ADSP's, as on SDM845; their buffers use SMMU stream `0x1b21`.
+* Stock leaves the amplifiers' boost converter at its defaults, which are
+  mainline's values for a 1.0 uH inductor and less than 20 uF.
+* Stock runs Cirrus's speaker protection on the amplifiers' DSPs ("DSP1
+  Firmware: Protection", `PCM Source: DSP`); without its firmware and tuning
+  (`cs35l41-dsp1-spk-prot*` from the stock vendor partition), the
+  amplifiers play the TDM slot directly (`PCM Source: ASP`), unprotected:
+  keep the volume moderate.
+* Stereo follows the screen's rotation, as on stock: the audio HAL maps
+  left and right onto the four channels from the rotation Android gives it.
+* The microphones are on a Cirrus Logic CS48L33 codec (SPI, QUP SE3, with a
+  DSP of its own), which mainline doesn't support yet (its CS48L32 driver is
+  the nearest).
+
+### Sensors
+
+The accelerometer and gyroscope (ST LSM6DSO, on I3C), the magnetometer
+(AKM AK0991x, on I2C) and the light sensor (Vishay VEML3328) are on the
+SLPI's own buses, which its firmware drives: Qualcomm's sensor core,
+configured by `/vendor/etc/sensors`. Linux can only reach them through
+the SLPI's sensor service, over QRTR, as libssc and hexagonrpcd do for
+postmarketOS: hexagonrpcd serves the SLPI its configuration files over
+FastRPC (the `sdsp` channel, already in `sm8150.dtsi`), and a sensors HAL
+would subscribe to the sensors through the service. None of that is done
+yet. The grip (SAR) sensors,
+ABOV A96T3x6, are on bit-banged I2C buses of the main processor.
+
+### Cameras
+
+Rear S5K3M5 (13 MP, with an actuator), rear ultra-wide S5K5E9 (5 MP) and
+front S5K4HA (8 MP), on the two CCI buses. Mainline has a driver for the
+S5K3M5 and the CCI, but its camera subsystem (CAMSS) driver doesn't support
+SM8150's (Titan 175) yet: SDM845's (Titan 170) is the nearest. Userspace
+would be libcamera's Android HAL, with its software ISP.
 
 ### Modem restarts
 

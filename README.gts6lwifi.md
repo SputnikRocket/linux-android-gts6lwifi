@@ -342,13 +342,17 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
   with 11 fractional bits), the state of charge from 0x05 (8.8 percent).
   The charging state follows the current until the charger has a driver.
 * The battery's temperature is a thermistor on the PMIC's ADC (stock's
-  `temp_table_adc`), not the fuel gauge's.
+  `temp_table_adc`), not the fuel gauge's. Against the battery's
+  `alert-celsius` (stock's 0 and 50 degrees, outside which it stops
+  charging), it gives the battery's health: cold, good or overheated.
+* The gauge counts charge cycles in register 0x0a, in a way Samsung's driver
+  configures and doesn't document, so the driver doesn't report a cycle
+  count: Android's health HAL for the tablet counts them (see the AOSP
+  device tree).
 * Still to do: the charger (input and charge current limits, charge
   termination and status, from Samsung's `sm5705_charger.c`), as part of an
   SM5705 MFD driver with its flash LEDs (the camera's flash) and haptics;
-  loading the battery model when it is missing. Until the gauge is tested,
-  Android keeps the health HAL that reports a full battery: one that read
-  an unknown or wrong state of charge could shut the tablet down.
+  loading the battery model when it is missing.
 
 ### Speakers
 

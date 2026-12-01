@@ -29,6 +29,14 @@ properties:
     maxItems: 1
     description: Alert (low state of charge or voltage), active low
 
+  io-channels:
+    items:
+      - description: Battery temperature, from the battery's thermistor
+
+  io-channel-names:
+    items:
+      - const: temp
+
   monitored-battery:
     description: |
       The fuel gauge uses the following battery properties:
@@ -53,6 +61,8 @@ examples:
             compatible = "siliconmitus,sm5705-fuel-gauge";
             reg = <0x71>;
             interrupts = <37 IRQ_TYPE_LEVEL_LOW>;
+            io-channels = <&pm8150l_adc 0x4d>;
+            io-channel-names = "temp";
             monitored-battery = <&battery>;
         };
     };

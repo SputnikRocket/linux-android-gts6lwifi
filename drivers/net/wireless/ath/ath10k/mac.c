@@ -5188,6 +5188,7 @@ static int ath10k_start(struct ieee80211_hw *hw)
 	u32 param;
 	int ret = 0;
 	struct wmi_bb_timing_cfg_arg bb_timing = {};
+	bool restarting = false;
 
 	/*
 	 * This makes sense only when restarting hw. It is harmless to call
@@ -5204,6 +5205,7 @@ static int ath10k_start(struct ieee80211_hw *hw)
 		break;
 	case ATH10K_STATE_RESTARTING:
 		ar->state = ATH10K_STATE_RESTARTED;
+		restarting = true;
 		break;
 	case ATH10K_STATE_ON:
 	case ATH10K_STATE_RESTARTED:
@@ -5382,6 +5384,12 @@ static int ath10k_start(struct ieee80211_hw *hw)
 
 	ar->radar_conf_state = ATH10K_RADAR_CONFIRMATION_IDLE;
 
+	/* A restart completes in ath10k_reconfig_complete(). A start from
+	 * scratch, after a restart that failed, ends that run of failures.
+	 */
+	if (!restarting)
+		atomic_set(&ar->fail_cont_count, 0);
+
 	mutex_unlock(&ar->conf_mutex);
 	return 0;
 
@@ -5393,6 +5401,16 @@ err_power_down:
 
 err_off:
 	ar->state = ATH10K_STATE_OFF;
+
+	/* The recovery failed and is over: count it, and let the next
+	 * firmware crash start a new one. Otherwise, the next crash would
+	 * wait for this recovery, count a failure, and skip recovering,
+	 * until the device is wedged.
+	 */
+	if (restarting) {
+		atomic_inc(&ar->fail_cont_count);
+		atomic_set(&ar->pending_recovery, 0);
+	}
 
 err:
 	mutex_unlock(&ar->conf_mutex);

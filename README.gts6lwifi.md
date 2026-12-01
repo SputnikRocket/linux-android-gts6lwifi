@@ -403,10 +403,28 @@ would be libcamera's Android HAL, with its software ISP.
 
 ### Modem restarts
 
-At some boots the modem restarts every 40 s, until ath10k has finished its
-QMI handshake with the WLAN firmware. Not understood yet. ath10k's debug
-messages are built in, off until `ath10k_core`'s `debug_mask` is set (e.g.
-`0x300020` for QMI, SNOC and boot).
+At many boots the modem restarted every 40 s, up to ten times, before the
+WLAN firmware came up: `fatal error without message`, the modem's own
+fatal error, with no reason left in SMEM (item 421, as on stock). ath10k
+isn't involved: it never reached the WLAN firmware before the last
+restart. The modem loads the WLAN firmware (`wlanmdsp.mbn`) over TFTP from
+the Android side, and the likely cause is there: db845c's old copy of
+tqftpserv rejects or mishandles requests that this modem's firmware makes.
+The AOSP tree now uses upstream tqftpserv, still to be tested; tqftpserv
+and rmtfs log to the kernel log.
+
+To look further:
+
+* the modem's memory at the crash: set
+  `/sys/class/remoteproc/remoteprocN/coredump` (the modem's) to `enabled`
+  before it, and read the dump from `/sys/class/devcoredump`;
+* ath10k's debug messages, built in, off until `ath10k_core`'s
+  `debug_mask` is set (e.g. `0x300020` for QMI, SNOC and boot).
+
+Stock differs in two more ways, not tried yet: its WLAN driver (icnss)
+powers the WCN3998 only once the WLAN firmware is up, where ath10k powers
+it at probe; and before an orderly modem shutdown, it asks the WLAN
+firmware to shut down (`QMI_WLFW_SHUTDOWN_REQ`).
 
 ## Debugging
 

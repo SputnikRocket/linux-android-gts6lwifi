@@ -67,10 +67,15 @@
 		serial1 = &uart13;
 	};
 
+	/*
+	 * Stock stops charging outside 0 to 50 degrees and calls the battery
+	 * cold or overheated there
+	 */
 	battery: battery {
 		compatible = "simple-battery";
 		device-chemistry = "lithium-ion";
 		charge-full-design-microamp-hours = <7040000>;
+		alert-celsius = <0 50>;
 	};
 
 	chosen {

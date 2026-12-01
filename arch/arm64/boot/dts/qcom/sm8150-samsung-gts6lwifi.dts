@@ -634,7 +634,8 @@
 
 /*
  * The speaker amplifiers, sharing their interrupt and reset lines, with
- * Samsung's names: RR, RL, FR and FL. Their boost converter values are the
+ * Samsung's names: RR, RL, FR and FL. The reset line is active high, as on
+ * stock: the driver sets it to take the amplifiers out of reset. Their boost converter values are the
  * chip's defaults, which stock runs them with: those of a 1 uH inductor and
  * less than 20 uF.
  */
@@ -650,7 +651,7 @@
 		sound-name-prefix = "RR";
 
 		interrupts-extended = <&tlmm 133 IRQ_TYPE_LEVEL_LOW>;
-		reset-gpios = <&tlmm 148 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_HIGH>;
 		pinctrl-0 = <&speaker_amp_int_n>, <&speaker_amp_reset_n>;
 		pinctrl-names = "default";
 
@@ -672,7 +673,7 @@
 		sound-name-prefix = "RL";
 
 		interrupts-extended = <&tlmm 133 IRQ_TYPE_LEVEL_LOW>;
-		reset-gpios = <&tlmm 148 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_HIGH>;
 
 		VA-supply = <&vreg_s4a_1p8>;
 		VP-supply = <&vph_pwr>;
@@ -692,7 +693,7 @@
 		sound-name-prefix = "FR";
 
 		interrupts-extended = <&tlmm 133 IRQ_TYPE_LEVEL_LOW>;
-		reset-gpios = <&tlmm 148 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_HIGH>;
 
 		VA-supply = <&vreg_s4a_1p8>;
 		VP-supply = <&vph_pwr>;
@@ -712,7 +713,7 @@
 		sound-name-prefix = "FL";
 
 		interrupts-extended = <&tlmm 133 IRQ_TYPE_LEVEL_LOW>;
-		reset-gpios = <&tlmm 148 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&tlmm 148 GPIO_ACTIVE_HIGH>;
 
 		VA-supply = <&vreg_s4a_1p8>;
 		VP-supply = <&vph_pwr>;

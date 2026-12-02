@@ -14,7 +14,8 @@
  * hands the switch back to automatic mode at shutdown. It also reports the
  * USB port as a power supply: online while VBUS is up, with the kind of
  * port the MUIC detected (BC1.2: standard, charging or dedicated charging
- * port), so that user space knows when the tablet is plugged in. Register
+ * port), so that user space, and the battery, know when the tablet is
+ * plugged in. Register
  * layout taken from Samsung's SM-T860 kernel
  * (drivers/muic/universal/muic_regmap_sm5705.c).
  */
@@ -41,10 +42,16 @@
 /* Unmasked: attach, detach and bit 5, as on stock */
 #define SM5705_INTMASK1_VALUE		0xdc
 #define SM5705_REG_INTMASK2		0x07
-#define SM5705_REG_DEVICE_TYPE1		0x0a
-#define SM5705_DEVICE_TYPE1_DCP		BIT(6)
-#define SM5705_DEVICE_TYPE1_CDP		BIT(5)
-#define SM5705_DEVICE_TYPE1_SDP		BIT(2)
+/* The port BC1.2 detection found */
+#define SM5705_REG_CHG_TYPE		0x17
+#define SM5705_CHG_TYPE_MASK		GENMASK(4, 0)
+#define SM5705_CHG_TYPE_DCP		0x01
+#define SM5705_CHG_TYPE_CDP		0x02
+#define SM5705_CHG_TYPE_SDP		0x04
+#define SM5705_CHG_TYPE_SDP_TIMEOUT	0x08	/* no data contact: a USB port */
+/* From here: dedicated chargers (U200, AFC, LO TA, QC 2.0) */
+#define SM5705_CHG_TYPE_U200		0x10
+#define SM5705_CHG_TYPE_QC20		0x13
 #define SM5705_REG_MANUAL_SW1		0x13
 #define SM5705_MANUAL_SW1_DM		GENMASK(7, 5)
 #define SM5705_MANUAL_SW1_DP		GENMASK(4, 2)
@@ -120,18 +127,27 @@ static int sm5705_muic_get_usb_type(struct sm5705_muic *muic, int *type)
 	unsigned int val;
 	int ret;
 
-	ret = regmap_read(muic->regmap, SM5705_REG_DEVICE_TYPE1, &val);
+	ret = regmap_read(muic->regmap, SM5705_REG_CHG_TYPE, &val);
 	if (ret)
 		return ret;
 
-	if (val & SM5705_DEVICE_TYPE1_DCP)
+	val &= SM5705_CHG_TYPE_MASK;
+	switch (val) {
+	case SM5705_CHG_TYPE_DCP:
+	case SM5705_CHG_TYPE_U200 ... SM5705_CHG_TYPE_QC20:
 		*type = POWER_SUPPLY_USB_TYPE_DCP;
-	else if (val & SM5705_DEVICE_TYPE1_CDP)
+		break;
+	case SM5705_CHG_TYPE_CDP:
 		*type = POWER_SUPPLY_USB_TYPE_CDP;
-	else if (val & SM5705_DEVICE_TYPE1_SDP)
+		break;
+	case SM5705_CHG_TYPE_SDP:
+	case SM5705_CHG_TYPE_SDP_TIMEOUT:
 		*type = POWER_SUPPLY_USB_TYPE_SDP;
-	else
+		break;
+	default:
 		*type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+		break;
+	}
 	return 0;
 }
 
@@ -168,15 +184,24 @@ static const struct power_supply_desc sm5705_muic_usb_desc = {
 	.get_property = sm5705_muic_get_property,
 };
 
-/* A cable came or went, or VBUS changed: clear the interrupts, tell users */
+/*
+ * A cable came or went, or VBUS changed: clear the interrupts, connect the
+ * USB path again, as stock does on each attach (an attach can leave it
+ * open, and the host then doesn't see the device), tell users
+ */
 static irqreturn_t sm5705_muic_irq(int irq, void *data)
 {
 	struct sm5705_muic *muic = data;
 	unsigned int val;
+	int ret;
 
 	regmap_read(muic->regmap, SM5705_REG_INT1, &val);
 	regmap_read(muic->regmap, SM5705_REG_INT2, &val);
 	regmap_read(muic->regmap, SM5705_REG_INT3, &val);
+
+	ret = sm5705_muic_connect_usb(muic->regmap);
+	if (ret)
+		dev_err(muic->dev, "cannot connect USB: %d\n", ret);
 
 	power_supply_changed(muic->usb);
 

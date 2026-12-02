@@ -847,7 +847,7 @@
 	status = "okay";
 
 	/* USB D+/D- switch: USB has no data lines until this connects them */
-	extcon@25 {
+	muic: extcon@25 {
 		compatible = "siliconmitus,sm5705-muic";
 		reg = <0x25>;
 
@@ -877,6 +877,9 @@
 		 */
 		io-channels = <&pm8150l_adc ADC5_AMUX_THM1_100K_PU>;
 		io-channel-names = "temp";
+
+		/* The USB port, which the charger charges from */
+		power-supplies = <&muic>;
 
 		monitored-battery = <&battery>;
 	};

@@ -25,7 +25,7 @@ The tablet boots Android 17 (AOSP).
 | GPU: Adreno 640 | Works (Mesa freedreno and turnip in userspace) |
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers |
 | Power and volume keys, cover hall sensor | Work |
-| ADSP, CDSP, SLPI, modem | Start; see [Remote processors](#remote-processors). The modem sometimes restarts every 40 s at boot |
+| ADSP, CDSP, SLPI, modem | Start; see [Remote processors](#remote-processors). The modem's restart 40 s after some boots should be fixed from CI run 77 (see [Modem restarts](#modem-restarts)) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot on 2.4 GHz, Wi-Fi Direct work. The WLAN firmware crashes when the station leaves a 5 GHz access point |
 | Bluetooth: WCN3998 (hci_qca) | Works (A2DP tested). The fix for Bluetooth at boot (from CI run 67) still has to be tested on the tablet |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 |
@@ -433,28 +433,26 @@ would be libcamera's Android HAL, with its software ISP.
 
 ### Modem restarts
 
-At many boots the modem restarted every 40 s, up to ten times, before the
-WLAN firmware came up: `fatal error without message`, the modem's own
-fatal error, with no reason left in SMEM (item 421, as on stock). ath10k
-isn't involved: it never reached the WLAN firmware before the last
-restart. The modem loads the WLAN firmware (`wlanmdsp.mbn`) over TFTP from
-the Android side, and the likely cause is there: db845c's old copy of
-tqftpserv rejects or mishandles requests that this modem's firmware makes.
-The AOSP tree now uses upstream tqftpserv, still to be tested; tqftpserv
-and rmtfs log to the kernel log.
+At some boots the modem restarted 40 s after it started, before it asked
+the Android side for any file: `fatal error without message`, its
+watchdog. Its first start then registered only two QRTR services, and the
+kernel logged `failed to announce new service` as it came up. The cause
+was QRTR's: since the core sends our HELLO to a node itself, it drops every
+other packet to the node until that HELLO is out, and when the modem's
+HELLO came first, the name service's announcements of the local services
+(rmtfs among them) were dropped, so the modem never learned of rmtfs.
+Upstream fixed it (`net: qrtr: announce local services again once our
+HELLO is sent`, and the name service carrying on after a failed send),
+backported here from CI run 77. The SLPI's restarts showed the same
+message.
 
-To look further:
+To look further, if the modem still restarts:
 
 * the modem's memory at the crash: set
   `/sys/class/remoteproc/remoteprocN/coredump` (the modem's) to `enabled`
   before it, and read the dump from `/sys/class/devcoredump`;
 * ath10k's debug messages, built in, off until `ath10k_core`'s
   `debug_mask` is set (e.g. `0x300020` for QMI, SNOC and boot).
-
-Stock differs in two more ways, not tried yet: its WLAN driver (icnss)
-powers the WCN3998 only once the WLAN firmware is up, where ath10k powers
-it at probe; and before an orderly modem shutdown, it asks the WLAN
-firmware to shut down (`QMI_WLFW_SHUTDOWN_REQ`).
 
 ## Debugging
 

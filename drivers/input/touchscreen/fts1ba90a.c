@@ -7,6 +7,11 @@
  * controllers (see s6sy761.c), with 0-based touch IDs and STM's own
  * commands for reset, calibration and scanning. Protocol taken from
  * Samsung's SM-T860 kernel (drivers/input/touchscreen/stm/fts1ba90a).
+ *
+ * As Samsung's driver does, the controller is powered only while the input
+ * device is open, and reset and set up again each time it is opened. Only
+ * stopping and starting its scanning, the touchscreen could stay silent
+ * after Android closed and opened it at boot.
  */
 
 #include <linux/bitfield.h>
@@ -337,23 +342,44 @@ static irqreturn_t fts1ba90a_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+/* Power on, reset, set up and start scanning */
 static int fts1ba90a_start(struct fts1ba90a *ts)
 {
 	int ret;
 
-	ret = fts1ba90a_set_scan_mode(ts, FTS_SCAN_MODE_MS_SS);
+	ret = fts1ba90a_power_on(ts);
 	if (ret)
 		return ret;
+
+	ret = fts1ba90a_init(ts, false);
+	if (!ret)
+		ret = fts1ba90a_set_scan_mode(ts, FTS_SCAN_MODE_MS_SS);
+	if (ret) {
+		fts1ba90a_power_off(ts);
+		return ret;
+	}
 
 	enable_irq(ts->client->irq);
 
 	return 0;
 }
 
+/* Stop scanning, lift the contacts still down, and power off */
 static void fts1ba90a_stop(struct fts1ba90a *ts)
 {
+	unsigned int i;
+
 	disable_irq(ts->client->irq);
 	fts1ba90a_set_scan_mode(ts, FTS_SCAN_MODE_OFF);
+
+	for (i = 0; i < FTS_MAX_FINGERS; i++) {
+		input_mt_slot(ts->input, i);
+		input_mt_report_slot_inactive(ts->input);
+	}
+	input_mt_sync_frame(ts->input);
+	input_sync(ts->input);
+
+	fts1ba90a_power_off(ts);
 }
 
 static int fts1ba90a_input_open(struct input_dev *dev)
@@ -368,11 +394,6 @@ static void fts1ba90a_input_close(struct input_dev *dev)
 	struct fts1ba90a *ts = input_get_drvdata(dev);
 
 	fts1ba90a_stop(ts);
-}
-
-static void fts1ba90a_power_off_action(void *data)
-{
-	fts1ba90a_power_off(data);
 }
 
 static int fts1ba90a_probe(struct i2c_client *client)
@@ -401,28 +422,33 @@ static int fts1ba90a_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to get regulators\n");
 
+	/* Identify and calibrate the controller, then leave it off until opened */
 	ret = fts1ba90a_power_on(ts);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to power on\n");
 
-	ret = devm_add_action_or_reset(dev, fts1ba90a_power_off_action, ts);
-	if (ret)
-		return ret;
-
 	ret = fts1ba90a_init(ts, true);
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to initialize\n");
+	if (ret) {
+		dev_err_probe(dev, ret, "failed to initialize\n");
+		goto power_off;
+	}
 
 	ret = fts1ba90a_read(ts, &dev_id_cmd, 1, id, sizeof(id));
-	if (ret)
-		return dev_err_probe(dev, ret, "failed to read device ID\n");
+	if (ret) {
+		dev_err_probe(dev, ret, "failed to read device ID\n");
+		goto power_off;
+	}
 
-	if (id[2] != FTS_DEVICE_ID0 && id[3] != FTS_DEVICE_ID1)
-		return dev_err_probe(dev, -ENODEV, "unknown device ID %5ph\n", id);
+	if (id[2] != FTS_DEVICE_ID0 && id[3] != FTS_DEVICE_ID1) {
+		ret = dev_err_probe(dev, -ENODEV, "unknown device ID %5ph\n", id);
+		goto power_off;
+	}
 
 	if (!fts1ba90a_read(ts, &fw_cmd, 1, fw, sizeof(fw)))
 		dev_info(dev, "firmware 0x%04x, config 0x%04x\n",
 			 (fw[0] << 8) | fw[1], (fw[2] << 8) | fw[3]);
+
+	fts1ba90a_power_off(ts);
 
 	ts->input = devm_input_allocate_device(dev);
 	if (!ts->input)
@@ -458,8 +484,13 @@ static int fts1ba90a_probe(struct i2c_client *client)
 		return dev_err_probe(dev, ret, "failed to request IRQ\n");
 
 	return input_register_device(ts->input);
+
+power_off:
+	fts1ba90a_power_off(ts);
+	return ret;
 }
 
+/* Powered only while open: off across a suspend, as when closed */
 static int fts1ba90a_suspend(struct device *dev)
 {
 	struct fts1ba90a *ts = i2c_get_clientdata(to_i2c_client(dev));
@@ -469,25 +500,14 @@ static int fts1ba90a_suspend(struct device *dev)
 	if (input_device_enabled(ts->input))
 		fts1ba90a_stop(ts);
 
-	fts1ba90a_power_off(ts);
-
 	return 0;
 }
 
 static int fts1ba90a_resume(struct device *dev)
 {
 	struct fts1ba90a *ts = i2c_get_clientdata(to_i2c_client(dev));
-	int ret;
 
 	guard(mutex)(&ts->input->mutex);
-
-	ret = fts1ba90a_power_on(ts);
-	if (ret)
-		return ret;
-
-	ret = fts1ba90a_init(ts, false);
-	if (ret)
-		return ret;
 
 	if (input_device_enabled(ts->input))
 		return fts1ba90a_start(ts);

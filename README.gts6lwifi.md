@@ -25,7 +25,7 @@ The tablet boots Android 17 (AOSP).
 | GPU: Adreno 640 | Works (Mesa freedreno and turnip in userspace) |
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers |
 | Power and volume keys, cover hall sensor | Work |
-| ADSP, CDSP, SLPI, modem | Start; see [Remote processors](#remote-processors). The modem's restart 40 s after some boots should be fixed from CI run 77 (see [Modem restarts](#modem-restarts)) |
+| ADSP, CDSP, SLPI, modem | Start; see [Remote processors](#remote-processors). The modem's restart 40 s after some boots is fixed from CI run 77 (see [Modem restarts](#modem-restarts)) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot on 2.4 GHz, Wi-Fi Direct work. The WLAN firmware crashes when the station leaves a 5 GHz access point |
 | Bluetooth: WCN3998 (hci_qca) | Works (A2DP tested). The fix for Bluetooth at boot (from CI run 67) still has to be tested on the tablet |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 |
@@ -223,9 +223,12 @@ memory is at `0x9e400000`.
 The USB data lines go through the SM5705's MUIC (I2C 0x25 on `i2c4`,
 interrupt on GPIO 122), which the stock kernel disconnects at shutdown:
 without `extcon-sm5705`, which connects them at probe, USB never
-enumerates. It doesn't detect cables yet. Orientation, roles and power
-delivery are the S2MM005's, which has no mainline driver, so the port is
-USB 2.0, device mode only.
+enumerates. The MUIC detects the kind of port (BC1.2) only in automatic
+mode with the switch open: the driver leaves it there while unplugged and
+connects USB once a new attach is detected (see [Battery and
+charging](#battery-and-charging)). Orientation, roles and power delivery
+are the S2MM005's, which has no mainline driver, so the port is USB 2.0,
+device mode only.
 
 ### Display
 
@@ -268,7 +271,11 @@ USB 2.0, device mode only.
 The controller reports in portrait (1600x2560), the panel scans landscape
 (2560x1600): `touchscreen-inverted-x` and `touchscreen-swapped-x-y` turn
 one into the other. The driver calibrates at probe, as the stock driver
-does: don't touch the screen while the tablet boots.
+does: don't touch the screen while the tablet boots. The controller is
+powered only while the input device is open, and initialised again each
+time it is opened, as stock does: Android closes it while the screen is
+off, and X4's tablet had no touch after boot until the screen went off and
+on again.
 
 ### Remote processors
 
@@ -342,13 +349,15 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
   voltage and current come from registers 0x07, 0x06 and 0x08 (fixed point
   with 11 fractional bits), the state of charge from 0x05 (8.8 percent).
   Until the charger has a driver, the charging state comes from the USB
-  port's supply (the MUIC's, `power-supplies`) and the current: full once
-  charged full while plugged in, until unplugged or below stock's 98%
-  recharge level; charging while current goes in; not charging while
-  plugged in otherwise.
+  port's supply (the MUIC's, `power-supplies`): charging while plugged in,
+  as stock reports it, even on a PC's port that gives less than the tablet
+  draws; full once charged full while plugged in, until unplugged or below
+  stock's 98% recharge level.
 * The MUIC reports the port's type from its charger type register (0x17),
   as stock does: a PC's port, whose data contact detection times out, is a
-  standard port too. It connects the USB lines again on each cable event.
+  standard port too. Unplugged, the driver hands the switch back to the
+  MUIC, which detects the next port; plugged in, it connects the USB lines
+  once the port is detected, or after a second.
 * The battery's temperature is a thermistor on the PMIC's ADC (stock's
   `temp_table_adc`), not the fuel gauge's. Against the battery's
   `alert-celsius` (stock's 0 and 50 degrees, outside which it stops
@@ -443,8 +452,10 @@ HELLO came first, the name service's announcements of the local services
 (rmtfs among them) were dropped, so the modem never learned of rmtfs.
 Upstream fixed it (`net: qrtr: announce local services again once our
 HELLO is sent`, and the name service carrying on after a failed send),
-backported here from CI run 77. The SLPI's restarts showed the same
-message.
+backported here from CI run 77: on X4's three boots, one of them a restart
+with the cable in as before, the modem came up once each time and Wi-Fi
+with it. `failed to announce new service` can still show, now harmlessly.
+The SLPI's restarts showed the same message.
 
 To look further, if the modem still restarts:
 

@@ -11,7 +11,10 @@
  * device is off. Without a driver, USB therefore has no data lines.
  *
  * This driver connects D+/D- to the USB PHY while the kernel runs, and
- * hands the switch back to automatic mode at shutdown. It also reports the
+ * hands the switch back to automatic mode at shutdown. The IC detects the
+ * kind of port only in automatic mode, with the switch open: so while
+ * unplugged the switch stays there, and on the next attach the driver
+ * connects USB once the detection is done. It also reports the
  * USB port as a power supply: online while VBUS is up, with the kind of
  * port the MUIC detected (BC1.2: standard, charging or dedicated charging
  * port), so that user space, and the battery, know when the tablet is
@@ -22,6 +25,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/devm-helpers.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/mod_devicetable.h>
@@ -63,10 +67,18 @@
 #define SM5705_SW_OPEN			0x0
 #define SM5705_SW_USB			0x1
 
+/*
+ * The longest a port's detection takes (BC1.2: data contact detection's
+ * timeout, then primary and secondary detection), before USB is connected
+ * all the same
+ */
+#define SM5705_DETECTION_MS		1000
+
 struct sm5705_muic {
 	struct device *dev;
 	struct regmap *regmap;
 	struct power_supply *usb;
+	struct delayed_work connect_work;
 };
 
 static const struct regmap_config sm5705_muic_regmap_config = {
@@ -120,6 +132,15 @@ static int sm5705_muic_get_online(struct sm5705_muic *muic, int *online)
 
 	*online = !!(val & SM5705_RESERVED_ID1_VBUS_VALID);
 	return 0;
+}
+
+/* Whether the IC has detected the kind of port */
+static bool sm5705_muic_detected(struct sm5705_muic *muic)
+{
+	unsigned int val;
+
+	return !regmap_read(muic->regmap, SM5705_REG_CHG_TYPE, &val) &&
+	       (val & SM5705_CHG_TYPE_MASK);
 }
 
 static int sm5705_muic_get_usb_type(struct sm5705_muic *muic, int *type)
@@ -184,24 +205,55 @@ static const struct power_supply_desc sm5705_muic_usb_desc = {
 	.get_property = sm5705_muic_get_property,
 };
 
+static void sm5705_muic_connect_work(struct work_struct *work)
+{
+	struct sm5705_muic *muic = container_of(to_delayed_work(work),
+						struct sm5705_muic,
+						connect_work);
+	int ret;
+
+	ret = sm5705_muic_connect_usb(muic->regmap);
+	if (ret)
+		dev_err(muic->dev, "cannot connect USB: %d\n", ret);
+
+	power_supply_changed(muic->usb);
+}
+
 /*
- * A cable came or went, or VBUS changed: clear the interrupts, connect the
- * USB path again, as stock does on each attach (an attach can leave it
- * open, and the host then doesn't see the device), tell users
+ * A cable came or went, or VBUS changed: clear the interrupts. Unplugged,
+ * hand the switch back to the IC, for the next attach's detection.
+ * Plugged in, connect the USB path again, as stock does on each attach (an
+ * attach can leave it open, and the host then doesn't see the device):
+ * right away once the port is detected, else after the detection's time.
  */
 static irqreturn_t sm5705_muic_irq(int irq, void *data)
 {
 	struct sm5705_muic *muic = data;
 	unsigned int val;
-	int ret;
+	int online, ret;
 
 	regmap_read(muic->regmap, SM5705_REG_INT1, &val);
 	regmap_read(muic->regmap, SM5705_REG_INT2, &val);
 	regmap_read(muic->regmap, SM5705_REG_INT3, &val);
 
-	ret = sm5705_muic_connect_usb(muic->regmap);
-	if (ret)
-		dev_err(muic->dev, "cannot connect USB: %d\n", ret);
+	ret = sm5705_muic_get_online(muic, &online);
+	if (ret) {
+		dev_err(muic->dev, "cannot read VBUS: %d\n", ret);
+		online = true;	/* keep USB connected */
+	}
+
+	if (!online) {
+		cancel_delayed_work_sync(&muic->connect_work);
+		ret = sm5705_muic_release(muic->regmap);
+		if (ret)
+			dev_err(muic->dev, "cannot release the switch: %d\n",
+				ret);
+	} else if (sm5705_muic_detected(muic)) {
+		mod_delayed_work(system_wq, &muic->connect_work, 0);
+	} else {
+		mod_delayed_work(system_wq, &muic->connect_work,
+				 msecs_to_jiffies(SM5705_DETECTION_MS));
+	}
 
 	power_supply_changed(muic->usb);
 
@@ -266,7 +318,13 @@ static int sm5705_muic_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
-	i2c_set_clientdata(client, regmap);
+	/* Cancelled before the switch is released */
+	ret = devm_delayed_work_autocancel(dev, &muic->connect_work,
+					   sm5705_muic_connect_work);
+	if (ret)
+		return ret;
+
+	i2c_set_clientdata(client, muic);
 	dev_info(dev, "device ID %#04x, D+/D- connected to USB\n", id);
 
 	psy_cfg.drv_data = muic;
@@ -289,10 +347,17 @@ static int sm5705_muic_probe(struct i2c_client *client)
 
 static void sm5705_muic_shutdown(struct i2c_client *client)
 {
-	struct regmap *regmap = i2c_get_clientdata(client);
+	struct sm5705_muic *muic = i2c_get_clientdata(client);
 
-	if (regmap)
-		sm5705_muic_release(regmap);
+	if (!muic)
+		return;
+
+	/* Nothing connects USB again */
+	if (client->irq > 0)
+		disable_irq(client->irq);
+	cancel_delayed_work_sync(&muic->connect_work);
+
+	sm5705_muic_release(muic->regmap);
 }
 
 static const struct of_device_id sm5705_muic_of_match[] = {

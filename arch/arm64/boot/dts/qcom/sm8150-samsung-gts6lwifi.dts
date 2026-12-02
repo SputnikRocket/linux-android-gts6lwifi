@@ -172,24 +172,6 @@
 		vin-supply = <&vph_pwr>;
 	};
 
-	/*
-	 * The vibrator's drive: GCC's GP1 clock, from the XO, out on GPIO 136.
-	 * Its driver chip runs the motor (a linear resonant actuator) at the
-	 * clock's rate divided by 128, about 205 Hz as on stock, and as
-	 * strongly as the duty cycle departs from 50%.
-	 */
-	vib_pwm: pwm {
-		compatible = "clk-pwm";
-		#pwm-cells = <2>;
-
-		clocks = <&gcc GCC_GP1_CLK>;
-		assigned-clocks = <&gcc GCC_GP1_CLK_SRC>;
-		assigned-clock-parents = <&rpmhcc RPMH_CXO_CLK>;
-
-		pinctrl-0 = <&motor_pwm>;
-		pinctrl-names = "default";
-	};
-
 	reserved-memory {
 		/* The kernel stores its KASLR offset here for the bootloader */
 		memory@80001000 {
@@ -477,17 +459,17 @@
 	};
 
 	/*
-	 * The period gives GP1 the closest rate to stock's (26277 Hz) the
-	 * clock driver can make: 26229.5 Hz, the XO divided by 15 and 244/5.
-	 * The duty cycle can then be at most 52%: as on stock, the vibrator
-	 * HAL drives it below 50%. The driver chip is enabled from PM8150's
-	 * GPIO 10.
+	 * The vibrator: a coin motor, which PM8150L's LDO7 powers, on or off,
+	 * as on stock (msm_vibrator, motor-vdd_type 1). Stock asks for 3.3 V;
+	 * the regulator's nearest step is 3.304 V. (Stock's samsung,vibrator
+	 * node, for a linear motor on GCC's GP1 clock, is for other boards: its
+	 * driver isn't built.)
 	 */
 	vibrator {
-		compatible = "pwm-vibrator";
-		pwms = <&vib_pwm 0 38130>;
-		pwm-names = "enable";
-		enable-gpios = <&pm8150_gpios 10 GPIO_ACTIVE_HIGH>;
+		compatible = "regulator-haptic";
+		haptic-supply = <&vreg_l7c_3p0>;
+		min-microvolt = <3304000>;
+		max-microvolt = <3304000>;
 	};
 };
 
@@ -1227,13 +1209,6 @@
 	speaker_amp_int_n: speaker-amp-int-n-state {
 		pins = "gpio133";
 		function = "gpio";
-		drive-strength = <2>;
-		bias-disable;
-	};
-
-	motor_pwm: motor-pwm-state {
-		pins = "gpio136";
-		function = "gcc_gp1";
 		drive-strength = <2>;
 		bias-disable;
 	};

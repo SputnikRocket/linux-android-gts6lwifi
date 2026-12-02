@@ -48,12 +48,16 @@
 /* Below this, either way, the battery is neither charging nor discharging */
 #define SM5705_FG_IDLE_CURRENT_UA	10000
 
+/* Stock's charger charges again below this (battery,recharge_condition_soc) */
+#define SM5705_FG_RECHARGE_PERCENT	98
+
 struct sm5705_fg {
 	struct device *dev;
 	struct regmap *regmap;
 	struct power_supply *psy;
 	struct power_supply_battery_info *info;
 	struct iio_channel *temp;	/* the battery's thermistor, if any */
+	bool full;	/* charged full, and still plugged in */
 };
 
 /* Fixed point with 11 fractional bits, in micro units */
@@ -116,22 +120,46 @@ static int sm5705_fg_get_current(struct sm5705_fg *fg, int *ua)
 }
 
 /*
- * From the current through the battery, as long as there is no charger
- * driver to ask
+ * From whether a supply is online (the USB port, from the device tree's
+ * power-supplies) and the current through the battery, as long as there is
+ * no charger driver to ask. Once charged full, the battery stays full until
+ * it is unplugged or the charger would charge it again: at full charge, the
+ * current goes back and forth around 0 as the charger tops it off and the
+ * tablet draws from it.
  */
 static int sm5705_fg_get_status(struct sm5705_fg *fg, int *status)
 {
-	int ua, percent, ret;
+	int ua, percent, supplied, ret;
+	bool known;
 
 	ret = sm5705_fg_get_current(fg, &ua);
 	if (ret)
 		return ret;
 
-	if (ua > SM5705_FG_IDLE_CURRENT_UA)
-		*status = POWER_SUPPLY_STATUS_CHARGING;
-	else if (ua > -SM5705_FG_IDLE_CURRENT_UA &&
-		 !sm5705_fg_get_capacity(fg, &percent) && percent == 100)
+	known = !sm5705_fg_get_capacity(fg, &percent);
+	supplied = power_supply_am_i_supplied(fg->psy);
+	if (supplied < 0) {
+		/* No supply described: from the current alone */
+		if (ua > SM5705_FG_IDLE_CURRENT_UA)
+			*status = POWER_SUPPLY_STATUS_CHARGING;
+		else if (ua > -SM5705_FG_IDLE_CURRENT_UA && known && percent == 100)
+			*status = POWER_SUPPLY_STATUS_FULL;
+		else
+			*status = POWER_SUPPLY_STATUS_DISCHARGING;
+		return 0;
+	}
+
+	if (!supplied || !known || percent < SM5705_FG_RECHARGE_PERCENT)
+		WRITE_ONCE(fg->full, false);
+	else if (percent == 100)
+		WRITE_ONCE(fg->full, true);
+
+	if (supplied && READ_ONCE(fg->full))
 		*status = POWER_SUPPLY_STATUS_FULL;
+	else if (ua > SM5705_FG_IDLE_CURRENT_UA)
+		*status = POWER_SUPPLY_STATUS_CHARGING;
+	else if (supplied)
+		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
 	else
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
 
@@ -253,6 +281,8 @@ static const struct power_supply_desc sm5705_fg_desc = {
 	.properties = sm5705_fg_properties,
 	.num_properties = ARRAY_SIZE(sm5705_fg_properties),
 	.get_property = sm5705_fg_get_property,
+	/* Plugged in or out: the status changes */
+	.external_power_changed = power_supply_changed,
 };
 
 static const struct regmap_config sm5705_fg_regmap_config = {

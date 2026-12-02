@@ -33,7 +33,8 @@ The tablet boots Android 17 (AOSP).
 | Speakers: four CS35L41 amplifiers | Audio DSP services, sound card and amplifiers described, to be tested; see [Speakers](#speakers) |
 | Sensors: accelerometer, gyroscope, magnetometer, light | On the SLPI; see [Sensors](#sensors) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA | Not yet; see [Cameras](#cameras) |
-| Charger (SM5705), S Pen (Wacom W90xx), USB-C/PD (S2MM005), grip sensors, vibrator, microphones, pogo keyboard | Not yet: no mainline drivers |
+| Vibrator | `regulator-haptic`, to be tested; see [Vibrator](#vibrator) |
+| Charger (SM5705), S Pen (Wacom W90xx), USB-C/PD (S2MM005), grip sensors, microphones, pogo keyboard | Not yet: no mainline drivers |
 
 ## What is in the tree
 
@@ -407,13 +408,13 @@ ABOV A96T3x6, are on bit-banged I2C buses of the main processor.
 
 ### Vibrator
 
-A linear resonant actuator, behind a driver chip that PM8150's GPIO 10
-enables and that takes a PWM: GCC's GP1 clock, out on GPIO 136
-(`clk-pwm`, with the GP clocks now able to take any rate, as on SDM845).
-The chip drives the motor at the PWM's rate divided by 128 (about 205 Hz),
-and as strongly as its duty cycle departs from 50%: `pwm-vibrator`, a force
-feedback input device, which the AOSP tree's vibrator HAL drives below 50%,
-as stock does.
+A coin motor (an eccentric rotating mass), which PM8150L's LDO7 powers:
+on or off, at 3.3 V on stock (`msm_vibrator`, its regulator's
+`motor-vdd_type`), 3.304 V here, the regulator's nearest step.
+`regulator-haptic` makes it a force feedback input device, which the AOSP
+tree's vibrator HAL drives. Stock's device tree also describes a linear
+motor on GCC's GP1 clock (`samsung,vibrator`), which this board doesn't
+have: its driver (`CONFIG_SS_VIBRATOR`) isn't built.
 
 ### Cameras
 

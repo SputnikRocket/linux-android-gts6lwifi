@@ -341,7 +341,14 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
   none (bit 4 of register 0x10 clear), it is unknown. Voltage, open-circuit
   voltage and current come from registers 0x07, 0x06 and 0x08 (fixed point
   with 11 fractional bits), the state of charge from 0x05 (8.8 percent).
-  The charging state follows the current until the charger has a driver.
+  Until the charger has a driver, the charging state comes from the USB
+  port's supply (the MUIC's, `power-supplies`) and the current: full once
+  charged full while plugged in, until unplugged or below stock's 98%
+  recharge level; charging while current goes in; not charging while
+  plugged in otherwise.
+* The MUIC reports the port's type from its charger type register (0x17),
+  as stock does: a PC's port, whose data contact detection times out, is a
+  standard port too. It connects the USB lines again on each cable event.
 * The battery's temperature is a thermistor on the PMIC's ADC (stock's
   `temp_table_adc`), not the fuel gauge's. Against the battery's
   `alert-celsius` (stock's 0 and 50 degrees, outside which it stops

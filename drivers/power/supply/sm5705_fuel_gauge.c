@@ -121,11 +121,14 @@ static int sm5705_fg_get_current(struct sm5705_fg *fg, int *ua)
 
 /*
  * From whether a supply is online (the USB port, from the device tree's
- * power-supplies) and the current through the battery, as long as there is
- * no charger driver to ask. Once charged full, the battery stays full until
- * it is unplugged or the charger would charge it again: at full charge, the
- * current goes back and forth around 0 as the charger tops it off and the
- * tablet draws from it.
+ * power-supplies), as long as there is no charger driver to ask: the
+ * charger charges whenever there is one. On a weak port, a PC's, the
+ * current through the battery goes back and forth around 0 as the tablet
+ * draws more than the port gives, but the battery is charging all the
+ * same, as stock reports it. Once charged full, the battery stays full
+ * until it is unplugged or the charger would charge it again: at full
+ * charge, the current goes back and forth around 0 too, as the charger
+ * tops it off and the tablet draws from it.
  */
 static int sm5705_fg_get_status(struct sm5705_fg *fg, int *status)
 {
@@ -154,14 +157,12 @@ static int sm5705_fg_get_status(struct sm5705_fg *fg, int *status)
 	else if (percent == 100)
 		WRITE_ONCE(fg->full, true);
 
-	if (supplied && READ_ONCE(fg->full))
-		*status = POWER_SUPPLY_STATUS_FULL;
-	else if (ua > SM5705_FG_IDLE_CURRENT_UA)
-		*status = POWER_SUPPLY_STATUS_CHARGING;
-	else if (supplied)
-		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
-	else
+	if (!supplied)
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+	else if (READ_ONCE(fg->full))
+		*status = POWER_SUPPLY_STATUS_FULL;
+	else
+		*status = POWER_SUPPLY_STATUS_CHARGING;
 
 	return 0;
 }

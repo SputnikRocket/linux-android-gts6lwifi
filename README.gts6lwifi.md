@@ -438,6 +438,20 @@ mapper now lists for SM8150, as for SDM845 and SM8250; the AOSP tree runs
 hexagonrpcd. The sensors HAL isn't written yet. The grip (SAR) sensors,
 ABOV A96T3x6, are on bit-banged I2C buses of the main processor.
 
+Up to X5, the sensor PD crashed (`EX:sensor_process:0x1:frpck_0_0`) as
+soon as hexagonrpcd attached, and the SLPI restarted. Each crash came
+right after an SMMU fault for the SLPI's first context bank:
+`Unhandled context fault: fsr=0x402, iova=0x1fffff000, cbfrsynra=0x5a1`.
+FastRPC tells a DSP where a buffer is as its IOVA with the session's SID
+in bits 32 and up, which on other DSPs the path to the SMMU takes off the
+address again. On SM8150 the SLPI's path doesn't (a hardware bug, stock's
+`adsprpc` says), so the SMMU looked up 0x1fffff000 where the buffer was
+mapped at 0xfffff000, and the DSP's first read of the attach request
+failed. Stock maps the SLPI's buffers at the address with the SID in it
+(at 0x180000000 and up for SID 1). `misc: fastrpc:` does the same on
+SM8150's SDSP: those sessions get their IOVAs from the window that starts
+at the SID, and the SID isn't added to them again.
+
 ### Vibrator
 
 A coin motor (an eccentric rotating mass), which PM8150L's LDO7 powers:

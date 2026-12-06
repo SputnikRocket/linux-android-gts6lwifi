@@ -21,8 +21,8 @@
 
 /*
  * TDM: 8 slots of 32 bits, one slot for each codec of the link, in the
- * order the link lists them. The DSP maps channels to slots by their byte
- * offset in the frame.
+ * order the link lists them, each with a 16-bit sample at its start. The
+ * DSP maps channels to slots by their byte offset in the frame.
  */
 #define TDM_SLOTS		8
 #define TDM_SLOT_WIDTH		32
@@ -99,10 +99,11 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 
 	rate->min = rate->max = 48000;
 
-	/* TDM: a channel for each codec, filling its 32-bit slot */
+	/* TDM: a channel for each codec, in its 32-bit slot */
 	if (sm8250_tdm_ibit_clk(cpu_dai->id)) {
 		channels->min = channels->max = rtd->dai_link->num_codecs;
-		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S32_LE);
+		snd_mask_none(fmt);
+		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
 		return 0;
 	}
 
@@ -221,9 +222,19 @@ static int sm8250_tdm_hw_params(struct snd_pcm_substream *substream,
 	if (ret)
 		return ret;
 
-	/* Each codec on its slot, clocked by the bit clock */
+	/*
+	 * Each codec on its slot, clocked by the bit clock. The codecs take
+	 * the samples' width from hw_params: tell them the slots' too.
+	 */
 	for_each_rtd_codec_dais(rtd, i, codec_dai) {
 		slot = i;
+
+		ret = snd_soc_dai_set_tdm_slot(codec_dai,
+					       playback ? 0 : BIT(slot),
+					       playback ? BIT(slot) : 0,
+					       TDM_SLOTS, TDM_SLOT_WIDTH);
+		if (ret && ret != -ENOTSUPP)
+			return ret;
 
 		ret = snd_soc_dai_set_sysclk(codec_dai, 0, bclk,
 					     SND_SOC_CLOCK_IN);

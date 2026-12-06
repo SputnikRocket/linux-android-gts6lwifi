@@ -23,17 +23,17 @@ The tablet boots Android 17 (AOSP).
 | USB | USB 2.0 device mode (adb, MTP); see [USB](#usb) |
 | Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness and Samsung's smart dimming; see [Display](#display) |
 | GPU: Adreno 640 | Works (Mesa freedreno and turnip in userspace) |
-| Touchscreen: STM FTS1BA90A | Works, 10 fingers |
+| Touchscreen: STM FTS1BA90A | Works, 10 fingers. After a soft restart, only once the screen went off and on (X5): now started as stock starts it, to be tested; see [Touchscreen](#touchscreen) |
 | Power and volume keys, cover hall sensor | Work |
 | ADSP, CDSP, SLPI, modem | Start; see [Remote processors](#remote-processors). The modem's restart 40 s after some boots is fixed from CI run 77 (see [Modem restarts](#modem-restarts)) |
-| Wi-Fi: WCN3998 (ath10k) | Station, hotspot on 2.4 GHz, Wi-Fi Direct work. The WLAN firmware crashes when the station leaves a 5 GHz access point |
+| Wi-Fi: WCN3998 (ath10k) | Station, hotspot on 2.4 and 5 GHz, Wi-Fi Direct work. The WLAN firmware crashes when the station leaves a 5 GHz access point |
 | Bluetooth: WCN3998 (hci_qca) | Works (A2DP tested). The fix for Bluetooth at boot (from CI run 67) still has to be tested on the tablet |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 |
-| Battery: SM5705 fuel gauge | Driver written, to be tested; see [Battery and charging](#battery-and-charging) |
-| Speakers: four CS35L41 amplifiers | Audio DSP services, sound card and amplifiers described, to be tested; see [Speakers](#speakers) |
+| Battery: SM5705 fuel gauge | Works: level, voltage, current, charging state (X5); see [Battery and charging](#battery-and-charging) |
+| Speakers: four CS35L41 amplifiers | Play, with stock's speaker protection; two were silent until the slots' width fix, to be tested; see [Speakers](#speakers) |
 | Sensors: accelerometer, gyroscope, magnetometer, light | On the SLPI; see [Sensors](#sensors) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA | Not yet; see [Cameras](#cameras) |
-| Vibrator | `regulator-haptic`, to be tested; see [Vibrator](#vibrator) |
+| Vibrator | Works (`regulator-haptic`); see [Vibrator](#vibrator) |
 | Charger (SM5705), S Pen (Wacom W90xx), USB-C/PD (S2MM005), grip sensors, microphones, pogo keyboard | Not yet: no mainline drivers |
 
 ## What is in the tree
@@ -222,11 +222,10 @@ memory is at `0x9e400000`.
 
 The USB data lines go through the SM5705's MUIC (I2C 0x25 on `i2c4`,
 interrupt on GPIO 122), which the stock kernel disconnects at shutdown:
-without `extcon-sm5705`, which connects them at probe, USB never
-enumerates. The MUIC detects the kind of port (BC1.2) only in automatic
-mode with the switch open: the driver leaves it there while unplugged and
-connects USB once a new attach is detected (see [Battery and
-charging](#battery-and-charging)). Orientation, roles and power delivery
+without `extcon-sm5705`, which connects them, USB never enumerates. As on
+stock, the driver keeps the switch in manual mode, open while unplugged so
+that the MUIC can detect the next port (BC1.2), and connects USB once it
+has (see [Battery and charging](#battery-and-charging)). Orientation, roles and power delivery
 are the S2MM005's, which has no mainline driver, so the port is USB 2.0,
 device mode only.
 
@@ -270,12 +269,15 @@ device mode only.
 
 The controller reports in portrait (1600x2560), the panel scans landscape
 (2560x1600): `touchscreen-inverted-x` and `touchscreen-swapped-x-y` turn
-one into the other. The driver calibrates at probe, as the stock driver
-does: don't touch the screen while the tablet boots. The controller is
-powered only while the input device is open, and initialised again each
-time it is opened, as stock does: Android closes it while the screen is
-off, and X4's tablet had no touch after boot until the screen went off and
-on again.
+one into the other. The controller is powered only while the input device
+is open, and started each time it is opened as stock starts it: a system
+reset (tried three times, with a power cycle between tries), the event
+queue cleared, the touch types and the scan mode set. Stock doesn't
+calibrate at boot, and neither does the driver any more. When the
+controller resets itself or reports an error, the driver powers it off
+and starts it again, as stock does. Android closes the device while the
+screen is off: after X4's and X5's soft restarts, touch only came back
+after the screen went off and on again.
 
 ### Remote processors
 
@@ -355,9 +357,16 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
   stock's 98% recharge level.
 * The MUIC reports the port's type from its charger type register (0x17),
   as stock does: a PC's port, whose data contact detection times out, is a
-  standard port too. Unplugged, the driver hands the switch back to the
-  MUIC, which detects the next port; plugged in, it connects the USB lines
-  once the port is detected, or after a second.
+  standard port too. Unplugged, the driver opens the switch, so that the
+  MUIC detects the next port; plugged in, it connects the USB lines once
+  the port is detected, but not to a charger, as on stock. When nothing is
+  detected within a second, it has the MUIC detect the port again (BCD
+  rescan, bit 4 of register 0x16), as stock does, and connects USB a second
+  later all the same. Stock sets register 0x16 to 0x26 on boards with a
+  Type-C port (reset value 0x24), and so does the driver. In X4 (switch
+  always connected) and X5 (automatic mode while unplugged), the port's
+  type was found at boot but stayed unknown after every replug; each
+  attach's result is now logged (`sm5705-muic ... attached: type ...`).
 * The battery's temperature is a thermistor on the PMIC's ADC (stock's
   `temp_table_adc`), not the fuel gauge's. Against the battery's
   `alert-celsius` (stock's 0 and 50 degrees, outside which it stops
@@ -382,10 +391,17 @@ Four speakers, two at each end, each with a Cirrus Logic CS35L41 amplifier
   a 12.288 MHz bit clock, the frame sync one bit before the slot (DSP_A).
   Stock gives each amplifier one slot (FL 0, FR 1, RL 2, RR 3) and the
   stream four channels.
-* Mainline's CS35L41 driver takes the slot width from the sample width, so
-  the speakers' link carries 32-bit samples, a channel per amplifier, in
-  the order the link lists them. The SM8250 machine driver does this for
-  any TDM port; it now also takes `qcom,sm8150-sndcard`.
+* The DSP sends 16-bit samples, a channel per amplifier in the order the
+  link lists them, each at the start of a 32-bit slot (q6routing only mixes
+  16 and 24-bit samples). Stock tells its amplifiers the slots are 32 bits
+  wide (`cirrus,fixed-width`). Mainline's CS35L41 driver took the slot width
+  from the sample width, so each amplifier read 16-bit slots: FL its own
+  sample, RL FR's, and FR and RR the padding, silence. That was X4's and
+  X5's two silent speakers. The SM8250 machine driver now gives each codec
+  its slot and the slots' width (`snd_soc_dai_set_tdm_slot()`), which
+  CS35L41 now takes, and asks for 16-bit samples only (the format mask was
+  only added to, so the link stayed at its lowest format by chance). It
+  takes any TDM port, and now also `qcom,sm8150-sndcard`.
 * The audio DSP services (APR: q6core, q6afe, q6asm, q6adm) are the
   ADSP's, as on SDM845; their buffers use SMMU stream `0x1b21`.
 * Stock leaves the amplifiers' boost converter at its defaults, which are
@@ -428,7 +444,8 @@ A coin motor (an eccentric rotating mass), which PM8150L's LDO7 powers:
 on or off, at 3.3 V on stock (`msm_vibrator`, its regulator's
 `motor-vdd_type`), 3.304 V here, the regulator's nearest step.
 `regulator-haptic` makes it a force feedback input device, which the AOSP
-tree's vibrator HAL drives. Stock's device tree also describes a linear
+tree's vibrator HAL drives (amplitude, which the motor can't do, as
+length). Stock's device tree also describes a linear
 motor on GCC's GP1 clock (`samsung,vibrator`), which this board doesn't
 have: its driver (`CONFIG_SS_VIBRATOR`) isn't built.
 

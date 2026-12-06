@@ -5,17 +5,17 @@
  *
  * The firmware speaks the same 8-byte event format as Samsung's own
  * controllers (see s6sy761.c), with 0-based touch IDs and STM's own
- * commands for reset, calibration and scanning. Protocol taken from
- * Samsung's SM-T860 kernel (drivers/input/touchscreen/stm/fts1ba90a).
+ * commands for reset and scanning. Protocol taken from Samsung's SM-T860
+ * kernel (drivers/input/touchscreen/stm/fts1ba90a).
  *
  * As Samsung's driver does, the controller is powered only while the input
- * device is open, and reset and set up again each time it is opened. Only
- * stopping and starting its scanning, the touchscreen could stay silent
- * after Android closed and opened it at boot.
+ * device is open, and reset and set up again each time it is opened, or
+ * when it resets itself. It keeps the calibration it was made with.
  */
 
 #include <linux/bitfield.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/input/mt.h>
@@ -27,7 +27,6 @@
 #include <linux/regulator/consumer.h>
 
 /* Commands */
-#define FTS_CMD_FORCE_CALIBRATION	0x13
 #define FTS_CMD_READ_DEVICE_ID		0x22
 #define FTS_CMD_READ_FW_VERSION		0x24
 #define FTS_CMD_SET_TOUCH_TYPE		0x30
@@ -83,6 +82,8 @@ struct fts1ba90a {
 	struct input_dev *input;
 	struct regulator_bulk_data supplies[2];
 	struct touchscreen_properties prop;
+	struct work_struct reset_work;
+	bool running;
 	u8 events[FTS_EVENT_FIFO_MAX * FTS_EVENT_SIZE];
 };
 
@@ -228,36 +229,57 @@ static void fts1ba90a_power_off(struct fts1ba90a *ts)
 	regulator_disable(ts->supplies[1].consumer);
 }
 
-/* Bring the controller from power-on to scanning-ready. */
-static int fts1ba90a_init(struct fts1ba90a *ts, bool calibrate)
+/*
+ * Reset the controller, as Samsung's driver does: if it doesn't come out of
+ * a reset, power it off and on again, and retry.
+ */
+static int fts1ba90a_reset(struct fts1ba90a *ts)
+{
+	int i, ret;
+
+	for (i = 0; i < 3; i++) {
+		ret = fts1ba90a_system_reset(ts);
+		if (!ret)
+			return 0;
+
+		fts1ba90a_power_off(ts);
+		msleep(20);
+		ret = fts1ba90a_power_on(ts);
+		if (ret)
+			return ret;
+	}
+
+	return fts1ba90a_system_reset(ts);
+}
+
+/* Bring the controller from power-on to scanning-ready, in stock's order */
+static int fts1ba90a_init(struct fts1ba90a *ts)
 {
 	static const u8 clear[] = { FTS_CMD_CLEAR_ALL_EVENT };
-	static const u8 calib[] = { FTS_CMD_FORCE_CALIBRATION };
 	static const u8 types[] = { FTS_CMD_SET_TOUCH_TYPE,
 				    FTS_TOUCH_TYPES & 0xff,
 				    FTS_TOUCH_TYPES >> 8 };
 	struct device *dev = &ts->client->dev;
 	int ret;
 
-	ret = fts1ba90a_system_reset(ts);
+	ret = fts1ba90a_reset(ts);
 	if (ret) {
 		dev_err(dev, "controller did not come out of reset: %d\n", ret);
 		return ret;
 	}
 
+	ret = fts1ba90a_command(ts, clear, sizeof(clear));
+	if (ret)
+		return ret;
+
 	ret = fts1ba90a_write(ts, types, sizeof(types));
 	if (ret)
 		return ret;
 
-	usleep_range(10000, 11000);
+	/* Samsung's driver lets it settle before scanning */
+	msleep(50);
 
-	if (calibrate) {
-		ret = fts1ba90a_command(ts, calib, sizeof(calib));
-		if (ret)
-			dev_warn(dev, "calibration failed: %d\n", ret);
-	}
-
-	return fts1ba90a_command(ts, clear, sizeof(clear));
+	return 0;
 }
 
 static void fts1ba90a_report_coordinate(struct fts1ba90a *ts, const u8 *event)
@@ -290,13 +312,23 @@ static void fts1ba90a_handle_status(struct fts1ba90a *ts, const u8 *event)
 {
 	struct device *dev = &ts->client->dev;
 
-	if (FIELD_GET(FTS_EVENT_STYPE, event[0]) != FTS_STYPE_ERROR)
-		return;
-
-	if (event[1] == FTS_ERR_QUEUE_FULL)
-		dev_warn_ratelimited(dev, "event queue full\n");
-	else if (event[1] == FTS_ERR_ESD)
-		dev_warn_ratelimited(dev, "ESD event\n");
+	switch (FIELD_GET(FTS_EVENT_STYPE, event[0])) {
+	case FTS_STYPE_INFORMATION:
+		/* Back to its defaults, not scanning */
+		if (event[1] == FTS_INFO_READY) {
+			dev_warn_ratelimited(dev, "controller reset itself\n");
+			schedule_work(&ts->reset_work);
+		}
+		break;
+	case FTS_STYPE_ERROR:
+		if (event[1] == FTS_ERR_QUEUE_FULL) {
+			dev_warn_ratelimited(dev, "event queue full\n");
+		} else if (event[1] == FTS_ERR_ESD) {
+			dev_warn_ratelimited(dev, "ESD event\n");
+			schedule_work(&ts->reset_work);
+		}
+		break;
+	}
 }
 
 static irqreturn_t fts1ba90a_irq(int irq, void *data)
@@ -351,26 +383,28 @@ static int fts1ba90a_start(struct fts1ba90a *ts)
 	if (ret)
 		return ret;
 
-	ret = fts1ba90a_init(ts, false);
+	ret = fts1ba90a_init(ts);
 	if (!ret)
 		ret = fts1ba90a_set_scan_mode(ts, FTS_SCAN_MODE_MS_SS);
 	if (ret) {
+		dev_err(&ts->client->dev, "failed to start scanning: %d\n", ret);
 		fts1ba90a_power_off(ts);
 		return ret;
 	}
 
+	ts->running = true;
 	enable_irq(ts->client->irq);
 
 	return 0;
 }
 
-/* Stop scanning, lift the contacts still down, and power off */
+/* Lift the contacts still down and power off, as Samsung's driver does */
 static void fts1ba90a_stop(struct fts1ba90a *ts)
 {
 	unsigned int i;
 
 	disable_irq(ts->client->irq);
-	fts1ba90a_set_scan_mode(ts, FTS_SCAN_MODE_OFF);
+	ts->running = false;
 
 	for (i = 0; i < FTS_MAX_FINGERS; i++) {
 		input_mt_slot(ts->input, i);
@@ -380,6 +414,25 @@ static void fts1ba90a_stop(struct fts1ba90a *ts)
 	input_sync(ts->input);
 
 	fts1ba90a_power_off(ts);
+}
+
+/*
+ * The controller reset itself, or reported ESD: power it off, let it
+ * discharge, and start it again, as Samsung's driver does
+ */
+static void fts1ba90a_reset_work(struct work_struct *work)
+{
+	struct fts1ba90a *ts = container_of(work, struct fts1ba90a, reset_work);
+
+	guard(mutex)(&ts->input->mutex);
+
+	if (!ts->running)
+		return;
+
+	fts1ba90a_stop(ts);
+	msleep(100);
+	if (!fts1ba90a_start(ts))
+		dev_info(&ts->client->dev, "controller set up again\n");
 }
 
 static int fts1ba90a_input_open(struct input_dev *dev)
@@ -422,12 +475,12 @@ static int fts1ba90a_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to get regulators\n");
 
-	/* Identify and calibrate the controller, then leave it off until opened */
+	/* Identify the controller, then leave it off until opened */
 	ret = fts1ba90a_power_on(ts);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to power on\n");
 
-	ret = fts1ba90a_init(ts, true);
+	ret = fts1ba90a_init(ts);
 	if (ret) {
 		dev_err_probe(dev, ret, "failed to initialize\n");
 		goto power_off;
@@ -476,6 +529,10 @@ static int fts1ba90a_probe(struct i2c_client *client)
 		return ret;
 
 	input_set_drvdata(ts->input, ts);
+
+	ret = devm_work_autocancel(dev, &ts->reset_work, fts1ba90a_reset_work);
+	if (ret)
+		return ret;
 
 	ret = devm_request_threaded_irq(dev, client->irq, NULL, fts1ba90a_irq,
 					IRQF_ONESHOT | IRQF_NO_AUTOEN,

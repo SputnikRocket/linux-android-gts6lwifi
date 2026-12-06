@@ -322,6 +322,8 @@ struct fastrpc_channel_ctx {
 	bool secure;
 	bool unsigned_support;
 	bool poll_mode_supported;
+	/* The SMMU sees the SID bits of the address too (SM8150 SDSP) */
+	bool sid_in_iova;
 	/* Per-channel sequence counter; incremented on every context allocation */
 	atomic_t ctx_seq;
 	u64 dma_mask;
@@ -362,6 +364,8 @@ static inline dma_addr_t fastrpc_ipa_to_dma_addr(struct fastrpc_channel_ctx *cct
 {
 	if (!cctx->soc_data->sid_pos)
 		return 0;
+	if (cctx->sid_in_iova)
+		return iova;
 	return iova & GENMASK_ULL(cctx->soc_data->sid_pos - 1, 0);
 }
 
@@ -372,6 +376,9 @@ static inline dma_addr_t fastrpc_ipa_to_dma_addr(struct fastrpc_channel_ctx *cct
 static inline u64 fastrpc_sid_offset(struct fastrpc_channel_ctx *cctx,
 				     struct fastrpc_session_ctx *sctx)
 {
+	/* The IOVA holds the SID already */
+	if (cctx->sid_in_iova)
+		return 0;
 	return (u64)sctx->sid << cctx->soc_data->sid_pos;
 }
 
@@ -2382,6 +2389,11 @@ static int fastrpc_cb_probe(struct platform_device *pdev)
 	if (of_property_read_u32(dev->of_node, "reg", &sid))
 		dev_info(dev, "FastRPC Session ID not specified in DT\n");
 
+	if (cctx->sid_in_iova && !sid) {
+		dev_err(dev, "the address must hold a non-zero SID\n");
+		return -EINVAL;
+	}
+
 	spin_lock_irqsave(&cctx->lock, flags);
 	if (cctx->sesscount >= FASTRPC_MAX_SESSIONS) {
 		spin_unlock_irqrestore(&cctx->lock, flags);
@@ -2410,7 +2422,19 @@ static int fastrpc_cb_probe(struct platform_device *pdev)
 		}
 	}
 	spin_unlock_irqrestore(&cctx->lock, flags);
+
+	if (cctx->sid_in_iova) {
+		/*
+		 * Map buffers only in the window whose upper bits are the SID,
+		 * so that the address the DSP sends is the one in the SMMU.
+		 */
+		dev->bus_dma_limit = ((u64)(sid + 1) << cctx->soc_data->sid_pos) - 1;
+		dma_bits = fls64(dev->bus_dma_limit);
+	}
+
 	rc = dma_set_mask(dev, DMA_BIT_MASK(dma_bits));
+	if (!rc && cctx->sid_in_iova)
+		rc = dma_set_coherent_mask(dev, DMA_BIT_MASK(dma_bits));
 	if (rc) {
 		dev_err(dev, "%u-bit DMA enable failed\n", dma_bits);
 		return rc;
@@ -2533,6 +2557,16 @@ static const struct of_device_id fastrpc_poll_supported_machines[] __maybe_unuse
 	{},
 };
 
+/*
+ * Platforms whose SDSP reaches the SMMU without the SID bits being taken off
+ * the address: the SMMU looks up the whole address, so buffers have to be
+ * mapped at the address the DSP is given.
+ */
+static const struct of_device_id fastrpc_sdsp_sid_in_iova_machines[] __maybe_unused = {
+	{ .compatible = "qcom,sm8150" },
+	{},
+};
+
 static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 {
 	struct device *rdev = &rpdev->dev;
@@ -2601,6 +2635,8 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 	data->soc_data = soc_data;
 	data->poll_mode_supported = soc_data->poll_mode_supported ||
 		of_machine_get_match(fastrpc_poll_supported_machines);
+	data->sid_in_iova = domain_id == SDSP_DOMAIN_ID &&
+		of_machine_get_match(fastrpc_sdsp_sid_in_iova_machines);
 
 	switch (domain_id) {
 	case ADSP_DOMAIN_ID:

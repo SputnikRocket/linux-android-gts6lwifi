@@ -13,7 +13,10 @@ description:
   The charger of the Silicon Mitus SM5705 PMIC, in its main block, at the
   PMIC's own I2C address. It takes the USB port's power up to an input
   current limit, which suits the port's type, and charges the battery from
-  it. The PMIC's MUIC, which tells the port's type, is its supply.
+  it, up to a charge current and a charge voltage. The PMIC's MUIC, which
+  tells the port's type, is its supply. The charger has no input for the
+  battery's thermistor, so the charging follows the battery's temperature
+  only with a thermistor channel given here.
 
 allOf:
   - $ref: power-supply.yaml#
@@ -29,6 +32,25 @@ properties:
     maxItems: 1
     description: The USB port, as the PMIC's MUIC reports it
 
+  monitored-battery:
+    description:
+      The battery it charges, whose charge current, charge voltage and
+      temperature limits the charging follows
+
+  io-channels:
+    maxItems: 1
+    description: The battery's thermistor, in millidegrees Celsius
+
+  io-channel-names:
+    const: temp
+
+  charge-enable-gpios:
+    maxItems: 1
+    description: The charger's charge enable input (nCHGEN)
+
+dependencies:
+  io-channels: [ monitored-battery ]
+
 required:
   - compatible
   - reg
@@ -38,6 +60,8 @@ unevaluatedProperties: false
 
 examples:
   - |
+    #include <dt-bindings/gpio/gpio.h>
+
     i2c {
         #address-cells = <1>;
         #size-cells = <0>;
@@ -46,5 +70,9 @@ examples:
             compatible = "siliconmitus,sm5705-charger";
             reg = <0x49>;
             power-supplies = <&muic>;
+            monitored-battery = <&battery>;
+            io-channels = <&adc 0x4d>;
+            io-channel-names = "temp";
+            charge-enable-gpios = <&tlmm 143 GPIO_ACTIVE_LOW>;
         };
     };

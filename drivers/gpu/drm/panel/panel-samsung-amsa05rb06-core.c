@@ -605,11 +605,14 @@ static int amsa05rb06_prepare(struct drm_panel *panel)
 	int ret;
 
 	/*
-	 * The bootloader leaves the panel on, showing its splash. Switch it
-	 * off as a screen off does, then power it off, so that it starts
-	 * from off: after a reset alone, the touchscreen sensed nothing until
-	 * the screen had gone off and on once. Held in reset while still on,
-	 * from the probe, it showed white bars until the first frame (X6,
+	 * The bootloader leaves the panel on, showing its splash, with its
+	 * supplies taken since the probe. Switch it off as a screen off does,
+	 * then power it off, with the I/O supply that the touchscreen's
+	 * controller shares, so that both start from off, as after a cold
+	 * boot: after a restart, the touchscreen sensed nothing until the
+	 * screen had gone off and on (X4 to X8), and after a reset alone,
+	 * not even after a cold boot (X6). Held in reset while still on, from
+	 * the probe, the panel showed white bars until the first frame (X6,
 	 * X7). If it doesn't take the commands, the reset and power off
 	 * still follow.
 	 */
@@ -626,10 +629,6 @@ static int amsa05rb06_prepare(struct drm_panel *panel)
 		msleep(120);
 
 		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-		ret = regulator_bulk_enable(ARRAY_SIZE(amsa05rb06_supplies),
-					    ctx->supplies);
-		if (ret < 0)
-			return ret;
 		regulator_bulk_disable(ARRAY_SIZE(amsa05rb06_supplies),
 				       ctx->supplies);
 		ctx->power_cycled = true;
@@ -795,6 +794,16 @@ static struct backlight_device *amsa05rb06_create_backlight(struct amsa05rb06 *c
 					      &amsa05rb06_bl_ops, &props);
 }
 
+/* Unbound before the first power-on: let the bootloader's supplies go */
+static void amsa05rb06_put_boot_power(void *data)
+{
+	struct amsa05rb06 *ctx = data;
+
+	if (!ctx->power_cycled)
+		regulator_bulk_disable(ARRAY_SIZE(amsa05rb06_supplies),
+				       ctx->supplies);
+}
+
 static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 {
 	static const struct mipi_dsi_device_info dsi1_info = {
@@ -817,6 +826,19 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 					    amsa05rb06_supplies,
 					    &ctx->supplies);
 	if (ret < 0)
+		return ret;
+
+	/*
+	 * The bootloader left the panel on: keep its supplies on until the
+	 * first power-on switches it off, whoever else uses them meanwhile
+	 */
+	ret = regulator_bulk_enable(ARRAY_SIZE(amsa05rb06_supplies),
+				    ctx->supplies);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "Failed to enable the supplies\n");
+
+	ret = devm_add_action_or_reset(dev, amsa05rb06_put_boot_power, ctx);
+	if (ret)
 		return ret;
 
 	/* Out of reset: the panel keeps showing the bootloader's splash */

@@ -855,6 +855,14 @@
 		pinctrl-0 = <&muic_int_n>;
 		pinctrl-names = "default";
 	};
+
+	/* The rest of the SM5705: its charger, at the PMIC's address */
+	charger@49 {
+		compatible = "siliconmitus,sm5705-charger";
+		reg = <0x49>;
+
+		power-supplies = <&muic>;
+	};
 };
 
 /* The SM5705's fuel gauge, at an address of its own */

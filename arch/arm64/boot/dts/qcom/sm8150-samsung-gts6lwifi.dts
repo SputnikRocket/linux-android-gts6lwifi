@@ -68,14 +68,20 @@
 	};
 
 	/*
-	 * Stock stops charging outside 0 to 50 degrees and calls the battery
-	 * cold or overheated there
+	 * Stock's charging: 2.1 A to 4.35 V, none outside 0 to 50 degrees,
+	 * 1.2 A below 15 degrees, and 1.8 A to 4.15 V above 41 degrees
 	 */
 	battery: battery {
 		compatible = "simple-battery";
 		device-chemistry = "lithium-ion";
 		charge-full-design-microamp-hours = <7040000>;
-		alert-celsius = <0 50>;
+		constant-charge-current-max-microamp = <2100000>;
+		constant-charge-voltage-max-microvolt = <4350000>;
+		operating-range-celsius = <0 50>;
+		alert-celsius = <15 41>;
+		alert-low-temp-charge-current-microamp = <1200000>;
+		alert-high-temp-charge-current-microamp = <1800000>;
+		alert-high-temp-charge-voltage-microvolt = <4150000>;
 	};
 
 	chosen {
@@ -861,7 +867,15 @@
 		compatible = "siliconmitus,sm5705-charger";
 		reg = <0x49>;
 
+		/* The battery's thermistor, as the fuel gauge's */
+		io-channels = <&pm8150l_adc ADC5_AMUX_THM1_100K_PU>;
+		io-channel-names = "temp";
+
+		charge-enable-gpios = <&tlmm 143 GPIO_ACTIVE_LOW>;
+
 		power-supplies = <&muic>;
+
+		monitored-battery = <&battery>;
 	};
 };
 

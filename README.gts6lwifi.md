@@ -254,12 +254,13 @@ device mode only.
   reads the panel's factory calibration (MTP) and computes each of
   Samsung's 65 brightness levels' gamma with Samsung's smart dimming
   (`panel-samsung-amsa05rb06-dimming.c`: rewritten, with the same results
-  byte for byte), and sets each level's gamma, AOR and ELVSS. Between two
-  levels it dims the brighter one with the AOR, as Samsung's driver does.
-* Brightness: 2 to 360 nits. The backlight device counts tenths of a nit
-  above 2 nits (0 is 2 nits, 3580 is 360), so the bottom of Android's
-  slider dims too. One AOR step is about 0.3 nits at low brightness: steps
-  of at most 6% above 5 nits, 1.5% above 20.
+  byte for byte).
+* Brightness: Samsung's 256 levels, as stock: the backlight device counts
+  0 (2 nits) to 255 (360 nits), and each level has the gamma and ELVSS of
+  one of the 65 and an AOR of its own, the values Samsung's interpolation
+  computes for this panel (checked against its code and the stock device
+  tree's level table). Up to kernel run 81 it counted tenths of a nit, with
+  steps stock doesn't have.
 * Colour: the DDI's colour engine (mDNIe) gets the stock calibration's sRGB
   mode; the `screen_mode` parameter picks another of Samsung's. HBM, ACL
   and Samsung's per-panel white point correction aren't implemented.

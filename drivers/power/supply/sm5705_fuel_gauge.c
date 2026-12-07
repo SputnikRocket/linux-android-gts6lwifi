@@ -24,6 +24,7 @@
 #include <linux/limits.h>
 #include <linux/iio/consumer.h>
 #include <linux/math.h>
+#include <linux/math64.h>
 #include <linux/minmax.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
@@ -101,6 +102,30 @@ static int sm5705_fg_get_capacity(struct sm5705_fg *fg, int *percent)
 		return ret;
 
 	*percent = min(DIV_ROUND_CLOSEST(val, 256), 100);
+	return 0;
+}
+
+/*
+ * The charge left, from the state of charge and the design capacity, as
+ * Samsung's drivers for other fuel gauges report it: the gauge doesn't
+ * count charge itself.
+ */
+static int sm5705_fg_get_charge_counter(struct sm5705_fg *fg, int *uah)
+{
+	unsigned int val;
+	int ret;
+
+	if (!fg->info || fg->info->charge_full_design_uah < 0 ||
+	    !sm5705_fg_model_loaded(fg))
+		return -ENODATA;
+
+	ret = sm5705_fg_read(fg, SM5705_FG_REG_SOC, &val);
+	if (ret)
+		return ret;
+
+	/* The state of charge is in 1/256 % */
+	*uah = div_u64((u64)fg->info->charge_full_design_uah * min(val, 100U * 256),
+		       100 * 256);
 	return 0;
 }
 
@@ -256,6 +281,8 @@ static int sm5705_fg_get_property(struct power_supply *psy,
 			return -ENODATA;
 		val->intval = fg->info->charge_full_design_uah;
 		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+		return sm5705_fg_get_charge_counter(fg, &val->intval);
 	case POWER_SUPPLY_PROP_TEMP:
 		return sm5705_fg_get_temp(fg, &val->intval);
 	default:
@@ -273,6 +300,7 @@ static const enum power_supply_property sm5705_fg_properties[] = {
 	POWER_SUPPLY_PROP_VOLTAGE_OCV,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+	POWER_SUPPLY_PROP_CHARGE_COUNTER,
 	POWER_SUPPLY_PROP_TEMP,
 };
 

@@ -547,6 +547,22 @@ power_off:
 	return ret;
 }
 
+/*
+ * Powered off for a restart, as Samsung's driver does, rather than left
+ * scanning into the next boot
+ */
+static void fts1ba90a_shutdown(struct i2c_client *client)
+{
+	struct fts1ba90a *ts = i2c_get_clientdata(client);
+
+	cancel_work_sync(&ts->reset_work);
+
+	guard(mutex)(&ts->input->mutex);
+
+	if (ts->running)
+		fts1ba90a_stop(ts);
+}
+
 /* Powered only while open: off across a suspend, as when closed */
 static int fts1ba90a_suspend(struct device *dev)
 {
@@ -594,6 +610,7 @@ static struct i2c_driver fts1ba90a_driver = {
 		.pm = pm_sleep_ptr(&fts1ba90a_pm_ops),
 	},
 	.probe = fts1ba90a_probe,
+	.shutdown = fts1ba90a_shutdown,
 	.id_table = fts1ba90a_id,
 };
 module_i2c_driver(fts1ba90a_driver);

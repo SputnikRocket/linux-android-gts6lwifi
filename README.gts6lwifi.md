@@ -21,17 +21,17 @@ The tablet boots Android 17 (AOSP).
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works |
 | UFS (system, vendor, data), microSD | Works |
 | USB | USB 2.0 device mode (adb, MTP); see [USB](#usb) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness and Samsung's smart dimming. White bars before the first frame: switched on after it now, to be tested; see [Display](#display) |
-| GPU: Adreno 640 | Works (Mesa freedreno and turnip in userspace) |
-| Touchscreen: STM FTS1BA90A | Works, 10 fingers, once the screen has gone off and on: before that, no interrupt (X6, every boot). The panel is now powered off before its first power-on, to be tested; see [Touchscreen](#touchscreen) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. White bars at every boot (X7, with Display On after the first frame): the driver held the panel in reset from the probe while it still showed the splash; from CI run 83 it switches the bootloader's panel off cleanly first, to be tested; see [Display](#display) |
+| GPU: Adreno 640 | Works (Mesa freedreno and turnip in userspace), with read faults (source CCU) and hangs in some apps (X5 to X7). The UBWC settings for the GPU and the display (highest bank bit 15, UBWC 3.0) and the memory interconnect's bus widths match stock's, so these look like a userspace buffer layout; the AOSP tree now builds upstream Mesa and can turn UBWC off to compare. Media codecs need the DMA-BUF system heap, built from CI run 83 (X7: none) |
+| Touchscreen: STM FTS1BA90A | Works, 10 fingers. Right after boot it sensed nothing on X6's boots; with the panel powered off for 100 ms before its first power-on (CI run 81), it worked after cold boots and the charging screen but not after restarts (X7), and restarting the controller alone didn't help. From CI run 83 the panel stays off for 1 s, to be tested; see [Touchscreen](#touchscreen) |
 | Power and volume keys, cover hall sensor | Work |
 | ADSP, CDSP, SLPI, modem | Start; see [Remote processors](#remote-processors). The modem's restart 40 s after some boots is fixed from CI run 77 (see [Modem restarts](#modem-restarts)) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot on 2.4 and 5 GHz, Wi-Fi Direct work. The WLAN firmware crashes when the station leaves a 5 GHz access point |
 | Bluetooth: WCN3998 (hci_qca) | Works (A2DP tested). The fix for Bluetooth at boot (from CI run 67) still has to be tested on the tablet |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 |
-| Battery: SM5705 fuel gauge | Works: level, voltage, current, charging state (X5), the port's type (X6), and the charge left from CI run 81; see [Battery and charging](#battery-and-charging) |
+| Battery: SM5705 fuel gauge and charger | The gauge works: level, voltage, current, charging state (X5), the port's type (X6), and the charge left (X7). The battery lost charge on a wall charger and a PC with the screen on (X7): the charger's input limit stayed at its default. CI run 83 adds a charger driver which sets stock's input limits by port type; see [Battery and charging](#battery-and-charging) |
 | Speakers: four CS35L41 amplifiers | All four play, with stock's speaker protection (X6, from CI run 79's 32-bit slots), and stock's brownout protection from run 82; see [Speakers](#speakers) |
-| Sensors: accelerometer, gyroscope, magnetometer, light | On the SLPI, which hexagonrpcd now attaches to without a crash (X6); the AOSP tree's sensors HAL is to be tested; see [Sensors](#sensors) |
+| Sensors: accelerometer, gyroscope, magnetometer, light | On the SLPI, which hexagonrpcd attaches to without a crash (X6). X7: the light sensor and the magnetometer reached Android; the accelerometer and gyroscope didn't, as the SLPI couldn't read the platform type from hexagonrpcd's tree (an AOSP tree fix); see [Sensors](#sensors) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA | Not yet; see [Cameras](#cameras) |
 | Vibrator | Works (`regulator-haptic`); see [Vibrator](#vibrator) |
 | Charger (SM5705), S Pen (Wacom W90xx), USB-C/PD (S2MM005), grip sensors, microphones, pogo keyboard | Not yet: no mainline drivers |
@@ -247,7 +247,11 @@ device mode only.
   wait for TCON_RDY, init commands in HS, Display On once the first frame
   has gone out, and at least 220 ms after reset. Display On at enable,
   before any frame, showed what the panel's memory held, as white bars
-  (X6's boots and charging screen). Global parameter writes are a short 0xb0 (offset) then a long
+  (X6's boots and charging screen). Bars stayed at every boot (X7): the
+  driver held the panel in reset from its probe, while it still showed the
+  bootloader's splash. From CI run 83 it leaves the panel out of reset
+  until its first prepare, which switches the bootloader's panel off as a
+  screen off does (Display Off, Sleep In) before the reset and power off. Global parameter writes are a short 0xb0 (offset) then a long
   0xb2 (value), the packet types of Samsung's tables.
 * Gamma: Samsung's init commands carry a placeholder gamma, which leaves
   the dark greys black. One second after the first power-on, the driver
@@ -286,8 +290,12 @@ the driver started it as stock does. Its digital supply (LDO14A) is the
 panel's I/O supply, always on, and the panel's first power-on is the
 bootloader's: the screen off and on is the panel's power-off and on, and
 X5's one good boot was a forced restart, which cuts every supply. The panel
-driver now powers the panel off for 100 ms at its first prepare, its
-reset held, before the power sequence.
+driver powers the panel off at its first prepare, its reset held, before
+the power sequence. With 100 ms off (CI run 81), touch worked after X7's
+cold boots and the charging screen, but not after its restarts, and
+restarting the controller alone (`inhibited` 1 then 0) didn't bring it
+back, while a screen off and on did. From CI run 83 the panel stays off
+for 1 s.
 
 ### Remote processors
 
@@ -363,7 +371,7 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
   The charge left (`charge_counter`, which Android's BatteryManager
   reports) is the state of charge of the design capacity: the gauge
   doesn't measure the capacity itself.
-  Until the charger has a driver, the charging state comes from the USB
+  The charging state comes from the USB
   port's supply (the MUIC's, `power-supplies`): charging while plugged in,
   as stock reports it, even on a PC's port that gives less than the tablet
   draws; full once charged full while plugged in, until unplugged or below
@@ -388,10 +396,22 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
   configures and doesn't document, so the driver doesn't report a cycle
   count: Android's health HAL for the tablet counts them (see the AOSP
   device tree).
-* Still to do: the charger (input and charge current limits, charge
-  termination and status, from Samsung's `sm5705_charger.c`), as part of an
-  SM5705 MFD driver with its flash LEDs (the camera's flash) and haptics;
-  loading the battery model when it is missing.
+* The charger (`sm5705_charger`, from CI run 83) sets the input current
+  limit (register 0x0d, 100 mA plus 25 mA steps) for the port's type, which
+  it takes from the MUIC, its supply: Samsung's 475 mA on a standard port,
+  1000 mA on a charging port and 1800 mA on a wall charger. Without it, the
+  limit stayed at its default, and with the screen on the battery lost
+  charge on a wall charger and on a PC (X7). It turns on the input voltage
+  regulation (AICL at 4.5 V, register 0x15), as stock does. The fast charge
+  current, float voltage and charge enable (GPIO 143, active low) stay as
+  the bootloader left them: the driver logs them at boot and at each plug
+  (`sm5705-charger ... plugged in: ...`). Stock charges at up to 2100 mA to
+  4.35 V, less outside 15 to 41 degrees and not at all outside 0 to 50
+  degrees, by its battery driver: the driver sets none of that until it
+  has the temperature guard too.
+* Still to do: the charge current and float voltage with the temperature
+  guard; an SM5705 MFD driver with its flash LEDs (the camera's flash) and
+  haptics; loading the battery model when it is missing.
 
 ### Speakers
 

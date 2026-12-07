@@ -100,6 +100,9 @@ static const u8 ana38401_gamma_nominal[ANA38401_GAMMA_LEN] = {
 	0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x80, 0x80, 0x00,
 };
 
+/* How long the panel stays off when the driver powers it off first */
+#define AMSA05RB06_OFF_MS		100
+
 /* Reading the calibration after the first Display On, from a work item */
 #define AMSA05RB06_CALIB_DELAY_MS	1000
 
@@ -149,6 +152,8 @@ struct amsa05rb06 {
 	bool level_gamma_ok;
 	ktime_t reset_released;
 	bool prepared;
+	/* Powered off at least once since the bootloader left it on */
+	bool power_cycled;
 };
 
 static const struct regulator_bulk_data amsa05rb06_supplies[] = {
@@ -630,6 +635,24 @@ static int amsa05rb06_prepare(struct drm_panel *panel)
 	struct amsa05rb06 *ctx = to_amsa05rb06(panel);
 	struct device *dev = &ctx->dsi[0]->dev;
 	int ret;
+
+	/*
+	 * The bootloader leaves the panel on, and it has been held in reset
+	 * since the probe. Power it off first, so that it starts from off as
+	 * it does when the screen goes off and on: after a reset alone, the
+	 * touchscreen sensed nothing until the screen had gone off and on
+	 * once.
+	 */
+	if (!ctx->power_cycled) {
+		ret = regulator_bulk_enable(ARRAY_SIZE(amsa05rb06_supplies),
+					    ctx->supplies);
+		if (ret < 0)
+			return ret;
+		regulator_bulk_disable(ARRAY_SIZE(amsa05rb06_supplies),
+				       ctx->supplies);
+		ctx->power_cycled = true;
+		msleep(AMSA05RB06_OFF_MS);
+	}
 
 	ret = regulator_bulk_enable(ARRAY_SIZE(amsa05rb06_supplies),
 				    ctx->supplies);

@@ -49,28 +49,28 @@
 #define ANA38401_GP_GAMMA_IDX	0xbc
 
 /*
- * Brightness is set with the AMOLED off ratio, at the gamma the panel is
- * calibrated for at 360 nits. The AOR counts in units of 4 lines, and
- * Samsung's interpolation counts the frame as its 1600 lines and 16 lines
- * of porches, so the emission duty is (404 - AOR) / 404. Samsung's own
- * tables use AOR 0x00e at 360 nits and at most 0x18d (2 nits); stay within
- * that.
+ * The backlight device has Samsung's 256 brightness levels, from 2 nits
+ * (0, the dimmest the panel goes, not off) to 360 (255), each set as
+ * Samsung's driver sets it (ana38401_platform_levels). The panel's high
+ * brightness mode, above, isn't supported. Stock's framework starts at
+ * level 125, 162 nits.
+ */
+#define AMSA05RB06_BL_MAX	(ANA38401_PLATFORM_LEVELS - 1)
+#define AMSA05RB06_BL_DEFAULT	125
+
+/*
+ * Until the panel's calibration has been read (or if it can't be), the
+ * brightness is set with the AMOLED off ratio alone, at the gamma the
+ * panel is calibrated for at 360 nits. The AOR counts in units of 4 lines,
+ * and Samsung's interpolation counts the frame as its 1600 lines and 16
+ * lines of porches, so the emission duty is (404 - AOR) / 404. Samsung's
+ * own tables use AOR 0x00e at 360 nits and at most 0x18d (2 nits); stay
+ * within that.
  */
 #define AMSA05RB06_AOR_FRAME	404
 #define AMSA05RB06_AOR_MIN	0x00e
 #define AMSA05RB06_AOR_MAX	0x18d
 #define AMSA05RB06_MAX_NITS	360
-#define AMSA05RB06_MIN_NITS	2
-/*
- * The backlight device counts in tenths of a nit above the panel's 2 nit
- * minimum, so 0 is the dimmest the panel goes, not off (as Android's
- * brightness 0.0). In whole nits from 0, a step is 7% at 15 nits, where
- * the AOR can do three times finer, and the bottom of Android's slider
- * (its first eighth gives under 2 nits) is dead.
- */
-#define AMSA05RB06_BL_SCALE	10
-#define AMSA05RB06_BL_MAX	((AMSA05RB06_MAX_NITS - AMSA05RB06_MIN_NITS) * \
-				 AMSA05RB06_BL_SCALE)
 
 /*
  * The gamma register: per colour, V11, V23, V35, V51, V87, V151, V203,
@@ -208,21 +208,14 @@ static void ana38401_gpara_write(struct mipi_dsi_multi_context *dsi_ctx,
 	ana38401_dcs_write_long(dsi_ctx, data, sizeof(data));
 }
 
-/* Brightness in tenths of a nit, from the backlight device's value */
-static unsigned int amsa05rb06_bl_to_dnits(unsigned int bl)
-{
-	return AMSA05RB06_MIN_NITS * AMSA05RB06_BL_SCALE +
-	       min(bl, AMSA05RB06_BL_MAX);
-}
-
-/* The AOR for a brightness (in tenths of a nit) at the 360 nit gamma */
-static u16 amsa05rb06_dnits_to_aor(unsigned int dnits)
+/* The AOR for a luminance at the 360 nit gamma */
+static u16 amsa05rb06_nits_to_aor(unsigned int nits)
 {
 	unsigned int aor;
 
 	aor = AMSA05RB06_AOR_FRAME -
-	      DIV_ROUND_CLOSEST(dnits * (AMSA05RB06_AOR_FRAME - AMSA05RB06_AOR_MIN),
-				AMSA05RB06_MAX_NITS * AMSA05RB06_BL_SCALE);
+	      DIV_ROUND_CLOSEST(nits * (AMSA05RB06_AOR_FRAME - AMSA05RB06_AOR_MIN),
+				AMSA05RB06_MAX_NITS);
 
 	return clamp(aor, AMSA05RB06_AOR_MIN, AMSA05RB06_AOR_MAX);
 }
@@ -472,18 +465,6 @@ static void ana38401_write_gamma(struct mipi_dsi_multi_context *dsi_ctx,
 	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, cmd, sizeof(cmd));
 }
 
-/* The dimmest of Samsung's levels that is at least this bright */
-static unsigned int ana38401_level_up(unsigned int nits)
-{
-	unsigned int i;
-
-	for (i = 0; i < ANA38401_DIMMING_LEVELS - 1; i++)
-		if (ana38401_levels[i].cd >= nits)
-			break;
-
-	return i;
-}
-
 /*
  * Gamma, AOR and ELVSS for a backlight value, latched together. They go in
  * the order of Samsung's brightness packet: AOR, ELVSS, gamma, update.
@@ -492,34 +473,16 @@ static void amsa05rb06_set_brightness(struct amsa05rb06 *ctx,
 				      struct mipi_dsi_multi_context *dsi_ctx,
 				      unsigned int bl)
 {
-	unsigned int dnits = amsa05rb06_bl_to_dnits(bl);
+	const struct ana38401_platform_level *p =
+		&ana38401_platform_levels[min(bl, AMSA05RB06_BL_MAX)];
 
 	if (ctx->level_gamma_ok) {
-		/*
-		 * Between two levels, as Samsung's S dimming: the brighter
-		 * level's gamma and ELVSS, and a longer AOR, which brings it
-		 * down to the brightness asked for (light is emitted for
-		 * AMSA05RB06_AOR_FRAME - AOR units of the frame). Rounded,
-		 * that can come out below the dimmer level at its own
-		 * settings; take one unit more then, so that brightness never
-		 * goes down as the value goes up.
-		 */
-		unsigned int i = ana38401_level_up(DIV_ROUND_UP(dnits,
-								AMSA05RB06_BL_SCALE));
-		const struct ana38401_level *l = &ana38401_levels[i];
-		unsigned int lit = AMSA05RB06_AOR_FRAME - l->aor;
-		unsigned int on = DIV_ROUND_CLOSEST(lit * dnits,
-						    l->cd * AMSA05RB06_BL_SCALE);
-
-		if (i > 0)
-			on = max(on, DIV_ROUND_UP(lit * ana38401_levels[i - 1].cd,
-						  l->cd));
-
-		amsa05rb06_write_aor(dsi_ctx, AMSA05RB06_AOR_FRAME - on);
-		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ELVSS, l->elvss);
-		ana38401_write_gamma(dsi_ctx, ctx->level_gamma[i]);
+		amsa05rb06_write_aor(dsi_ctx, p->aor);
+		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ELVSS,
+				     ana38401_levels[p->level].elvss);
+		ana38401_write_gamma(dsi_ctx, ctx->level_gamma[p->level]);
 	} else {
-		amsa05rb06_write_aor(dsi_ctx, amsa05rb06_dnits_to_aor(dnits));
+		amsa05rb06_write_aor(dsi_ctx, amsa05rb06_nits_to_aor(p->cd));
 		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ELVSS, 0x0f);
 		ana38401_write_gamma(dsi_ctx, ctx->gamma);
 	}
@@ -805,7 +768,7 @@ static struct backlight_device *amsa05rb06_create_backlight(struct amsa05rb06 *c
 	const struct backlight_properties props = {
 		.type = BACKLIGHT_RAW,
 		.scale = BACKLIGHT_SCALE_LINEAR,
-		.brightness = (180 - AMSA05RB06_MIN_NITS) * AMSA05RB06_BL_SCALE,
+		.brightness = AMSA05RB06_BL_DEFAULT,
 		.max_brightness = AMSA05RB06_BL_MAX,
 	};
 

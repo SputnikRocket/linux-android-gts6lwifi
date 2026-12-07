@@ -155,43 +155,6 @@ static int sm5705_fg_get_current(struct sm5705_fg *fg, int *ua)
  * charge, the current goes back and forth around 0 too, as the charger
  * tops it off and the tablet draws from it.
  */
-static int sm5705_fg_get_status(struct sm5705_fg *fg, int *status)
-{
-	int ua, percent, supplied, ret;
-	bool known;
-
-	ret = sm5705_fg_get_current(fg, &ua);
-	if (ret)
-		return ret;
-
-	known = !sm5705_fg_get_capacity(fg, &percent);
-	supplied = power_supply_am_i_supplied(fg->psy);
-	if (supplied < 0) {
-		/* No supply described: from the current alone */
-		if (ua > SM5705_FG_IDLE_CURRENT_UA)
-			*status = POWER_SUPPLY_STATUS_CHARGING;
-		else if (ua > -SM5705_FG_IDLE_CURRENT_UA && known && percent == 100)
-			*status = POWER_SUPPLY_STATUS_FULL;
-		else
-			*status = POWER_SUPPLY_STATUS_DISCHARGING;
-		return 0;
-	}
-
-	if (!supplied || !known || percent < SM5705_FG_RECHARGE_PERCENT)
-		WRITE_ONCE(fg->full, false);
-	else if (percent == 100)
-		WRITE_ONCE(fg->full, true);
-
-	if (!supplied)
-		*status = POWER_SUPPLY_STATUS_DISCHARGING;
-	else if (READ_ONCE(fg->full))
-		*status = POWER_SUPPLY_STATUS_FULL;
-	else
-		*status = POWER_SUPPLY_STATUS_CHARGING;
-
-	return 0;
-}
-
 static int sm5705_fg_get_temp(struct sm5705_fg *fg, int *decidegrees)
 {
 	int ret;
@@ -230,14 +193,62 @@ static int sm5705_fg_get_health(struct sm5705_fg *fg, int *health)
 	if (ret)
 		return ret;
 
-	if (sm5705_fg_above(temp, info->temp_alert_max) ||
-	    sm5705_fg_above(temp, info->temp_max))
+	/*
+	 * Outside its operating range, the battery mustn't charge; past its
+	 * alert temperatures it charges slower (JEITA's warm and cool)
+	 */
+	if (sm5705_fg_above(temp, info->temp_max))
 		*health = POWER_SUPPLY_HEALTH_OVERHEAT;
-	else if (sm5705_fg_below(temp, info->temp_alert_min) ||
-		 sm5705_fg_below(temp, info->temp_min))
+	else if (sm5705_fg_below(temp, info->temp_min))
 		*health = POWER_SUPPLY_HEALTH_COLD;
+	else if (sm5705_fg_above(temp, info->temp_alert_max))
+		*health = POWER_SUPPLY_HEALTH_WARM;
+	else if (sm5705_fg_below(temp, info->temp_alert_min))
+		*health = POWER_SUPPLY_HEALTH_COOL;
 	else
 		*health = POWER_SUPPLY_HEALTH_GOOD;
+
+	return 0;
+}
+
+static int sm5705_fg_get_status(struct sm5705_fg *fg, int *status)
+{
+	int ua, percent, supplied, health, ret;
+	bool known;
+
+	ret = sm5705_fg_get_current(fg, &ua);
+	if (ret)
+		return ret;
+
+	known = !sm5705_fg_get_capacity(fg, &percent);
+	supplied = power_supply_am_i_supplied(fg->psy);
+	if (supplied < 0) {
+		/* No supply described: from the current alone */
+		if (ua > SM5705_FG_IDLE_CURRENT_UA)
+			*status = POWER_SUPPLY_STATUS_CHARGING;
+		else if (ua > -SM5705_FG_IDLE_CURRENT_UA && known && percent == 100)
+			*status = POWER_SUPPLY_STATUS_FULL;
+		else
+			*status = POWER_SUPPLY_STATUS_DISCHARGING;
+		return 0;
+	}
+
+	if (!supplied || !known || percent < SM5705_FG_RECHARGE_PERCENT)
+		WRITE_ONCE(fg->full, false);
+	else if (percent == 100)
+		WRITE_ONCE(fg->full, true);
+
+	if (!supplied)
+		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+	else if (READ_ONCE(fg->full))
+		*status = POWER_SUPPLY_STATUS_FULL;
+	else if (!sm5705_fg_get_health(fg, &health) &&
+		 (health == POWER_SUPPLY_HEALTH_OVERHEAT ||
+		  health == POWER_SUPPLY_HEALTH_COLD))
+		/* The charger doesn't charge it there */
+		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+	else
+		*status = POWER_SUPPLY_STATUS_CHARGING;
 
 	return 0;
 }

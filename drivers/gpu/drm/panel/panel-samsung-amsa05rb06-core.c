@@ -100,8 +100,13 @@ static const u8 ana38401_gamma_nominal[ANA38401_GAMMA_LEN] = {
 	0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x80, 0x80, 0x00,
 };
 
-/* How long the panel stays off when the driver powers it off first */
-#define AMSA05RB06_OFF_MS		100
+/*
+ * How long the panel stays off when the driver powers it off first. With
+ * 100 ms, touch worked after cold boots and the charging screen, but not
+ * after restarts, where the panel had been on for long (X7); a screen off
+ * and on, which is longer, always brought it back.
+ */
+#define AMSA05RB06_OFF_MS		1000
 
 /* Reading the calibration after the first Display On, from a work item */
 #define AMSA05RB06_CALIB_DELAY_MS	1000
@@ -600,13 +605,27 @@ static int amsa05rb06_prepare(struct drm_panel *panel)
 	int ret;
 
 	/*
-	 * The bootloader leaves the panel on, and it has been held in reset
-	 * since the probe. Power it off first, so that it starts from off as
-	 * it does when the screen goes off and on: after a reset alone, the
-	 * touchscreen sensed nothing until the screen had gone off and on
-	 * once.
+	 * The bootloader leaves the panel on, showing its splash. Switch it
+	 * off as a screen off does, then power it off, so that it starts
+	 * from off: after a reset alone, the touchscreen sensed nothing until
+	 * the screen had gone off and on once. Held in reset while still on,
+	 * from the probe, it showed white bars until the first frame (X6,
+	 * X7). If it doesn't take the commands, the reset and power off
+	 * still follow.
 	 */
 	if (!ctx->power_cycled) {
+		struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
+
+		mutex_lock(&ctx->cmd_lock);
+		mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+		mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+		mutex_unlock(&ctx->cmd_lock);
+		if (dsi_ctx.accum_err)
+			dev_warn(dev, "Failed to switch the bootloader's panel off: %d\n",
+				 dsi_ctx.accum_err);
+		msleep(120);
+
+		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 		ret = regulator_bulk_enable(ARRAY_SIZE(amsa05rb06_supplies),
 					    ctx->supplies);
 		if (ret < 0)
@@ -800,7 +819,8 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 	if (ret < 0)
 		return ret;
 
-	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+	/* Out of reset: the panel keeps showing the bootloader's splash */
+	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
 				     "Failed to get reset-gpios\n");

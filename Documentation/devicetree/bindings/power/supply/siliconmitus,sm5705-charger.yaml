@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/siliconmitus,sm5705-charger.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Silicon Mitus SM5705 charger
+
+maintainers:
+  - SputnikRocket <108942763+SputnikRocket@users.noreply.github.com>
+
+description:
+  The charger of the Silicon Mitus SM5705 PMIC, in its main block, at the
+  PMIC's own I2C address. It takes the USB port's power up to an input
+  current limit, which suits the port's type, and charges the battery from
+  it. The PMIC's MUIC, which tells the port's type, is its supply.
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    const: siliconmitus,sm5705-charger
+
+  reg:
+    maxItems: 1
+
+  power-supplies:
+    maxItems: 1
+    description: The USB port, as the PMIC's MUIC reports it
+
+required:
+  - compatible
+  - reg
+  - power-supplies
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        charger@49 {
+            compatible = "siliconmitus,sm5705-charger";
+            reg = <0x49>;
+            power-supplies = <&muic>;
+        };
+    };

@@ -181,6 +181,58 @@ static SOC_ENUM_SINGLE_DECL(pcm_sft_ramp,
 			    CS35L41_AMP_DIG_VOL_CTRL, 0,
 			    cs35l41_pcm_sftramp_text);
 
+/*
+ * VP brownout: below the threshold, the amp turns its volume down, a step at
+ * a time, so that the boost doesn't pull the supply down further.
+ */
+static const char * const cs35l41_vpbr_rel_rate_text[] = {
+	"5ms", "10ms", "25ms", "50ms", "100ms", "250ms", "500ms", "1000ms"
+};
+
+static SOC_ENUM_SINGLE_DECL(vpbr_rel_rate, CS35L41_VPBR_CFG,
+			    CS35L41_VPBR_REL_RATE_SHIFT,
+			    cs35l41_vpbr_rel_rate_text);
+
+static const char * const cs35l41_vpbr_wait_text[] = {
+	"10ms", "100ms", "250ms", "500ms"
+};
+
+static SOC_ENUM_SINGLE_DECL(vpbr_wait, CS35L41_VPBR_CFG,
+			    CS35L41_VPBR_WAIT_SHIFT, cs35l41_vpbr_wait_text);
+
+static const char * const cs35l41_vpbr_atk_rate_text[] = {
+	"2.5us", "5us", "10us", "25us", "50us", "100us", "250us", "500us"
+};
+
+static SOC_ENUM_SINGLE_DECL(vpbr_atk_rate, CS35L41_VPBR_CFG,
+			    CS35L41_VPBR_ATK_RATE_SHIFT,
+			    cs35l41_vpbr_atk_rate_text);
+
+static const char * const cs35l41_vpbr_atk_vol_text[] = {
+	"0.0625dB", "0.125dB", "0.25dB", "0.5dB",
+	"0.75dB", "1dB", "1.25dB", "1.5dB"
+};
+
+static SOC_ENUM_SINGLE_DECL(vpbr_atk_vol, CS35L41_VPBR_CFG,
+			    CS35L41_VPBR_ATK_VOL_SHIFT,
+			    cs35l41_vpbr_atk_vol_text);
+
+/* In volts */
+static const char * const cs35l41_vpbr_thld1_text[] = {
+	"2.402", "2.449", "2.497", "2.544", "2.592", "2.639", "2.687", "2.734",
+	"2.782", "2.829", "2.877", "2.924", "2.972", "3.019", "3.067", "3.114",
+	"3.162", "3.209", "3.257", "3.304", "3.352", "3.399", "3.447", "3.494",
+	"3.542", "3.589", "3.637", "3.684", "3.732", "3.779", "3.827", "3.874"
+};
+
+static SOC_ENUM_SINGLE_DECL(vpbr_thld1, CS35L41_VPBR_CFG,
+			    CS35L41_VPBR_THLD1_SHIFT, cs35l41_vpbr_thld1_text);
+
+static const char * const cs35l41_vpbr_en_text[] = { "Disabled", "Enabled" };
+
+static SOC_ENUM_SINGLE_DECL(vpbr_enable, CS35L41_PWR_CTRL3,
+			    CS35L41_VPBR_EN_SHIFT, cs35l41_vpbr_en_text);
+
 static int cs35l41_dsp_preload_ev(struct snd_soc_dapm_widget *w,
 				  struct snd_kcontrol *kcontrol, int event)
 {
@@ -353,6 +405,14 @@ static const struct snd_kcontrol_new cs35l41_aud_controls[] = {
 		   CS35L41_AMP_INV_PCM_SHIFT, 1, 0),
 	SOC_SINGLE("Amp Gain ZC Switch", CS35L41_AMP_GAIN_CTRL,
 		   CS35L41_AMP_GAIN_ZC_SHIFT, 1, 0),
+	SOC_ENUM("VPBR Release Rate", vpbr_rel_rate),
+	SOC_ENUM("VPBR Wait", vpbr_wait),
+	SOC_ENUM("VPBR Attack Rate", vpbr_atk_rate),
+	SOC_ENUM("VPBR Attack Volume", vpbr_atk_vol),
+	SOC_SINGLE("VPBR Max Attenuation", CS35L41_VPBR_CFG,
+		   CS35L41_VPBR_MAX_ATT_SHIFT, CS35L41_VPBR_MAX_ATT_MAX, 0),
+	SOC_ENUM("VPBR Threshold 1", vpbr_thld1),
+	SOC_ENUM("VPBR Enable", vpbr_enable),
 	WM_ADSP2_PRELOAD_SWITCH("DSP1", 1),
 	WM_ADSP_FW_CONTROL("DSP1", 0),
 };

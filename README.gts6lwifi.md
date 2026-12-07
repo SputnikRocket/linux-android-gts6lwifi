@@ -21,17 +21,17 @@ The tablet boots Android 17 (AOSP).
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works |
 | UFS (system, vendor, data), microSD | Works |
 | USB | USB 2.0 device mode (adb, MTP); see [USB](#usb) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness and Samsung's smart dimming; see [Display](#display) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness and Samsung's smart dimming. White bars before the first frame: switched on after it now, to be tested; see [Display](#display) |
 | GPU: Adreno 640 | Works (Mesa freedreno and turnip in userspace) |
-| Touchscreen: STM FTS1BA90A | Works, 10 fingers. After a soft restart, only once the screen went off and on (X5): now started as stock starts it, to be tested; see [Touchscreen](#touchscreen) |
+| Touchscreen: STM FTS1BA90A | Works, 10 fingers, once the screen has gone off and on: before that, no interrupt (X6, every boot). The panel is now powered off before its first power-on, to be tested; see [Touchscreen](#touchscreen) |
 | Power and volume keys, cover hall sensor | Work |
 | ADSP, CDSP, SLPI, modem | Start; see [Remote processors](#remote-processors). The modem's restart 40 s after some boots is fixed from CI run 77 (see [Modem restarts](#modem-restarts)) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot on 2.4 and 5 GHz, Wi-Fi Direct work. The WLAN firmware crashes when the station leaves a 5 GHz access point |
 | Bluetooth: WCN3998 (hci_qca) | Works (A2DP tested). The fix for Bluetooth at boot (from CI run 67) still has to be tested on the tablet |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 |
-| Battery: SM5705 fuel gauge | Works: level, voltage, current, charging state (X5); see [Battery and charging](#battery-and-charging) |
-| Speakers: four CS35L41 amplifiers | Play, with stock's speaker protection; two were silent until the slots' width fix, to be tested; see [Speakers](#speakers) |
-| Sensors: accelerometer, gyroscope, magnetometer, light | On the SLPI; see [Sensors](#sensors) |
+| Battery: SM5705 fuel gauge | Works: level, voltage, current, charging state (X5), the port's type (X6), and the charge left from CI run 81; see [Battery and charging](#battery-and-charging) |
+| Speakers: four CS35L41 amplifiers | All four play, with stock's speaker protection (X6, from CI run 79's 32-bit slots); see [Speakers](#speakers) |
+| Sensors: accelerometer, gyroscope, magnetometer, light | On the SLPI, which hexagonrpcd now attaches to without a crash (X6); the AOSP tree's sensors HAL is to be tested; see [Sensors](#sensors) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA | Not yet; see [Cameras](#cameras) |
 | Vibrator | Works (`regulator-haptic`); see [Vibrator](#vibrator) |
 | Charger (SM5705), S Pen (Wacom W90xx), USB-C/PD (S2MM005), grip sensors, microphones, pogo keyboard | Not yet: no mainline drivers |
@@ -244,8 +244,10 @@ device mode only.
   driver turned it off for the master only: the slave kept sending frames
   of its own, and the panel went dark for good.
 * The power sequence is the stock one: supplies, LP-11, reset for 70 ms,
-  wait for TCON_RDY, init commands in HS, Display On at least 220 ms after
-  reset. Global parameter writes are a short 0xb0 (offset) then a long
+  wait for TCON_RDY, init commands in HS, Display On once the first frame
+  has gone out, and at least 220 ms after reset. Display On at enable,
+  before any frame, showed what the panel's memory held, as white bars
+  (X6's boots and charging screen). Global parameter writes are a short 0xb0 (offset) then a long
   0xb2 (value), the packet types of Samsung's tables.
 * Gamma: Samsung's init commands carry a placeholder gamma, which leaves
   the dark greys black. One second after the first power-on, the driver
@@ -276,8 +278,15 @@ queue cleared, the touch types and the scan mode set. Stock doesn't
 calibrate at boot, and neither does the driver any more. When the
 controller resets itself or reports an error, the driver powers it off
 and starts it again, as stock does. Android closes the device while the
-screen is off: after X4's and X5's soft restarts, touch only came back
-after the screen went off and on again.
+screen is off: after X4's and X5's soft restarts, and on all of X6's
+boots, cold ones too, touch only came back after the screen went off and
+on again. Before that, the controller raised no interrupt at all, though
+the driver started it as stock does. Its digital supply (LDO14A) is the
+panel's I/O supply, always on, and the panel's first power-on is the
+bootloader's: the screen off and on is the panel's power-off and on, and
+X5's one good boot was a forced restart, which cuts every supply. The panel
+driver now powers the panel off for 100 ms at its first prepare, its
+reset held, before the power sequence.
 
 ### Remote processors
 
@@ -350,6 +359,9 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
   none (bit 4 of register 0x10 clear), it is unknown. Voltage, open-circuit
   voltage and current come from registers 0x07, 0x06 and 0x08 (fixed point
   with 11 fractional bits), the state of charge from 0x05 (8.8 percent).
+  The charge left (`charge_counter`, which Android's BatteryManager
+  reports) is the state of charge of the design capacity: the gauge
+  doesn't measure the capacity itself.
   Until the charger has a driver, the charging state comes from the USB
   port's supply (the MUIC's, `power-supplies`): charging while plugged in,
   as stock reports it, even on a PC's port that gives less than the tablet
@@ -435,8 +447,9 @@ FastRPC (the `sdsp` channel, already in `sm8150.dtsi`), and a sensors HAL
 would subscribe to the sensors through the service. The sensors run in the
 SLPI's sensor protection domain (stock's `sscrpcd sensorspd`), which the PD
 mapper now lists for SM8150, as for SDM845 and SM8250; the AOSP tree runs
-hexagonrpcd. The sensors HAL isn't written yet. The grip (SAR) sensors,
-ABOV A96T3x6, are on bit-banged I2C buses of the main processor.
+hexagonrpcd, and its sensors HAL is a QMI client of the sensor service
+(400). The grip (SAR) sensors, ABOV A96T3x6, are on bit-banged I2C buses
+of the main processor.
 
 Up to X5, the sensor PD crashed (`EX:sensor_process:0x1:frpck_0_0`) as
 soon as hexagonrpcd attached, and the SLPI restarted. Each crash came
@@ -450,7 +463,8 @@ mapped at 0xfffff000, and the DSP's first read of the attach request
 failed. Stock maps the SLPI's buffers at the address with the SID in it
 (at 0x180000000 and up for SID 1). `misc: fastrpc:` does the same on
 SM8150's SDSP: those sessions get their IOVAs from the window that starts
-at the SID, and the SID isn't added to them again.
+at the SID, and the SID isn't added to them again. On X6 (CI run 80)
+hexagonrpcd attached and served the SLPI its files, with no fault.
 
 ### Vibrator
 

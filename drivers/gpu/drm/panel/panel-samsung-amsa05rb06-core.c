@@ -107,6 +107,12 @@ static const u8 ana38401_gamma_nominal[ANA38401_GAMMA_LEN] = {
 #define AMSA05RB06_DISPLAY_ON_DELAY_MS	220
 
 /*
+ * ... nor before the host has sent the first frame, which it starts right
+ * after enabling the panel: allow three frames
+ */
+#define AMSA05RB06_FIRST_FRAME_MS	50
+
+/*
  * The DDI's colour engine (Samsung's mDNIe), with Samsung's modes. auto is
  * Samsung's default ("Vivid"): the panel's native wide gamut, which shows
  * sRGB content too saturated, and on this tablet the same as the DDI's
@@ -131,6 +137,7 @@ struct amsa05rb06 {
 	struct regulator_bulk_data *supplies;
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *tcon_rdy_gpio;
+	struct delayed_work display_on_work;
 	struct delayed_work calib_work;
 	/* Command sequences (0xb0 offset, then a write or read) stay whole */
 	struct mutex cmd_lock;
@@ -651,21 +658,42 @@ static int amsa05rb06_prepare(struct drm_panel *panel)
 	return 0;
 }
 
+static void amsa05rb06_display_on_work(struct work_struct *work)
+{
+	struct amsa05rb06 *ctx = container_of(to_delayed_work(work),
+					      struct amsa05rb06,
+					      display_on_work);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
+
+	guard(mutex)(&ctx->cmd_lock);
+
+	if (!ctx->prepared)
+		return;
+
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	if (dsi_ctx.accum_err)
+		dev_err(&ctx->dsi[0]->dev, "Failed to switch the display on: %d\n",
+			dsi_ctx.accum_err);
+	else if (!ctx->gamma_calibrated)
+		schedule_delayed_work(&ctx->calib_work,
+				      msecs_to_jiffies(AMSA05RB06_CALIB_DELAY_MS));
+}
+
+/*
+ * Switch the display on once the host has sent the first frame, as
+ * Samsung's driver does: until then, the panel's memory holds whatever it
+ * powered on with.
+ */
 static int amsa05rb06_enable(struct drm_panel *panel)
 {
 	struct amsa05rb06 *ctx = to_amsa05rb06(panel);
-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
 	s64 elapsed = ktime_ms_delta(ktime_get(), ctx->reset_released);
+	s64 delay = max(AMSA05RB06_DISPLAY_ON_DELAY_MS - elapsed,
+			AMSA05RB06_FIRST_FRAME_MS);
 
-	if (elapsed < AMSA05RB06_DISPLAY_ON_DELAY_MS)
-		msleep(AMSA05RB06_DISPLAY_ON_DELAY_MS - elapsed);
+	schedule_delayed_work(&ctx->display_on_work, msecs_to_jiffies(delay));
 
-	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-	if (!dsi_ctx.accum_err && !ctx->gamma_calibrated)
-		schedule_delayed_work(&ctx->calib_work,
-				      msecs_to_jiffies(AMSA05RB06_CALIB_DELAY_MS));
-
-	return dsi_ctx.accum_err;
+	return 0;
 }
 
 static int amsa05rb06_disable(struct drm_panel *panel)
@@ -673,6 +701,7 @@ static int amsa05rb06_disable(struct drm_panel *panel)
 	struct amsa05rb06 *ctx = to_amsa05rb06(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
 
+	cancel_delayed_work_sync(&ctx->display_on_work);
 	cancel_delayed_work_sync(&ctx->calib_work);
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 100);
@@ -795,6 +824,7 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, PTR_ERR(ctx->tcon_rdy_gpio),
 				     "Failed to get tcon-rdy-gpios\n");
 
+	INIT_DELAYED_WORK(&ctx->display_on_work, amsa05rb06_display_on_work);
 	INIT_DELAYED_WORK(&ctx->calib_work, amsa05rb06_calib_work);
 	ret = devm_mutex_init(dev, &ctx->cmd_lock);
 	if (ret)
@@ -853,6 +883,7 @@ static void amsa05rb06_remove(struct mipi_dsi_device *dsi)
 {
 	struct amsa05rb06 *ctx = mipi_dsi_get_drvdata(dsi);
 
+	cancel_delayed_work_sync(&ctx->display_on_work);
 	cancel_delayed_work_sync(&ctx->calib_work);
 	drm_panel_remove(&ctx->panel);
 }

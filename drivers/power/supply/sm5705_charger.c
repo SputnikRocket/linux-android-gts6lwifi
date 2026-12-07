@@ -7,26 +7,38 @@
  * system from it, and charges the battery with what is left, up to a fast
  * charge current and a float voltage. The PMIC's MUIC tells the port's type.
  *
- * This driver sets the input current limit for the port's type, with the
- * values of Samsung's driver for the Galaxy Tab S6 (SM-T860), and turns on
- * the charger's input voltage regulation (AICL) as Samsung's does: it lowers
- * the limit while a charger can't supply it. Without the driver the limit
- * stays at its default, which can be less than the system takes.
+ * This driver sets the input current limit and the fast charge current for
+ * the port's type, with the values of Samsung's driver for the Galaxy Tab S6
+ * (SM-T860), and turns on the charger's input voltage regulation (AICL) as
+ * Samsung's does: it lowers the limit while a charger can't supply it.
+ * Without the driver the limit stays at its default, which can be less than
+ * the system takes.
  *
- * It leaves the charging itself as the bootloader set it up (the fast charge
- * current, the float voltage and the charge enable pin) and only reports it:
- * Samsung's battery driver also slows and stops the charging by the
- * battery's temperature, which nothing here does yet.
+ * The charger has no input for the battery's thermistor. Given one (an IIO
+ * channel) and the battery's limits, the driver follows the battery's
+ * temperature, as Samsung's battery driver does: no charging outside the
+ * battery's operating range, and the battery's own charge current and
+ * voltage above or below its alert temperatures (JEITA's warm and cool
+ * regions). It checks every 30 seconds while plugged in, waking the system
+ * from suspend for it. It turns the charging off with the charge enable
+ * pin.
  */
 
+#include <linux/alarmtimer.h>
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
+#include <linux/iio/consumer.h>
+#include <linux/limits.h>
+#include <linux/minmax.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/workqueue.h>
 
 #define SM5705_REG_STATUS1		0x08
 #define SM5705_STATUS1_VBUSPOK		BIT(0)
@@ -47,6 +59,8 @@
 #define SM5705_REG_CHGCNTL1		0x0f
 #define SM5705_REG_CHGCNTL2		0x10
 #define SM5705_CHGCNTL2_FASTCHG		GENMASK(5, 0)	/* 100 mA + 50 mA steps */
+#define SM5705_FASTCHG_MIN_MA		200
+#define SM5705_FASTCHG_MAX_MA		3250
 #define SM5705_REG_CHGCNTL4		0x12
 #define SM5705_CHGCNTL4_BATREG		GENMASK(5, 0)
 #define SM5705_REG_CHGCNTL5		0x13
@@ -61,17 +75,61 @@
 #define SM5705_LIMIT_STEP_MA		25
 #define SM5705_LIMIT_MAX_MA		3275
 
-/* Samsung's input current limits (cable-info in its device tree), in mA */
+#define SM5705_BATREG_MIN_MV		4010
+#define SM5705_BATREG_MAX_MV		4620
+
+/*
+ * Samsung's input current limits and fast charge currents (cable-info in
+ * its device tree), in mA
+ */
 #define SM5705_LIMIT_SDP_MA		475
 #define SM5705_LIMIT_CDP_MA		1000
 #define SM5705_LIMIT_DCP_MA		1800
+#define SM5705_CHARGE_SDP_MA		475
+#define SM5705_CHARGE_CDP_MA		1000
+#define SM5705_CHARGE_DCP_MA		2100
+
+/* How often the battery's temperature is checked while plugged in */
+#define SM5705_CHG_POLL_SEC		30
+
+/*
+ * How far back past a limit, in tenths of a degree, the temperature has to
+ * be before the charging changes back: Samsung's
+ */
+#define SM5705_CHG_HYST_DECIDEG		50
+#define SM5705_CHG_HYST_WARM_DECIDEG	20
+
+/* The battery's temperature regions, coldest first */
+enum sm5705_chg_zone {
+	SM5705_ZONE_COLD,	/* below the operating range: no charging */
+	SM5705_ZONE_COOL,	/* below the low alert temperature */
+	SM5705_ZONE_NORMAL,
+	SM5705_ZONE_WARM,	/* above the high alert temperature */
+	SM5705_ZONE_HOT,	/* above the operating range: no charging */
+};
+
+static const char * const sm5705_chg_zone_names[] = {
+	[SM5705_ZONE_COLD] = "cold",
+	[SM5705_ZONE_COOL] = "cool",
+	[SM5705_ZONE_NORMAL] = "normal",
+	[SM5705_ZONE_WARM] = "warm",
+	[SM5705_ZONE_HOT] = "hot",
+};
 
 struct sm5705_chg {
 	struct device *dev;
 	struct regmap *regmap;
 	struct power_supply *psy;
-	struct mutex lock;	/* the input limit's updates */
-	int usb_type;		/* that the limit was set for, or -1 */
+	struct power_supply_battery_info *info;	/* NULL with no battery */
+	struct iio_channel *temp;	/* the battery's thermistor, if any */
+	struct gpio_desc *enable;	/* the charge enable pin, if any */
+	struct work_struct work;
+	struct alarm alarm;
+	struct mutex lock;	/* the charger's settings */
+	int usb_type;		/* that the charger was set for, or -1 */
+	enum sm5705_chg_zone zone;	/* the temperature region set for */
+	bool charging_set;	/* the charging was set for usb_type and zone */
+	bool stopping;		/* no more updates */
 };
 
 static unsigned int sm5705_chg_limit_ma(int usb_type)
@@ -83,6 +141,18 @@ static unsigned int sm5705_chg_limit_ma(int usb_type)
 		return SM5705_LIMIT_CDP_MA;
 	default:
 		return SM5705_LIMIT_SDP_MA;
+	}
+}
+
+static unsigned int sm5705_chg_charge_ma(int usb_type)
+{
+	switch (usb_type) {
+	case POWER_SUPPLY_USB_TYPE_DCP:
+		return SM5705_CHARGE_DCP_MA;
+	case POWER_SUPPLY_USB_TYPE_CDP:
+		return SM5705_CHARGE_CDP_MA;
+	default:
+		return SM5705_CHARGE_SDP_MA;
 	}
 }
 
@@ -160,6 +230,126 @@ static int sm5705_chg_set_limit(struct sm5705_chg *chg, unsigned int ma)
 				  FIELD_PREP(SM5705_VBUSCNTL_LIMIT, val));
 }
 
+static int sm5705_chg_set_fastchg(struct sm5705_chg *chg, unsigned int ma)
+{
+	unsigned int val;
+
+	ma = clamp(ma, SM5705_FASTCHG_MIN_MA, SM5705_FASTCHG_MAX_MA);
+	val = (ma - 100) / 50;
+
+	return regmap_update_bits(chg->regmap, SM5705_REG_CHGCNTL2,
+				  SM5705_CHGCNTL2_FASTCHG,
+				  FIELD_PREP(SM5705_CHGCNTL2_FASTCHG, val));
+}
+
+static int sm5705_chg_set_batreg(struct sm5705_chg *chg, unsigned int mv)
+{
+	unsigned int val;
+
+	mv = clamp(mv, SM5705_BATREG_MIN_MV, SM5705_BATREG_MAX_MV);
+	val = (mv - SM5705_BATREG_MIN_MV) / 10 + 2;
+
+	return regmap_update_bits(chg->regmap, SM5705_REG_CHGCNTL4,
+				  SM5705_CHGCNTL4_BATREG,
+				  FIELD_PREP(SM5705_CHGCNTL4_BATREG, val));
+}
+
+/* The battery's temperature, in tenths of a degree */
+static int sm5705_chg_get_temp(struct sm5705_chg *chg, int *decidegrees)
+{
+	int ret;
+
+	ret = iio_read_channel_processed(chg->temp, decidegrees);
+	if (ret < 0)
+		return ret;
+
+	*decidegrees /= 100;	/* from millidegrees */
+	return 0;
+}
+
+/*
+ * The temperature region, from the battery's limits (in degrees; INT_MIN or
+ * INT_MAX if it has none), coming back from the one the charging was set
+ * for only once past its limit by the hysteresis
+ */
+static enum sm5705_chg_zone sm5705_chg_zone(struct sm5705_chg *chg, int temp)
+{
+	const struct power_supply_battery_info *info = chg->info;
+	enum sm5705_chg_zone zone = chg->charging_set ? chg->zone :
+							SM5705_ZONE_NORMAL;
+
+	if (info->temp_max != INT_MAX &&
+	    temp > info->temp_max * 10 -
+		    (zone == SM5705_ZONE_HOT ? SM5705_CHG_HYST_DECIDEG : 0))
+		return SM5705_ZONE_HOT;
+	if (info->temp_min != INT_MIN &&
+	    temp < info->temp_min * 10 +
+		    (zone == SM5705_ZONE_COLD ? SM5705_CHG_HYST_DECIDEG : 0))
+		return SM5705_ZONE_COLD;
+	if (info->temp_alert_max != INT_MAX &&
+	    temp > info->temp_alert_max * 10 -
+		    (zone >= SM5705_ZONE_WARM ? SM5705_CHG_HYST_WARM_DECIDEG : 0))
+		return SM5705_ZONE_WARM;
+	if (info->temp_alert_min != INT_MIN &&
+	    temp < info->temp_alert_min * 10 +
+		    (zone <= SM5705_ZONE_COOL ? SM5705_CHG_HYST_DECIDEG : 0))
+		return SM5705_ZONE_COOL;
+	return SM5705_ZONE_NORMAL;
+}
+
+/*
+ * Sets the fast charge current and the float voltage for the port and the
+ * temperature region, and turns the charging on or off. The battery's
+ * values are -EINVAL if it has none.
+ */
+static int sm5705_chg_set_charging(struct sm5705_chg *chg, int usb_type,
+				   enum sm5705_chg_zone zone, int temp)
+{
+	const struct power_supply_battery_info *info = chg->info;
+	int ua = info->constant_charge_current_max_ua;
+	int uv = info->constant_charge_voltage_max_uv;
+	bool enable = zone != SM5705_ZONE_COLD && zone != SM5705_ZONE_HOT;
+	unsigned int ma;
+	int ret;
+
+	if (zone == SM5705_ZONE_COOL) {
+		if (info->alert_low_temp_charge_current_ua > 0)
+			ua = info->alert_low_temp_charge_current_ua;
+		if (info->alert_low_temp_charge_voltage_uv > 0)
+			uv = info->alert_low_temp_charge_voltage_uv;
+	} else if (zone == SM5705_ZONE_WARM) {
+		if (info->alert_high_temp_charge_current_ua > 0)
+			ua = info->alert_high_temp_charge_current_ua;
+		if (info->alert_high_temp_charge_voltage_uv > 0)
+			uv = info->alert_high_temp_charge_voltage_uv;
+	}
+
+	ma = sm5705_chg_charge_ma(usb_type);
+	if (ua > 0)
+		ma = min(ma, ua / 1000);
+	/* With no charge enable pin, as little as the charger charges */
+	if (!enable && !chg->enable)
+		ma = SM5705_FASTCHG_MIN_MA;
+
+	ret = sm5705_chg_set_fastchg(chg, ma);
+	if (!ret && uv > 0)
+		ret = sm5705_chg_set_batreg(chg, uv / 1000);
+	if (!ret && chg->enable)
+		ret = gpiod_direction_output(chg->enable, enable);
+	if (ret)
+		return ret;
+
+	if (zone != SM5705_ZONE_NORMAL)
+		dev_info(chg->dev, "battery %s (%s%d.%d C): %s\n",
+			 sm5705_chg_zone_names[zone], temp < 0 ? "-" : "",
+			 abs(temp) / 10, abs(temp) % 10,
+			 enable ? "charging slower" : "not charging");
+	else if (chg->charging_set && chg->zone != SM5705_ZONE_NORMAL)
+		dev_info(chg->dev, "battery back to normal (%s%d.%d C)\n",
+			 temp < 0 ? "-" : "", abs(temp) / 10, abs(temp) % 10);
+	return 0;
+}
+
 /* The port's type, from the MUIC; -1 with nothing plugged in */
 static int sm5705_chg_usb_type(struct sm5705_chg *chg)
 {
@@ -180,34 +370,132 @@ static int sm5705_chg_usb_type(struct sm5705_chg *chg)
 	return val.intval;
 }
 
-static void sm5705_chg_update(struct sm5705_chg *chg)
+static void sm5705_chg_update_charging(struct sm5705_chg *chg, int usb_type)
 {
+	enum sm5705_chg_zone zone;
+	int temp, ret;
+
+	ret = sm5705_chg_get_temp(chg, &temp);
+	if (ret) {
+		/* Keep the charging as it was, until the next check */
+		dev_err_ratelimited(chg->dev,
+				    "cannot read the battery's temperature: %d\n",
+				    ret);
+		return;
+	}
+
+	zone = sm5705_chg_zone(chg, temp);
+	if (chg->charging_set && zone == chg->zone)
+		return;
+
+	ret = sm5705_chg_set_charging(chg, usb_type, zone, temp);
+	if (ret) {
+		dev_err(chg->dev, "cannot set the charging: %d\n", ret);
+		chg->charging_set = false;
+		return;
+	}
+	chg->zone = zone;
+	chg->charging_set = true;
+}
+
+/* Sets the charger for the port and the battery's temperature */
+static bool sm5705_chg_update(struct sm5705_chg *chg)
+{
+	bool changed = false;
 	int usb_type, ret;
 
 	mutex_lock(&chg->lock);
 
 	usb_type = sm5705_chg_usb_type(chg);
-	if (usb_type == chg->usb_type)
-		goto out;
-	chg->usb_type = usb_type;
+	if (usb_type != chg->usb_type) {
+		chg->usb_type = usb_type;
+		chg->charging_set = false;
+		changed = true;
 
-	/* Unplugged, the limit stays for the next charger, until its type */
-	if (usb_type >= 0) {
-		ret = sm5705_chg_set_limit(chg, sm5705_chg_limit_ma(usb_type));
-		if (ret)
-			dev_err(chg->dev, "cannot set the input limit: %d\n",
-				ret);
+		/*
+		 * Unplugged, the limit stays for the next charger, until its
+		 * type
+		 */
+		if (usb_type >= 0) {
+			ret = sm5705_chg_set_limit(chg,
+						   sm5705_chg_limit_ma(usb_type));
+			if (ret)
+				dev_err(chg->dev,
+					"cannot set the input limit: %d\n", ret);
+		}
 	}
-	sm5705_chg_log_state(chg, usb_type >= 0 ? "plugged in" : "unplugged");
 
-out:
+	if (usb_type >= 0 && chg->info) {
+		enum sm5705_chg_zone zone = chg->zone;
+		bool set = chg->charging_set;
+
+		sm5705_chg_update_charging(chg, usb_type);
+		changed |= !set || zone != chg->zone;
+	} else if (usb_type >= 0 && !chg->temp && !chg->charging_set) {
+		/* With no thermistor, the charge current for the port */
+		ret = sm5705_chg_set_fastchg(chg, sm5705_chg_charge_ma(usb_type));
+		if (ret)
+			dev_err(chg->dev, "cannot set the charge current: %d\n",
+				ret);
+		chg->charging_set = !ret;
+	}
+
+	if (changed)
+		sm5705_chg_log_state(chg, usb_type >= 0 ? "plugged in" :
+							  "unplugged");
+
+	/* Check again while plugged in, from suspend too */
+	if (usb_type >= 0 && chg->info)
+		alarm_start_timer(&chg->alarm,
+				  ktime_set(SM5705_CHG_POLL_SEC, 0), true);
+	else
+		alarm_try_to_cancel(&chg->alarm);
+
 	mutex_unlock(&chg->lock);
+
+	return changed;
+}
+
+static void sm5705_chg_work(struct work_struct *work)
+{
+	struct sm5705_chg *chg = container_of(work, struct sm5705_chg, work);
+
+	if (sm5705_chg_update(chg))
+		power_supply_changed(chg->psy);
+	pm_relax(chg->dev);
+}
+
+/* Keeps the system up until the charger is set */
+static void sm5705_chg_queue_update(struct sm5705_chg *chg)
+{
+	if (READ_ONCE(chg->stopping))
+		return;
+
+	pm_stay_awake(chg->dev);
+	queue_work(system_freezable_wq, &chg->work);
+}
+
+static void sm5705_chg_alarm(struct alarm *alarm, ktime_t now)
+{
+	sm5705_chg_queue_update(container_of(alarm, struct sm5705_chg, alarm));
 }
 
 static void sm5705_chg_external_power_changed(struct power_supply *psy)
 {
-	sm5705_chg_update(power_supply_get_drvdata(psy));
-	power_supply_changed(psy);
+	sm5705_chg_queue_update(power_supply_get_drvdata(psy));
+}
+
+/* Whether the charging is off for the battery's temperature */
+static bool sm5705_chg_stopped(struct sm5705_chg *chg)
+{
+	bool stopped;
+
+	mutex_lock(&chg->lock);
+	stopped = chg->charging_set && chg->info &&
+		  (chg->zone == SM5705_ZONE_COLD || chg->zone == SM5705_ZONE_HOT);
+	mutex_unlock(&chg->lock);
+
+	return stopped;
 }
 
 static int sm5705_chg_get_property(struct power_supply *psy,
@@ -232,6 +520,8 @@ static int sm5705_chg_get_property(struct power_supply *psy,
 			return ret;
 		if (!(status1 & SM5705_STATUS1_VBUSPOK))
 			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+		else if (sm5705_chg_stopped(chg))
+			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
 		else if (status2 & SM5705_STATUS2_DONE)
 			val->intval = POWER_SUPPLY_STATUS_FULL;
 		else if (status2 & SM5705_STATUS2_CHGON)
@@ -312,6 +602,22 @@ static const struct regmap_config sm5705_chg_regmap_config = {
 	.max_register = SM5705_REG_DEVICEID,
 };
 
+/*
+ * Before the power supply goes, and again after it, for what an update
+ * queued meanwhile may have started
+ */
+static void sm5705_chg_stop(void *data)
+{
+	struct sm5705_chg *chg = data;
+
+	WRITE_ONCE(chg->stopping, true);
+	alarm_cancel(&chg->alarm);
+	cancel_work_sync(&chg->work);
+	/* The update may have set the alarm again */
+	alarm_cancel(&chg->alarm);
+	pm_relax(chg->dev);
+}
+
 static int sm5705_chg_probe(struct i2c_client *client)
 {
 	struct power_supply_config psy_cfg = {};
@@ -327,9 +633,27 @@ static int sm5705_chg_probe(struct i2c_client *client)
 
 	chg->dev = dev;
 	chg->usb_type = -1;
+	chg->zone = SM5705_ZONE_NORMAL;
+	INIT_WORK(&chg->work, sm5705_chg_work);
+	alarm_init(&chg->alarm, ALARM_BOOTTIME, sm5705_chg_alarm);
 	ret = devm_mutex_init(dev, &chg->lock);
 	if (ret)
 		return ret;
+
+	chg->temp = devm_iio_channel_get(dev, "temp");
+	if (IS_ERR(chg->temp)) {
+		ret = PTR_ERR(chg->temp);
+		if (ret != -ENODEV)
+			return dev_err_probe(dev, ret,
+					     "cannot get the thermistor\n");
+		chg->temp = NULL;
+	}
+
+	/* As the bootloader left it, until the battery's temperature is known */
+	chg->enable = devm_gpiod_get_optional(dev, "charge-enable", GPIOD_ASIS);
+	if (IS_ERR(chg->enable))
+		return dev_err_probe(dev, PTR_ERR(chg->enable),
+				     "cannot get the charge enable pin\n");
 
 	chg->regmap = devm_regmap_init_i2c(client, &sm5705_chg_regmap_config);
 	if (IS_ERR(chg->regmap))
@@ -357,6 +681,14 @@ static int sm5705_chg_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot turn AICL on\n");
 
+	ret = devm_device_init_wakeup(dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot set up wakeups\n");
+
+	ret = devm_add_action_or_reset(dev, sm5705_chg_stop, chg);
+	if (ret)
+		return ret;
+
 	psy_cfg.drv_data = chg;
 	psy_cfg.fwnode = dev_fwnode(dev);
 	chg->psy = devm_power_supply_register(dev, &sm5705_chg_desc, &psy_cfg);
@@ -364,7 +696,30 @@ static int sm5705_chg_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(chg->psy),
 				     "cannot register the power supply\n");
 
-	sm5705_chg_update(chg);
+	/* The battery's limits, which following its temperature takes */
+	if (chg->temp) {
+		struct power_supply_battery_info *info;
+
+		ret = power_supply_get_battery_info(chg->psy, &info);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "a thermistor, but no battery\n");
+		if (!chg->enable)
+			dev_warn(dev,
+				 "no charge enable pin: charging can't stop by temperature\n");
+
+		/* The MUIC may have had the charger set already */
+		mutex_lock(&chg->lock);
+		chg->info = info;
+		chg->charging_set = false;
+		mutex_unlock(&chg->lock);
+	}
+
+	ret = devm_add_action_or_reset(dev, sm5705_chg_stop, chg);
+	if (ret)
+		return ret;
+
+	sm5705_chg_queue_update(chg);
 
 	return 0;
 }

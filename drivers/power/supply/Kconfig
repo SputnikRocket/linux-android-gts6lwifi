@@ -1058,8 +1058,9 @@ config CHARGER_SM5705
 	help
 	  Say Y here to enable support for the charger of the Silicon Mitus
 	  SM5705 PMIC, as in the Samsung Galaxy Tab S6. It sets the charger's
-	  input current limit for the USB port's type and reports how the
-	  charger charges the battery.
+	  input current limit and charge current for the USB port's type,
+	  and, given the battery's thermistor, follows the battery's
+	  temperature.
 
 	  To compile this driver as a module, choose M here: the module will
 	  be called sm5705_charger.

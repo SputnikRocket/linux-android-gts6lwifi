@@ -30,7 +30,7 @@ The tablet boots Android 17 (AOSP).
 | Bluetooth: WCN3998 (hci_qca) | Works (A2DP tested). The fix for Bluetooth at boot (from CI run 67) still has to be tested on the tablet |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 |
 | Battery: SM5705 fuel gauge | Works: level, voltage, current, charging state (X5), the port's type (X6), and the charge left from CI run 81; see [Battery and charging](#battery-and-charging) |
-| Speakers: four CS35L41 amplifiers | All four play, with stock's speaker protection (X6, from CI run 79's 32-bit slots); see [Speakers](#speakers) |
+| Speakers: four CS35L41 amplifiers | All four play, with stock's speaker protection (X6, from CI run 79's 32-bit slots), and stock's brownout protection from run 82; see [Speakers](#speakers) |
 | Sensors: accelerometer, gyroscope, magnetometer, light | On the SLPI, which hexagonrpcd now attaches to without a crash (X6); the AOSP tree's sensors HAL is to be tested; see [Sensors](#sensors) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA | Not yet; see [Cameras](#cameras) |
 | Vibrator | Works (`regulator-haptic`); see [Vibrator](#vibrator) |
@@ -430,6 +430,11 @@ Four speakers, two at each end, each with a Cirrus Logic CS35L41 amplifier
   amplifiers' subsystem ID: `cirrus/cs35l41-dsp1-spk-prot-samsung-gts6lwifi.*`.
   Without them, the amplifiers play the TDM slot directly (`PCM Source:
   ASP`), unprotected: keep the volume moderate.
+* Stock also turns on the amplifiers' brownout protection (VPBR: the volume
+  goes down while their supply is below 2.687 V), from its mixer paths.
+  Mainline's driver had no controls for it; it now has stock's ("VPBR
+  Enable", "VPBR Threshold 1", ...), from CI run 82, and the audio HAL sets
+  stock's values.
 * Stereo follows the screen's rotation, as on stock: the audio HAL maps
   left and right onto the four channels from the rotation Android gives it.
 * The microphones are on a Cirrus Logic CS48L33 codec (SPI, QUP SE3, with a

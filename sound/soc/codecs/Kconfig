@@ -1140,12 +1140,13 @@ config SND_SOC_CS47L92
 	depends on MFD_CS47L92
 
 config SND_SOC_CS48L32
-	tristate "Cirrus Logic CS48L32 audio DSP"
+	tristate "Cirrus Logic CS48L32 and CS48L33 audio DSPs"
 	depends on SPI_MASTER
 	select REGMAP_SPI
 	select SND_SOC_WM_ADSP
 	help
-	  Build the codec driver for the Cirrus Logic CS48L32 audio DSP.
+	  Build the codec driver for the Cirrus Logic CS48L32 and CS48L33
+	  audio DSPs.
 
 # Cirrus Logic Quad-Channel ADC
 config SND_SOC_CS53L30

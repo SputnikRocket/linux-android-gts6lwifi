@@ -122,6 +122,26 @@ properties:
         maximum: 1
         default: 0
 
+  cirrus,micvdd-microvolt:
+    description:
+      Voltage of VOUT_MIC, the supply of the microphone bias generator, as
+      LDO2 regulates it. The hardware's default is used if absent.
+    oneOf:
+      - minimum: 900000
+        maximum: 1400000
+        multipleOf: 25000
+      - minimum: 1500000
+        maximum: 3300000
+        multipleOf: 100000
+
+  cirrus,micbias1-microvolt:
+    description:
+      Voltage of MICBIAS1, which supplies MICBIAS1A, MICBIAS1B and
+      MICBIAS1C. The hardware's default is used if absent.
+    minimum: 1500000
+    maximum: 2800000
+    multipleOf: 100000
+
 required:
   - compatible
   - reg
@@ -170,6 +190,9 @@ examples:
             cirrus,pdm-sup = <
               CS48L32_PDM_SUP_MICBIAS1 CS48L32_PDM_SUP_MICBIAS1
             >;
+
+            cirrus,micvdd-microvolt = <2000000>;
+            cirrus,micbias1-microvolt = <1800000>;
         };
     };
 

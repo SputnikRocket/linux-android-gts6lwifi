@@ -27,7 +27,7 @@ The tablet boots Android 17 (AOSP).
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers. Right after boot it often sensed nothing (X4 to X9; in X9 after every boot) until the screen had gone off and on. From CI run 86 the controller is calibrated each time it starts, as stock's driver does at probe. From CI run 88 it follows the panel, off with it, and wakes the tablet on a double tap, as stock's does; see [Touchscreen](#touchscreen) |
 | Power and volume keys, cover hall sensor | Work |
 | ADSP, CDSP, SLPI, modem | Start; see [Remote processors](#remote-processors). The modem's restart 40 s after some boots is fixed from CI run 77 (see [Modem restarts](#modem-restarts)) |
-| Wi-Fi: WCN3998 (ath10k) | Station, hotspot on 2.4 and 5 GHz, Wi-Fi Direct work. The WLAN firmware crashes when the station leaves a 5 GHz access point |
+| Wi-Fi: WCN3998 (ath10k) | Station, hotspot on 2.4 and 5 GHz, Wi-Fi Direct work. The WLAN firmware crashed on some disconnects from a WPA3 5 GHz access point; the fixes (see [Wi-Fi](#wi-fi)) still have to be tested on the tablet |
 | Bluetooth: WCN3998 (hci_qca) | Works (A2DP tested). The fix for Bluetooth at boot (from CI run 67) still has to be tested on the tablet |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 |
 | Battery: SM5705 fuel gauge and charger | The gauge works: level, voltage, current, charging state (X5), the port's type (X6), and the charge left (X7). The charger driver (CI run 83) sets stock's input limits by port type, and the battery charged on a PC and on a wall charger (X8), at the bootloader's 500 mA. From CI run 84 it also sets stock's charge current by port type (2.1 A on a wall charger) and follows the battery's temperature as stock does; see [Battery and charging](#battery-and-charging) |
@@ -60,7 +60,7 @@ at commit `1836b19cdc0a` (7.3.0). The commits on top of it are the port:
 | `drivers/soc/qcom/socinfo.c`, `include/dt-bindings/arm/qcom,ids.h` | SoC ID 361, SM8150P |
 | `arch/arm64/include/uapi/asm/setup.h` | `COMMAND_LINE_SIZE` 4096 (see [Boot](#boot)) |
 | `drivers/misc/gts6lwifi-diag.c` | Boot diagnostics, for diagnostic builds only (see [Debugging](#debugging)) |
-| `drivers/net/wireless/ath/ath10k/` | Temporary switches to find what crashes the WLAN firmware on a 5 GHz disconnect |
+| `drivers/net/wireless/ath/ath10k/` | WCN3990-family fixes posted to linux-wireless (`FROMLIST:`), and temporary switches to find what crashes the WLAN firmware on a disconnect |
 | `drivers/usb/gadget/` | For the USB serial console of diagnostic builds |
 | `Documentation/devicetree/bindings/` | Bindings for the panel, touchscreen, MUIC, fuel gauge, charger, SM8150's Venus, the battery's alert-temperature charging, the board's compatible, the DSI property and the SM8150 sound card |
 | `.github/` | The CI build |
@@ -369,14 +369,25 @@ AOSP tree's power HAL sets `power/wakeup` from Android's "Tap to wake".
   did so at 0.4 s, before `/vendor` was mounted, and Wi-Fi stayed in the
   world domain, with no 5 GHz channel open to an access point. That is why
   the Wi-Fi stack is modules.
-* **Known issue**: the WLAN firmware crashes every time the station leaves
-  a 5 GHz access point, about 9 ms after the deauthentication goes out
-  (`PDM: service 'wlan_process' crash`), and never on 2.4 GHz. ath10k
-  restarts it. `ath10k_core`'s `skip_flush_peer`, `skip_flush_htt`,
-  `skip_disassoc_txbf` and `skip_ps_setup` parameters (in
-  `/sys/module/ath10k_core/parameters/`) each skip one of the commands sent
-  around the disconnect, to find the one the firmware trips on. They are
-  temporary.
+* **Known issue**: the WLAN firmware crashed on 2 of 5 disconnects from
+  the same 5 GHz access point in X8, and again in X9, 20 to 40 ms after the
+  deauthentication went out, as a firmware scan ended (`chan info: invalid
+  frequency 0`, which also ends scans that cause no trouble), with
+  `PDM: service 'wlan_process' crash: ... cmnos_thread.c:4005`. ath10k
+  restarts it. That network is WPA3 (SAE), so management frame protection
+  (PMF) is in use and the deauthentication is a protected frame, which
+  ath10k has the firmware encrypt. But ath10k never told the firmware that
+  the peer uses PMF: it sets the PMF peer flag only when the firmware file
+  advertises `mfp`, and the WCN3990 files don't. Samsung's driver (qcacld)
+  sets the flag for every PMF peer. Four WCN3990 fixes posted to
+  linux-wireless are applied as `FROMLIST:` commits: the PMF peer flag, no
+  vdev down for a station vdev that isn't up, a vdev down after a failed
+  connection attempt, and no quiet mode (a known firmware crash, sent when
+  thermal throttling changes). Whether they end the crash is to be tested.
+  `ath10k_core`'s `skip_flush_peer`, `skip_flush_htt`, `skip_disassoc_txbf`
+  and `skip_ps_setup` parameters (in `/sys/module/ath10k_core/parameters/`)
+  each skip one of the commands sent around a disconnect, for the case where
+  it doesn't. They are temporary.
 * A 5 GHz hotspot needs Android to set the access point's country, through
   a vendor Wi-Fi HAL this device doesn't have; 2.4 GHz works.
 

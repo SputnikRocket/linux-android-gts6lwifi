@@ -1243,6 +1243,8 @@ config TOUCHSCREEN_ST1232
 config TOUCHSCREEN_STM_FTS1BA90A
 	tristate "STMicroelectronics FTS1BA90A touchscreen"
 	depends on I2C
+	# It follows its panel, so if DRM=m, this can't be 'y'
+	depends on DRM || !DRM
 	help
 	  Say Y here if you have the STMicroelectronics FTS1BA90A touchscreen
 	  controller with Samsung's firmware, as used in the Samsung Galaxy

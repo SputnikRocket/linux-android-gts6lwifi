@@ -12,8 +12,15 @@
  * device is open, and reset and set up again each time it is opened, or
  * when it resets itself. Each time, it is calibrated before it scans, as
  * Samsung's driver does once its probe has powered it on.
+ *
+ * When the device tree links it to its panel, the driver follows the
+ * panel's power: while the panel is off, the controller is off too, or, if
+ * it may wake the system (power/wakeup), in its low power mode, where
+ * Samsung's gesture library ("sponge") watches for a double tap, reported
+ * as KEY_WAKEUP, as Samsung's driver does with the screen off.
  */
 
+#include <drm/drm_panel.h>
 #include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/devm-helpers.h>
@@ -25,6 +32,8 @@
 #include <linux/module.h>
 #include <linux/mod_devicetable.h>
 #include <linux/pm.h>
+#include <linux/pm_wakeup.h>
+#include <linux/property.h>
 #include <linux/regulator/consumer.h>
 
 /* Commands */
@@ -32,14 +41,28 @@
 #define FTS_CMD_READ_FW_VERSION		0x24
 #define FTS_CMD_FORCE_CALIBRATION	0x13
 #define FTS_CMD_SET_TOUCH_TYPE		0x30
+#define FTS_CMD_SET_OPMODE		0x31
+#define FTS_CMD_SET_WAKEUP_GESTURE	0x39
 #define FTS_CMD_READ_ONE_EVENT		0x60
 #define FTS_CMD_READ_ALL_EVENT		0x61
 #define FTS_CMD_CLEAR_ALL_EVENT		0x62
 #define FTS_CMD_SET_SCAN_MODE		0xa0
+#define FTS_CMD_SPONGE_WRITE		0xaa
+#define FTS_CMD_SPONGE_NOTIFY		0xc0
 #define FTS_CMD_HW_REG			0xfa
 
 #define FTS_SCAN_MODE_OFF		0x00
 #define FTS_SCAN_MODE_MS_SS		0x01
+
+#define FTS_OPMODE_NORMAL		0x00
+#define FTS_OPMODE_LOWPOWER		0x01
+
+/* The wakeup gesture Samsung's driver sets with the double tap */
+#define FTS_WAKEUP_GESTURE_DOUBLETAP	0x02
+
+/* The sponge's gestures to watch for in the low power mode */
+#define FTS_SPONGE_MODE			0x0000
+#define FTS_SPONGE_MODE_DOUBLETAP	BIT(5)
 
 /* Touch types to report: finger, palm and wet finger */
 #define FTS_TOUCH_TYPES			(BIT(0) | BIT(5) | BIT(6))
@@ -56,9 +79,16 @@
 #define FTS_EVENT_TID			GENMASK(5, 2)
 #define FTS_EVENT_STYPE			GENMASK(5, 2)
 #define FTS_EVENT_TCHSTA		GENMASK(7, 6)
+#define FTS_EVENT_SF			GENMASK(7, 6)	/* gesture events */
 
 #define FTS_EID_COORDINATE		0
 #define FTS_EID_STATUS			1
+#define FTS_EID_GESTURE			2
+
+/* Gesture event: Samsung's feature (SF), its type (STYPE) and byte 1, its ID */
+#define FTS_SF_SAMSUNG			1
+#define FTS_GESTURE_DOUBLETAP		1
+#define FTS_GESTURE_ID_WAKEUP		1
 
 #define FTS_TCHSTA_RELEASE		3
 
@@ -85,7 +115,20 @@ struct fts1ba90a {
 	struct regulator_bulk_data supplies[2];
 	struct touchscreen_properties prop;
 	struct work_struct reset_work;
+	struct work_struct update_work;
+	struct drm_panel_follower panel_follower;
+	/* Powered, scanning or watching for the wakeup gesture */
 	bool running;
+	/* Watching for the wakeup gesture only, in the low power mode */
+	bool lowpower;
+	/* Started, so calibrated, with the panel off */
+	bool started_panel_off;
+	/* The panel is on, or not followed */
+	bool panel_on;
+	/* Suspended or shut down: left as it is until resumed */
+	bool suspended;
+	/* Its interrupt disabled across a suspend, watching for the gesture */
+	bool irq_held;
 	u8 events[FTS_EVENT_FIFO_MAX * FTS_EVENT_SIZE];
 };
 
@@ -356,6 +399,21 @@ static void fts1ba90a_handle_status(struct fts1ba90a *ts, const u8 *event)
 	}
 }
 
+/* A double tap in the low power mode: wake the system, as Samsung's driver does */
+static void fts1ba90a_handle_gesture(struct fts1ba90a *ts, const u8 *event)
+{
+	if (FIELD_GET(FTS_EVENT_SF, event[0]) != FTS_SF_SAMSUNG ||
+	    FIELD_GET(FTS_EVENT_STYPE, event[0]) != FTS_GESTURE_DOUBLETAP ||
+	    event[1] != FTS_GESTURE_ID_WAKEUP)
+		return;
+
+	pm_wakeup_event(&ts->client->dev, 0);
+	input_report_key(ts->input, KEY_WAKEUP, 1);
+	input_sync(ts->input);
+	input_report_key(ts->input, KEY_WAKEUP, 0);
+	input_sync(ts->input);
+}
+
 static irqreturn_t fts1ba90a_irq(int irq, void *data)
 {
 	static const u8 read_all = FTS_CMD_READ_ALL_EVENT;
@@ -389,6 +447,9 @@ static irqreturn_t fts1ba90a_irq(int irq, void *data)
 			break;
 		case FTS_EID_STATUS:
 			fts1ba90a_handle_status(ts, event);
+			break;
+		case FTS_EID_GESTURE:
+			fts1ba90a_handle_gesture(ts, event);
 			break;
 		}
 	}
@@ -426,18 +487,15 @@ static int fts1ba90a_start(struct fts1ba90a *ts)
 	}
 
 	ts->running = true;
+	ts->started_panel_off = !ts->panel_on;
 	enable_irq(ts->client->irq);
 
 	return 0;
 }
 
-/* Lift the contacts still down and power off, as Samsung's driver does */
-static void fts1ba90a_stop(struct fts1ba90a *ts)
+static void fts1ba90a_release_contacts(struct fts1ba90a *ts)
 {
 	unsigned int i;
-
-	disable_irq(ts->client->irq);
-	ts->running = false;
 
 	for (i = 0; i < FTS_MAX_FINGERS; i++) {
 		input_mt_slot(ts->input, i);
@@ -445,8 +503,135 @@ static void fts1ba90a_stop(struct fts1ba90a *ts)
 	}
 	input_mt_sync_frame(ts->input);
 	input_sync(ts->input);
+}
 
+/* Lift the contacts still down and power off, as Samsung's driver does */
+static void fts1ba90a_stop(struct fts1ba90a *ts)
+{
+	disable_irq(ts->client->irq);
+	ts->running = false;
+	ts->lowpower = false;
+
+	fts1ba90a_release_contacts(ts);
 	fts1ba90a_power_off(ts);
+}
+
+/* Write a byte of the sponge's settings, and tell it to read them */
+static int fts1ba90a_sponge_write(struct fts1ba90a *ts, u16 offset, u8 value)
+{
+	const u8 write[] = { FTS_CMD_SPONGE_WRITE, offset >> 8, offset & 0xff, value };
+	const u8 notify[] = { FTS_CMD_SPONGE_NOTIFY, offset >> 8, offset & 0xff };
+	int ret;
+
+	ret = fts1ba90a_write(ts, write, sizeof(write));
+	if (ret)
+		return ret;
+
+	return fts1ba90a_write(ts, notify, sizeof(notify));
+}
+
+/*
+ * With the screen off, watch for a double tap only, in the low power mode,
+ * as Samsung's driver does when the double tap may wake the device: the
+ * low power mode, the wakeup gesture, and the sponge's double tap.
+ */
+static int fts1ba90a_enter_lowpower(struct fts1ba90a *ts)
+{
+	static const u8 opmode[] = { FTS_CMD_SET_OPMODE, FTS_OPMODE_LOWPOWER };
+	static const u8 gesture[] = { FTS_CMD_SET_WAKEUP_GESTURE,
+				      FTS_WAKEUP_GESTURE_DOUBLETAP };
+	int ret;
+
+	disable_irq(ts->client->irq);
+	fts1ba90a_release_contacts(ts);
+
+	ret = fts1ba90a_command(ts, opmode, sizeof(opmode));
+	if (!ret)
+		ret = fts1ba90a_write(ts, gesture, sizeof(gesture));
+	if (!ret)
+		ret = fts1ba90a_sponge_write(ts, FTS_SPONGE_MODE,
+					     FTS_SPONGE_MODE_DOUBLETAP);
+
+	enable_irq(ts->client->irq);
+	if (ret) {
+		dev_err(&ts->client->dev, "failed to enter low power mode: %d\n", ret);
+		return ret;
+	}
+
+	ts->lowpower = true;
+	return 0;
+}
+
+static int fts1ba90a_exit_lowpower(struct fts1ba90a *ts)
+{
+	static const u8 opmode[] = { FTS_CMD_SET_OPMODE, FTS_OPMODE_NORMAL };
+	int ret;
+
+	disable_irq(ts->client->irq);
+	ret = fts1ba90a_command(ts, opmode, sizeof(opmode));
+	enable_irq(ts->client->irq);
+	if (ret) {
+		dev_err(&ts->client->dev, "failed to leave low power mode: %d\n", ret);
+		return ret;
+	}
+
+	ts->lowpower = false;
+	return 0;
+}
+
+/*
+ * Bring the controller to the state it should be in: off while the input
+ * device is closed; scanning while it is open and the panel is on; with the
+ * panel off, watching for the wakeup gesture if it may wake the system, and
+ * off otherwise. Called with the input device's mutex held.
+ */
+static int fts1ba90a_update(struct fts1ba90a *ts, bool open)
+{
+	bool on = open && (ts->panel_on || device_may_wakeup(&ts->client->dev));
+	bool lowpower = on && !ts->panel_on;
+	int ret;
+
+	/* Brought up to date on resume */
+	if (ts->suspended)
+		return 0;
+
+	if (!on) {
+		if (ts->running)
+			fts1ba90a_stop(ts);
+		return 0;
+	}
+
+	/*
+	 * Back from the low power mode, the controller scans with the
+	 * calibration it was started with: start it again if that was made
+	 * with the panel off.
+	 */
+	if (ts->running && ts->lowpower != lowpower) {
+		if (lowpower)
+			ret = fts1ba90a_enter_lowpower(ts);
+		else if (!ts->started_panel_off)
+			ret = fts1ba90a_exit_lowpower(ts);
+		else
+			ret = -EAGAIN;
+		if (!ret)
+			return 0;
+		fts1ba90a_stop(ts);
+	}
+
+	if (!ts->running) {
+		ret = fts1ba90a_start(ts);
+		if (ret)
+			return ret;
+		if (lowpower) {
+			ret = fts1ba90a_enter_lowpower(ts);
+			if (ret) {
+				fts1ba90a_stop(ts);
+				return ret;
+			}
+		}
+	}
+
+	return 0;
 }
 
 /*
@@ -459,27 +644,69 @@ static void fts1ba90a_reset_work(struct work_struct *work)
 
 	guard(mutex)(&ts->input->mutex);
 
-	if (!ts->running)
+	if (!ts->running || ts->suspended)
 		return;
 
 	fts1ba90a_stop(ts);
 	msleep(100);
-	if (!fts1ba90a_start(ts))
+	if (!fts1ba90a_update(ts, input_device_enabled(ts->input)))
 		dev_info(&ts->client->dev, "controller set up again\n");
 }
+
+static void fts1ba90a_update_work(struct work_struct *work)
+{
+	struct fts1ba90a *ts = container_of(work, struct fts1ba90a, update_work);
+
+	guard(mutex)(&ts->input->mutex);
+
+	fts1ba90a_update(ts, input_device_enabled(ts->input));
+}
+
+/*
+ * The panel's power changes from within a display update: start or stop
+ * the controller from a work item rather than hold the display up.
+ */
+static int fts1ba90a_panel_prepared(struct drm_panel_follower *follower)
+{
+	struct fts1ba90a *ts = container_of(follower, struct fts1ba90a,
+					    panel_follower);
+
+	scoped_guard(mutex, &ts->input->mutex)
+		ts->panel_on = true;
+	schedule_work(&ts->update_work);
+
+	return 0;
+}
+
+static int fts1ba90a_panel_unpreparing(struct drm_panel_follower *follower)
+{
+	struct fts1ba90a *ts = container_of(follower, struct fts1ba90a,
+					    panel_follower);
+
+	scoped_guard(mutex, &ts->input->mutex)
+		ts->panel_on = false;
+	schedule_work(&ts->update_work);
+
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs fts1ba90a_panel_follower_funcs = {
+	.panel_prepared = fts1ba90a_panel_prepared,
+	.panel_unpreparing = fts1ba90a_panel_unpreparing,
+};
 
 static int fts1ba90a_input_open(struct input_dev *dev)
 {
 	struct fts1ba90a *ts = input_get_drvdata(dev);
 
-	return fts1ba90a_start(ts);
+	return fts1ba90a_update(ts, true);
 }
 
 static void fts1ba90a_input_close(struct input_dev *dev)
 {
 	struct fts1ba90a *ts = input_get_drvdata(dev);
 
-	fts1ba90a_stop(ts);
+	fts1ba90a_update(ts, false);
 }
 
 static int fts1ba90a_probe(struct i2c_client *client)
@@ -499,6 +726,7 @@ static int fts1ba90a_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	ts->client = client;
+	ts->panel_on = true;
 	i2c_set_clientdata(client, ts);
 
 	ts->supplies[0].supply = "vdd";
@@ -561,6 +789,18 @@ static int fts1ba90a_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
+	/*
+	 * Following the panel, off until it says it is on, which it does
+	 * once followed if it already is. A double tap with the panel off
+	 * wakes the system, where the device tree makes the controller a
+	 * wakeup source (the I2C core then arms its interrupt to wake the
+	 * system while power/wakeup is enabled).
+	 */
+	if (drm_is_panel_follower(dev)) {
+		ts->panel_on = false;
+		input_set_capability(ts->input, EV_KEY, KEY_WAKEUP);
+	}
+
 	input_set_drvdata(ts->input, ts);
 
 	ret = devm_work_autocancel(dev, &ts->reset_work, fts1ba90a_reset_work);
@@ -573,7 +813,23 @@ static int fts1ba90a_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request IRQ\n");
 
-	return input_register_device(ts->input);
+	/* Cancelled once the device is unregistered, before the IRQ is freed */
+	ret = devm_work_autocancel(dev, &ts->update_work, fts1ba90a_update_work);
+	if (ret)
+		return ret;
+
+	ret = input_register_device(ts->input);
+	if (ret)
+		return ret;
+
+	if (drm_is_panel_follower(dev)) {
+		ts->panel_follower.funcs = &fts1ba90a_panel_follower_funcs;
+		ret = devm_drm_panel_add_follower(dev, &ts->panel_follower);
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to follow the panel\n");
+	}
+
+	return 0;
 
 power_off:
 	fts1ba90a_power_off(ts);
@@ -589,22 +845,34 @@ static void fts1ba90a_shutdown(struct i2c_client *client)
 	struct fts1ba90a *ts = i2c_get_clientdata(client);
 
 	cancel_work_sync(&ts->reset_work);
+	cancel_work_sync(&ts->update_work);
 
 	guard(mutex)(&ts->input->mutex);
 
 	if (ts->running)
 		fts1ba90a_stop(ts);
+	/* and keep it off, whatever the panel does next */
+	ts->suspended = true;
 }
 
-/* Powered only while open: off across a suspend, as when closed */
+/*
+ * Off across a suspend, as when closed, unless watching for the wakeup
+ * gesture, whose interrupt then wakes the system: its events are read once
+ * resumed, with the bus.
+ */
 static int fts1ba90a_suspend(struct device *dev)
 {
 	struct fts1ba90a *ts = i2c_get_clientdata(to_i2c_client(dev));
 
 	guard(mutex)(&ts->input->mutex);
 
-	if (input_device_enabled(ts->input))
+	if (ts->lowpower && device_may_wakeup(dev)) {
+		disable_irq(ts->client->irq);
+		ts->irq_held = true;
+	} else if (ts->running) {
 		fts1ba90a_stop(ts);
+	}
+	ts->suspended = true;
 
 	return 0;
 }
@@ -615,10 +883,13 @@ static int fts1ba90a_resume(struct device *dev)
 
 	guard(mutex)(&ts->input->mutex);
 
-	if (input_device_enabled(ts->input))
-		return fts1ba90a_start(ts);
+	ts->suspended = false;
+	if (ts->irq_held) {
+		ts->irq_held = false;
+		enable_irq(ts->client->irq);
+	}
 
-	return 0;
+	return fts1ba90a_update(ts, input_device_enabled(ts->input));
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(fts1ba90a_pm_ops,

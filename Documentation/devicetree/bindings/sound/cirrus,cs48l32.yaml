@@ -4,7 +4,7 @@
 $id: http://devicetree.org/schemas/sound/cirrus,cs48l32.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: Cirrus Logic CS48L32 audio DSP.
+title: Cirrus Logic CS48L32 and CS48L33 audio DSPs.
 
 maintainers:
   - patches@opensource.cirrus.com
@@ -13,6 +13,7 @@ description: |
   The CS48L32 is a high-performance low-power audio DSP for smartphones and
   other portable audio devices. The CS48L32 combines a programmable Halo Core
   DSP with a variety of power-efficient fixed-function audio processors.
+  The CS48L33 is a variant with the same programming interface.
 
   See also the binding headers:
 
@@ -26,6 +27,7 @@ properties:
   compatible:
     enum:
       - cirrus,cs48l32
+      - cirrus,cs48l33
 
   reg:
     description: SPI chip-select number.

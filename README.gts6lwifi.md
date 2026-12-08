@@ -21,10 +21,10 @@ The tablet boots Android 17 (AOSP).
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works |
 | UFS (system, vendor, data), microSD | Works |
 | USB | USB 2.0 device mode (adb, MTP); see [USB](#usb) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. White bars at every boot and on the off-mode charger (X5 to X8), between the bootloader's image and the first console text (X6's video): the splash framebuffer released the panel's power supply when the display driver took over, and nothing else held it, so the lit panel lost its power. From CI run 84 the panel driver holds its supplies from probe until its first power-on switches the panel off, which also cuts its I/O supply, as stock's does. The console's text after them was slightly blue (X8): the panel's nominal gamma, until Android sets the brightness; see [Display](#display) |
-| GPU: Adreno 640 | Works (upstream Mesa's freedreno and turnip in userspace), with read faults (source CCU) and hangs in some apps (X5 to X8, also with UBWC off and with the UI on Vulkan). The UBWC settings for the GPU and the display (highest bank bit 15, UBWC 3.0) and the memory interconnect's bus widths match stock's. The GPU voted for no DDR bandwidth (the A640's GMU has no bandwidth table): from CI run 84 each operating point votes the DDR rate stock's does at that clock. Its clocks and speed bins are stock's (585 MHz at most on this tablet). Media codecs need the DMA-BUF system heap (CI run 83) |
-| Video encoder and decoder: Venus (IRIS1) | From CI run 84: SM8150 support in the Venus driver, with stock's clock rates, pipes and limits; see [Video codecs](#video-codecs) |
-| Touchscreen: STM FTS1BA90A | Works, 10 fingers. Right after boot it sensed nothing after restarts (X4 to X8), until the screen had gone off and on; cold boots were fine from CI run 81. From CI run 84 its 1.8 V supply, shared with the panel, is no longer always on, and goes off at the panel's first power-on, and the controller is powered off at shutdown, as on stock; see [Touchscreen](#touchscreen) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. White bars at every boot and on the off-mode charger (X5 to X9), between the bootloader's image and the first console text (X6's video): the panel driver's first power-on held the bootloader's panel in reset, still lit, for over a second. From CI run 86 it goes from the bootloader's panel straight into the power sequence, without powering it off. The off-mode charger's screen still froze on the bars (X9); see [Display](#display). The console's text after them was slightly blue (X8, X9): the panel's nominal gamma, until Android sets the brightness |
+| GPU: Adreno 640 | Works (upstream Mesa's freedreno and turnip in userspace), with read faults (source CCU) and hangs in some apps (X5 to X8, also with UBWC off and with the UI on Vulkan). The UBWC settings for the GPU and the display (highest bank bit 15, UBWC 3.0) and the memory interconnect's bus widths match stock's. The GPU voted for no DDR bandwidth (the A640's GMU has no bandwidth table): from CI run 84 each operating point votes the DDR rate stock's does at that clock (X9's samples, 5 s apart, all found the vote at 0, as the GPU drops it whenever it idles; meanwhile the interconnects run at full bandwidth, see [Video codecs](#video-codecs)). X9: fewer faults (about one every 8 s), one glitchy app. Its clocks and speed bins are stock's (585 MHz at most on this tablet). Media codecs need the DMA-BUF system heap (CI run 83) |
+| Video encoder and decoder: Venus (IRIS1) | SM8150 support in the Venus driver from CI run 84, with stock's clock rates, pipes and limits. It never probed in X9, as the video clock controller wasn't built: built in from CI run 86; see [Video codecs](#video-codecs) |
+| Touchscreen: STM FTS1BA90A | Works, 10 fingers. Right after boot it often sensed nothing (X4 to X9; in X9 after every boot) until the screen had gone off and on. From CI run 86 the controller is calibrated each time it starts, as stock's driver does at probe; see [Touchscreen](#touchscreen) |
 | Power and volume keys, cover hall sensor | Work |
 | ADSP, CDSP, SLPI, modem | Start; see [Remote processors](#remote-processors). The modem's restart 40 s after some boots is fixed from CI run 77 (see [Modem restarts](#modem-restarts)) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot on 2.4 and 5 GHz, Wi-Fi Direct work. The WLAN firmware crashes when the station leaves a 5 GHz access point |
@@ -220,8 +220,10 @@ memory is at `0x9e400000`.
 * **LDO14A** (1.8 V) is the panel's I/O supply and the touchscreen
   controller's digital supply. It was always on, so that the splash stayed
   up without the display drivers; from CI run 84 it is on from the
-  bootloader only, as on stock, and goes off when both are off (the
-  splash framebuffer holds it while used).
+  bootloader only, as on stock, and goes off when both are off. The splash
+  framebuffer holds it while used, and the panel driver from its probe.
+  Android keeps the touchscreen open with the screen off, so in practice
+  it stays on until shutdown.
 * GPIOs Linux doesn't own (`gpio-reserved-ranges`): PM8150 GPIOs 2, 5 and
   8, PM8150L GPIO 7, and the SoC's GPIOs 0-3 (the fingerprint sensor's
   secure SPI bus) and 126-129. The panel's error flag is PM8150 GPIO 1.
@@ -255,12 +257,26 @@ device mode only.
   wait for TCON_RDY, init commands in HS, Display On once the first frame
   has gone out, and at least 220 ms after reset. Display On at enable,
   before any frame, showed what the panel's memory held, as white bars
-  (X6's boots and charging screen). Bars stayed at every boot (X7): the
-  driver held the panel in reset from its probe, while it still showed the
-  bootloader's splash. From CI run 83 it leaves the panel out of reset
-  until its first prepare, which switches the bootloader's panel off as a
-  screen off does (Display Off, Sleep In) before the reset and power off. Global parameter writes are a short 0xb0 (offset) then a long
-  0xb2 (value), the packet types of Samsung's tables.
+  (X6's boots and charging screen). Global parameter writes are a short
+  0xb0 (offset) then a long 0xb2 (value), the packet types of Samsung's
+  tables.
+* The white bars at boot: held in reset while still lit, the panel shows
+  white bars, and powered off without having taken Display Off, it stays
+  lit. The driver held the bootloader's panel in reset from its probe (X7),
+  and from CI run 83 sent it Display Off and Sleep In at its first
+  prepare, then held it in reset and powered it off for a second: the bars
+  stayed up for that second (X8, X9), so the panel hadn't taken the
+  commands. From CI run 86 the first prepare goes from the bootloader's
+  panel straight into the power sequence, with its supplies on: Display
+  Off and 100 ms (a screen off's, and stock's off command), then the
+  sequence's 70 ms reset, after which the panel is dark until Display On.
+  If the bootloader's panel isn't running (TCON_RDY low) or flags an error
+  (ERR_FG, PM8150 GPIO 1), the driver logs "Bootloader's panel: TCON_RDY
+  ..., ERR_FG ...".
+* The off-mode charger's screen showed bars, then sometimes the kernel's
+  text and black (X7, X8), and froze on the bars in X8 and X9. That boot's
+  log is lost at the restart into Android; a diagnostics build (see
+  [Debugging](#debugging)) saves it at the restart.
 * Gamma: Samsung's init commands carry a placeholder gamma, which leaves
   the dark greys black. One second after the first power-on, the driver
   reads the panel's factory calibration (MTP) and computes each of
@@ -285,38 +301,29 @@ device mode only.
 The controller reports in portrait (1600x2560), the panel scans landscape
 (2560x1600): `touchscreen-inverted-x` and `touchscreen-swapped-x-y` turn
 one into the other. The controller is powered only while the input device
-is open, and started each time it is opened as stock starts it: a system
-reset (tried three times, with a power cycle between tries), the event
-queue cleared, the touch types and the scan mode set. Stock doesn't
-calibrate at boot, and neither does the driver any more. When the
+is open (Android keeps it open with the screen off), and started each time
+it is opened as stock starts it: a system reset (tried three times, with a
+power cycle between tries), the event queue cleared, the touch types set,
+then, from CI run 86, a forced calibration, and the scan mode. When the
 controller resets itself or reports an error, the driver powers it off
-and starts it again, as stock does. Android closes the device while the
-screen is off: after X4's and X5's soft restarts, and on all of X6's
-boots, cold ones too, touch only came back after the screen went off and
-on again. Before that, the controller raised no interrupt at all, though
-the driver started it as stock does. Its digital supply (LDO14A) is the
-panel's I/O supply, always on, and the panel's first power-on is the
-bootloader's: the screen off and on is the panel's power-off and on, and
-X5's one good boot was a forced restart, which cuts every supply. The panel
-driver powers the panel off at its first prepare, its reset held, before
-the power sequence. With 100 ms off (CI run 81), touch worked after X7's
-cold boots and the charging screen, but not after its restarts, and
-restarting the controller alone (`inhibited` 1 then 0) didn't bring it
-back, while a screen off and on did. With 1 s off (CI run 83), the same in
-X8: dead after an `adb reboot`, the first boot and a restart from the
-charging screen, fine after a cold boot and a restart from the power menu.
+and starts it again, as stock does; it also powers it off at shutdown.
 
-Neither driver changed between X3, whose restarts were fine, and X4, the
-first round with the problem: what carries over a restart is the state of
-the chips' supplies. LDO14A was always on, so a warm restart never powered
-the controller or the panel's DDI off, while a cold boot (and a forced
-restart) does, and stock lets LDO14A go off whenever the panel and the
-touchscreen are both off. From CI run 84 LDO14A is stock's boot-on
-regulator: the panel driver takes it at probe, while the bootloader's
-panel is on, and lets it go in its first power-off, so both chips start
-from off, as after a cold boot. The touchscreen driver also powers the
-controller off at shutdown, as stock does, rather than leave it scanning
-into the next boot.
+From X4 to X9, right after boot, the controller often raised no interrupt
+at all, though it acknowledged every command, until the screen had gone
+off and on: the panel powered off and on while the controller scanned.
+Restarting the controller alone (`inhibited` 1 then 0) didn't help. Which
+boots failed changed with how the panel driver handled the bootloader's
+panel (X7, X8: cold boots fine, most restarts not), and in X9, where its
+first power-on cut LDO14A, the controller's digital supply, for a second,
+every boot failed. Stock's driver force-calibrates the controller at probe
+(`fts_init()`), with the bootloader's panel on, which stock's display
+driver keeps as it is. This driver did too until X6's round, and then
+dropped it, reading stock's wrongly; here, though, the panel driver
+initializes the panel again after the touchscreen's probe, which may make
+a probe-time calibration stale, and the panel's power cycle seems to make
+the controller calibrate itself. From CI run 86 the driver calibrates each
+time the controller starts, waiting for it up to stock's 10 s, and the
+panel driver no longer powers the panel off at its first power-on.
 
 ### Remote processors
 
@@ -428,7 +435,10 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
   charge on a wall charger and on a PC (X7). It turns on the input voltage
   regulation (AICL at 4.5 V, register 0x15), as stock does. In X8 the
   battery charged on both, at the bootloader's fast charge current, 500 mA
-  (100 mA after one boot), whatever the port.
+  (100 mA after one boot), whatever the port. In X9 it charged at 0.9 to
+  1.27 A on a wall charger; the PC's port, a charging port (0x02) in X8,
+  read as a standard one (0x04) in X9, with no driver change, so at 475 mA
+  the battery lost charge with the screen on, as with stock's limit.
 * From CI run 84 the charger sets Samsung's fast charge current for the
   port's type too (register 0x10, 100 mA plus 50 mA steps): 475 mA on a
   standard port, 1000 mA on a charging port and 2100 mA on a wall charger,
@@ -532,6 +542,12 @@ SM8150's SDSP: those sessions get their IOVAs from the window that starts
 at the SID, and the SID isn't added to them again. On X6 (CI run 80)
 hexagonrpcd attached and served the SLPI its files, with no fault.
 
+From X8, the sensor PD crashes on some resumes from suspend
+(`EX:sensor_process:0x1:frpc_dsp:0x6e` or `0x70`, three times in X9's
+boot 5), in the DSP's FastRPC code; remoteproc restarts the SLPI, init
+restarts hexagonrpcd, and the AOSP tree's HAL streams again once the
+sensors are back. The crash itself is still to be looked into.
+
 ### Video codecs
 
 SM8150's video encoder and decoder is a Venus with an IRIS1 wrapper,
@@ -556,7 +572,16 @@ memory bandwidth at run time, up to 6.5 GB/s: the driver takes SDM845's
 tables, which stay within it. The firmware (PAS ID 9) is Samsung-signed,
 `venus.mdt` from the firmware partition, loaded into stock's region
 (`venus_mem`); the driver is a module, which the AOSP tree loads once
-`/vendor` is mounted. Not tested yet.
+`/vendor` is mounted. In X9 it never probed: the video clock controller,
+one of its suppliers, had no driver (`CONFIG_SM_VIDEOCC_8150` was off in
+the config fragment). It is built in from CI run 86.
+
+While devices still wait for a driver (the camera clock controller, with
+no camera support yet, and until it loads the video codec), the clock and
+power domain controllers keep the bootloader's state (`sync_state()
+pending`), and the interconnect providers keep every path at full
+bandwidth: DDR runs at its highest rate throughout, whatever the GPU and
+the other users vote.
 
 ### Vibrator
 

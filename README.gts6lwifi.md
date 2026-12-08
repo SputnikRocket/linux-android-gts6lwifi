@@ -35,7 +35,8 @@ The tablet boots Android 17 (AOSP).
 | Sensors: accelerometer, gyroscope, magnetometer, light | On the SLPI, which hexagonrpcd attaches to without a crash (X6). X7: the light sensor and the magnetometer reached Android; the accelerometer and gyroscope didn't, as the SLPI couldn't read the platform type from hexagonrpcd's tree (an AOSP tree fix); see [Sensors](#sensors) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA | Not yet; see [Cameras](#cameras) |
 | Vibrator | Works (`regulator-haptic`); see [Vibrator](#vibrator) |
-| S Pen (Wacom W90xx), USB-C/PD (S2MM005), grip sensors, microphones, pogo keyboard | Not yet: no mainline drivers |
+| Microphones: two, on a CS48L33 codec | New, still to be tested on the tablet: mainline's CS48L32 driver, which now takes the CS48L33, on Quinary MI2S; see [Speakers](#speakers) |
+| S Pen (Wacom W90xx), USB-C/PD (S2MM005), grip sensors, pogo keyboard | Not yet: no mainline drivers |
 
 ## What is in the tree
 
@@ -54,7 +55,8 @@ at commit `1836b19cdc0a` (7.3.0). The commits on top of it are the port:
 | `drivers/power/supply/sm5705_fuel_gauge.c`, `sm5705_charger.c` | The SM5705's fuel gauge and charger |
 | `drivers/power/supply/power_supply_core.c` | The battery's charging past its alert temperatures, from the device tree |
 | `drivers/media/platform/qcom/venus/` | SM8150's video encoder and decoder (IRIS1) |
-| `arch/arm64/boot/dts/qcom/sm8150.dtsi`, `sound/soc/qcom/sm8250.c` | SM8150's audio DSP services (APR); TDM speakers on the SM8250 machine driver, which now also takes SM8150 |
+| `arch/arm64/boot/dts/qcom/sm8150.dtsi`, `sound/soc/qcom/sm8250.c` | SM8150's audio DSP services (APR); TDM speakers on the SM8250 machine driver, which now also takes SM8150, and Quinary MI2S capture with a CS48L32-family codec's clocks |
+| `sound/soc/codecs/cs48l32.c`, `include/sound/cs48l32.h` | The CS48L33, and the microphone supply and bias voltages |
 | `drivers/gpu/drm/msm/` | The DSI host defers its continuous clock where the DT asks (`qcom,defer-continuous-clock`); the DPU turns off autorefresh on every interface of a bonded command mode panel, not only the master's |
 | `drivers/soc/qcom/rpmh*.c`, `drivers/regulator/qcom-rpmh-regulator.c` | No RPMh reads on SM8150, where they hang (see [PMICs](#pmics-and-regulators)) |
 | `drivers/soc/qcom/socinfo.c`, `include/dt-bindings/arm/qcom,ids.h` | SoC ID 361, SM8150P |
@@ -545,9 +547,20 @@ Four speakers, two at each end, each with a Cirrus Logic CS35L41 amplifier
   stock's values.
 * Stereo follows the screen's rotation, as on stock: the audio HAL maps
   left and right onto the four channels from the rotation Android gives it.
-* The microphones are on a Cirrus Logic CS48L33 codec (SPI, QUP SE3, with a
-  DSP of its own), which mainline doesn't support yet (its CS48L32 driver is
-  the nearest).
+* The two microphones are on a Cirrus Logic CS48L33 codec (SPI on QUP SE3,
+  with a DSP of its own), a CS48L32 with its own ID, which Samsung's driver
+  drives as a CS48L32: mainline's CS48L32 driver now takes it. As on stock:
+  its interrupt on GPIO 12, its reset on PM8150L's GPIO 2, its 1.2 V core
+  supply switched by GPIO 60, its microphone supply and bias at 2.0 V and
+  1.8 V (new optional properties; the chip's defaults are 2.5 V and
+  2.2 V), the main microphone on IN1L (MICBIAS1A) and the sub microphone
+  on IN1R (MICBIAS1B), both differential. Its ASP1 sends them to the ADSP
+  on Quinary MI2S's second data line (GPIOs 149 to 152), the SoC being the
+  I2S master at 48 kHz. Its SYSCLK (98.304 MHz) runs from its FLL, locked to
+  the I2S bit clock: the SM8250 machine driver now sets that up, and runs
+  the bit clock from the first stream on the interface to the last one's
+  end. The ADSP's MultiMedia2 stream records it. Its DSP's firmware (stock's
+  voice control) isn't needed for recording.
 
 ### Sensors
 

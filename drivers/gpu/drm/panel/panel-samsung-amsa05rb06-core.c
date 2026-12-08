@@ -100,14 +100,6 @@ static const u8 ana38401_gamma_nominal[ANA38401_GAMMA_LEN] = {
 	0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x80, 0x80, 0x00,
 };
 
-/*
- * How long the panel stays off when the driver powers it off first. With
- * 100 ms, touch worked after cold boots and the charging screen, but not
- * after restarts, where the panel had been on for long (X7); a screen off
- * and on, which is longer, always brought it back.
- */
-#define AMSA05RB06_OFF_MS		1000
-
 /* Reading the calibration after the first Display On, from a work item */
 #define AMSA05RB06_CALIB_DELAY_MS	1000
 
@@ -145,6 +137,7 @@ struct amsa05rb06 {
 	struct regulator_bulk_data *supplies;
 	struct gpio_desc *reset_gpio;
 	struct gpio_desc *tcon_rdy_gpio;
+	struct gpio_desc *err_fg_gpio;
 	struct delayed_work display_on_work;
 	struct delayed_work calib_work;
 	/* Command sequences (0xb0 offset, then a write or read) stay whole */
@@ -157,8 +150,10 @@ struct amsa05rb06 {
 	bool level_gamma_ok;
 	ktime_t reset_released;
 	bool prepared;
-	/* Powered off at least once since the bootloader left it on */
-	bool power_cycled;
+	/* The supplies are taken: from probe, or prepare, until unprepare */
+	bool powered;
+	/* Still as the bootloader left it, until the first prepare */
+	bool from_bootloader;
 };
 
 static const struct regulator_bulk_data amsa05rb06_supplies[] = {
@@ -598,49 +593,63 @@ out:
 	mutex_unlock(&ctx->cmd_lock);
 }
 
+/*
+ * The bootloader leaves the panel on, showing its splash, its supplies
+ * taken since the probe. Switch it off as a screen off does before the
+ * power sequence resets it: held in reset while still lit, the panel shows
+ * white bars (X6, X7). Its supplies stay on: when they were cut here for
+ * a second, with the reset held, the bars stayed up for that second at
+ * every boot (X8, X9), and in X9, where that cut the I/O supply too, which
+ * the touchscreen's controller shares, touch was dead after every boot.
+ */
+static void amsa05rb06_take_over(struct amsa05rb06 *ctx)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
+	struct device *dev = &ctx->dsi[0]->dev;
+	int ready = ctx->tcon_rdy_gpio ? gpiod_get_value_cansleep(ctx->tcon_rdy_gpio) : 1;
+	int error = ctx->err_fg_gpio ? gpiod_get_value_cansleep(ctx->err_fg_gpio) : 0;
+
+	if (ready != 1 || error != 0)
+		dev_info(dev, "Bootloader's panel: TCON_RDY %d, ERR_FG %d\n", ready, error);
+	if (ready != 1)
+		return;
+
+	mutex_lock(&ctx->cmd_lock);
+	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 100);
+	mutex_unlock(&ctx->cmd_lock);
+	if (dsi_ctx.accum_err)
+		dev_warn(dev, "Failed to switch the bootloader's panel off: %d\n",
+			 dsi_ctx.accum_err);
+}
+
+static void amsa05rb06_power_off(struct amsa05rb06 *ctx)
+{
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	usleep_range(5000, 6000);
+	regulator_bulk_disable(ARRAY_SIZE(amsa05rb06_supplies), ctx->supplies);
+	ctx->powered = false;
+}
+
 static int amsa05rb06_prepare(struct drm_panel *panel)
 {
 	struct amsa05rb06 *ctx = to_amsa05rb06(panel);
 	struct device *dev = &ctx->dsi[0]->dev;
 	int ret;
 
-	/*
-	 * The bootloader leaves the panel on, showing its splash, with its
-	 * supplies taken since the probe. Switch it off as a screen off does,
-	 * then power it off, with the I/O supply that the touchscreen's
-	 * controller shares, so that both start from off, as after a cold
-	 * boot: after a restart, the touchscreen sensed nothing until the
-	 * screen had gone off and on (X4 to X8), and after a reset alone,
-	 * not even after a cold boot (X6). Held in reset while still on, from
-	 * the probe, the panel showed white bars until the first frame (X6,
-	 * X7). If it doesn't take the commands, the reset and power off
-	 * still follow.
-	 */
-	if (!ctx->power_cycled) {
-		struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
-
-		mutex_lock(&ctx->cmd_lock);
-		mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
-		mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
-		mutex_unlock(&ctx->cmd_lock);
-		if (dsi_ctx.accum_err)
-			dev_warn(dev, "Failed to switch the bootloader's panel off: %d\n",
-				 dsi_ctx.accum_err);
-		msleep(120);
-
-		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-		regulator_bulk_disable(ARRAY_SIZE(amsa05rb06_supplies),
-				       ctx->supplies);
-		ctx->power_cycled = true;
-		msleep(AMSA05RB06_OFF_MS);
+	if (ctx->from_bootloader) {
+		ctx->from_bootloader = false;
+		amsa05rb06_take_over(ctx);
 	}
 
-	ret = regulator_bulk_enable(ARRAY_SIZE(amsa05rb06_supplies),
-				    ctx->supplies);
-	if (ret < 0)
-		return ret;
-
-	msleep(20);
+	if (!ctx->powered) {
+		ret = regulator_bulk_enable(ARRAY_SIZE(amsa05rb06_supplies),
+					    ctx->supplies);
+		if (ret < 0)
+			return ret;
+		ctx->powered = true;
+		msleep(20);
+	}
 
 	/* Anapass power sequence: VDD on, LP-11, reset, TCON_RDY, HS */
 	amsa05rb06_reset(ctx);
@@ -651,9 +660,7 @@ static int amsa05rb06_prepare(struct drm_panel *panel)
 	if (ret < 0) {
 		mutex_unlock(&ctx->cmd_lock);
 		dev_err(dev, "Failed to initialize panel: %d\n", ret);
-		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-		regulator_bulk_disable(ARRAY_SIZE(amsa05rb06_supplies),
-				       ctx->supplies);
+		amsa05rb06_power_off(ctx);
 		return ret;
 	}
 	ctx->prepared = true;
@@ -720,9 +727,7 @@ static int amsa05rb06_unprepare(struct drm_panel *panel)
 	mutex_lock(&ctx->cmd_lock);
 	ctx->prepared = false;
 	mutex_unlock(&ctx->cmd_lock);
-	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	usleep_range(5000, 6000);
-	regulator_bulk_disable(ARRAY_SIZE(amsa05rb06_supplies), ctx->supplies);
+	amsa05rb06_power_off(ctx);
 
 	return 0;
 }
@@ -794,12 +799,12 @@ static struct backlight_device *amsa05rb06_create_backlight(struct amsa05rb06 *c
 					      &amsa05rb06_bl_ops, &props);
 }
 
-/* Unbound before the first power-on: let the bootloader's supplies go */
+/* Unbound before the first prepare: let the bootloader's supplies go */
 static void amsa05rb06_put_boot_power(void *data)
 {
 	struct amsa05rb06 *ctx = data;
 
-	if (!ctx->power_cycled)
+	if (ctx->powered)
 		regulator_bulk_disable(ARRAY_SIZE(amsa05rb06_supplies),
 				       ctx->supplies);
 }
@@ -829,17 +834,17 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 		return ret;
 
 	/*
-	 * The bootloader left the panel on: keep its supplies on until the
-	 * first power-on switches it off, whoever else uses them meanwhile.
-	 * The splash framebuffer lets go of them when the display driver
-	 * takes over, before that first power-on: with no other user, that
-	 * cut the lit panel's power, which showed as white bars at every
-	 * boot (X5 to X8).
+	 * The bootloader left the panel on: keep its supplies on through the
+	 * first prepare, whoever else uses them meanwhile. The splash
+	 * framebuffer lets go of them when the display driver takes over,
+	 * before that.
 	 */
 	ret = regulator_bulk_enable(ARRAY_SIZE(amsa05rb06_supplies),
 				    ctx->supplies);
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "Failed to enable the supplies\n");
+	ctx->powered = true;
+	ctx->from_bootloader = true;
 
 	ret = devm_add_action_or_reset(dev, amsa05rb06_put_boot_power, ctx);
 	if (ret)
@@ -855,6 +860,11 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->tcon_rdy_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->tcon_rdy_gpio),
 				     "Failed to get tcon-rdy-gpios\n");
+
+	ctx->err_fg_gpio = devm_gpiod_get_optional(dev, "err-fg", GPIOD_IN);
+	if (IS_ERR(ctx->err_fg_gpio))
+		return dev_err_probe(dev, PTR_ERR(ctx->err_fg_gpio),
+				     "Failed to get err-fg-gpios\n");
 
 	INIT_DELAYED_WORK(&ctx->display_on_work, amsa05rb06_display_on_work);
 	INIT_DELAYED_WORK(&ctx->calib_work, amsa05rb06_calib_work);

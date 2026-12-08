@@ -21,7 +21,7 @@ The tablet boots Android 17 (AOSP).
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works |
 | UFS (system, vendor, data), microSD | Works |
 | USB | USB 2.0 device mode (adb, MTP); see [USB](#usb) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. White bars at every boot and on the off-mode charger (X5 to X9), between the bootloader's image and the first console text (X6's video): the panel driver's first power-on held the bootloader's panel in reset, still lit, for over a second. From CI run 86 it goes from the bootloader's panel straight into the power sequence, without powering it off. The off-mode charger's screen works (X9); see [Display](#display). The console's text after them was slightly blue (X8, X9): the panel's nominal gamma, until Android sets the brightness |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. White bars at every boot and on the off-mode charger (X5 to X9), between the bootloader's image and the first console text (X6's video): the panel driver's first power-on held the bootloader's panel in reset, still lit, for over a second. From CI run 86 it goes from the bootloader's panel straight into the power sequence, without powering it off. The off-mode charger's screen worked on some boots, and froze on the bars on others (X9); see [Display](#display). The console's text after them was slightly blue (X8, X9): the panel's nominal gamma, until Android sets the brightness |
 | GPU: Adreno 640 | Works (upstream Mesa's freedreno and turnip in userspace), with read faults (source CCU) and hangs in some apps (X5 to X8, also with UBWC off and with the UI on Vulkan). The UBWC settings for the GPU and the display (highest bank bit 15, UBWC 3.0) and the memory interconnect's bus widths match stock's. The GPU voted for no DDR bandwidth (the A640's GMU has no bandwidth table): from CI run 84 each operating point votes the DDR rate stock's does at that clock (X9's samples, 5 s apart, all found the vote at 0, as the GPU drops it whenever it idles; meanwhile the interconnects run at full bandwidth, see [Video codecs](#video-codecs)). X9: fewer faults (about one every 8 s), one glitchy app. Its clocks and speed bins are stock's (585 MHz at most on this tablet). Media codecs need the DMA-BUF system heap (CI run 83) |
 | Video encoder and decoder: Venus (IRIS1) | SM8150 support in the Venus driver from CI run 84, with stock's clock rates, pipes and limits. It never probed in X9, as the video clock controller wasn't built: built in from CI run 86; see [Video codecs](#video-codecs) |
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers. Right after boot it often sensed nothing (X4 to X9; in X9 after every boot) until the screen had gone off and on. From CI run 86 the controller is calibrated each time it starts, as stock's driver does at probe; see [Touchscreen](#touchscreen) |
@@ -275,8 +275,9 @@ device mode only.
   ..., ERR_FG ...".
 * The off-mode charger's screen showed bars, then the kernel's text and
   black (X7, X8: no images for the charger), and from X9, with them, AOSP's
-  battery (empty, at about 90 %). One attempt each in X8 and X9 froze on
-  the bars. That boot's log is lost at the restart into Android; a
+  battery (empty, at about 90 %) on some boots; on others, in X8 and X9,
+  it froze on the bars. That boot's log is lost at the restart into
+  Android; a
   diagnostics build (see [Debugging](#debugging)) saves it at the
   restart.
 * Gamma: Samsung's init commands carry a placeholder gamma, which leaves

@@ -12,12 +12,21 @@
 #include <linux/soundwire/sdw.h>
 #include <sound/jack.h>
 #include <linux/input-event-codes.h>
+#include <sound/cs48l32.h>
 #include "qdsp6/q6afe.h"
 #include "common.h"
 #include "usb_offload_utils.h"
 #include "sdw.h"
 
 #define MI2S_BCLK_RATE		1536000
+
+/*
+ * A CS48L32 or CS48L33 on an I2S port runs its SYSCLK from its FLL, locked
+ * to the port's bit clock
+ */
+#define CS48L32_DAI_NAME	"cs48l32-asp1"
+#define CS48L32_FLL_RATE	49152000
+#define CS48L32_SYSCLK_RATE	98304000
 
 /*
  * TDM: 8 slots of 32 bits, one slot for each codec of the link, in the
@@ -39,6 +48,8 @@ struct sm8250_snd_data {
 	bool usb_offload_jack_setup;
 	struct snd_soc_jack dp_jack;
 	bool jack_setup;
+	/* Streams on Quinary MI2S, whose playback and capture share a clock */
+	unsigned int quin_mi2s_clk_count;
 };
 
 static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
@@ -113,6 +124,89 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	return 0;
 }
 
+static int sm8250_cs48l32_start(struct snd_soc_dai *codec_dai,
+				unsigned int bclk)
+{
+	struct snd_soc_component *component = codec_dai->component;
+	int ret;
+
+	if (strcmp(codec_dai->name, CS48L32_DAI_NAME))
+		return 0;
+
+	ret = snd_soc_component_set_pll(component, CS48L32_FLL1_REFCLK,
+					CS48L32_FLL_SRC_ASP1_BCLK, bclk,
+					CS48L32_FLL_RATE);
+	if (ret)
+		return ret;
+
+	return snd_soc_component_set_sysclk(component, CS48L32_CLK_SYSCLK_1,
+					    CS48L32_CLK_SRC_FLL1,
+					    CS48L32_SYSCLK_RATE,
+					    SND_SOC_CLOCK_IN);
+}
+
+static void sm8250_cs48l32_stop(struct snd_soc_dai *codec_dai)
+{
+	if (strcmp(codec_dai->name, CS48L32_DAI_NAME))
+		return;
+
+	snd_soc_component_set_pll(codec_dai->component, CS48L32_FLL1_REFCLK,
+				  CS48L32_FLL_SRC_NONE, 0, 0);
+}
+
+/*
+ * Quinary MI2S: the bit clock runs from the first stream's start to the
+ * last one's end, and the codec's clocks with it
+ */
+static int sm8250_quin_mi2s_start(struct snd_pcm_substream *substream,
+				  struct sm8250_snd_data *data)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+	int ret;
+
+	snd_soc_dai_set_fmt(cpu_dai, SND_SOC_DAIFMT_BP_FP);
+	snd_soc_dai_set_fmt(codec_dai, SND_SOC_DAIFMT_BC_FC |
+			    SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S);
+
+	if (data->quin_mi2s_clk_count++)
+		return 0;
+
+	ret = snd_soc_dai_set_sysclk(cpu_dai, Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT,
+				     MI2S_BCLK_RATE, substream->stream);
+	if (ret)
+		goto err;
+
+	ret = sm8250_cs48l32_start(codec_dai, MI2S_BCLK_RATE);
+	if (ret) {
+		dev_err(rtd->dev, "cannot clock the codec: %d\n", ret);
+		snd_soc_dai_set_sysclk(cpu_dai, Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT,
+				       0, substream->stream);
+		goto err;
+	}
+
+	return 0;
+
+err:
+	data->quin_mi2s_clk_count--;
+	return ret;
+}
+
+static void sm8250_quin_mi2s_stop(struct snd_pcm_substream *substream,
+				  struct sm8250_snd_data *data)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+
+	if (--data->quin_mi2s_clk_count)
+		return;
+
+	sm8250_cs48l32_stop(snd_soc_rtd_to_codec(rtd, 0));
+	snd_soc_dai_set_sysclk(cpu_dai, Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT, 0,
+			       substream->stream);
+}
+
 static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 {
 	unsigned int fmt = SND_SOC_DAIFMT_BP_FP;
@@ -120,7 +214,8 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
-	int i;
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+	int i, ret;
 
 	if (sm8250_tdm_ibit_clk(cpu_dai->id)) {
 		/* DSP_A: the frame sync pulse one bit clock before slot 0 */
@@ -156,12 +251,10 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
 		break;
 	case QUINARY_MI2S_RX:
-		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
-		snd_soc_dai_set_sysclk(cpu_dai,
-			Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT,
-			MI2S_BCLK_RATE, SNDRV_PCM_STREAM_PLAYBACK);
-		snd_soc_dai_set_fmt(cpu_dai, fmt);
-		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
+	case QUINARY_MI2S_TX:
+		ret = sm8250_quin_mi2s_start(substream, data);
+		if (ret)
+			return ret;
 		break;
 	case LPI_MI2S_RX_0:
 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
@@ -184,6 +277,24 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 	}
 
 	return qcom_snd_sdw_startup(substream);
+}
+
+static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+
+	switch (cpu_dai->id) {
+	case QUINARY_MI2S_RX:
+	case QUINARY_MI2S_TX:
+		sm8250_quin_mi2s_stop(substream, data);
+		break;
+	default:
+		break;
+	}
+
+	qcom_snd_sdw_shutdown(substream);
 }
 
 static int sm8250_tdm_hw_params(struct snd_pcm_substream *substream,
@@ -292,7 +403,7 @@ static int sm8250_snd_hw_free(struct snd_pcm_substream *substream)
 static const struct snd_soc_ops sm8250_be_ops = {
 	.startup = sm8250_snd_startup,
 	.hw_params = sm8250_snd_hw_params,
-	.shutdown = qcom_snd_sdw_shutdown,
+	.shutdown = sm8250_snd_shutdown,
 	.hw_free = sm8250_snd_hw_free,
 	.prepare = sm8250_snd_prepare,
 };

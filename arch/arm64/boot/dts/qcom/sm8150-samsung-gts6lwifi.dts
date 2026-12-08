@@ -927,6 +927,10 @@
 		avdd-supply = <&vreg_l17a_3p3>;
 		vdd-supply = <&vreg_l14a_1p8>;
 
+		/* Off with the panel, or watching for a double tap to wake */
+		panel = <&panel>;
+		wakeup-source;
+
 		/*
 		 * The controller reports in portrait (1600x2560): turn that
 		 * into the panel's landscape scan, x = raw y, y = 1599 - raw x
@@ -960,7 +964,7 @@
 
 	status = "okay";
 
-	panel@0 {
+	panel: panel@0 {
 		compatible = "samsung,amsa05rb06";
 		reg = <0>;
 

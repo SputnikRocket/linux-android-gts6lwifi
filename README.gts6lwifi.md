@@ -24,7 +24,7 @@ The tablet boots Android 17 (AOSP).
 | Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. White bars at every boot and on the off-mode charger (X5 to X9), between the bootloader's image and the first console text (X6's video): the panel driver's first power-on held the bootloader's panel in reset, still lit, for over a second. From CI run 86 it goes from the bootloader's panel straight into the power sequence, without powering it off. The off-mode charger's screen worked on some boots, and froze on the bars on others (X9); see [Display](#display). The console's text after them was slightly blue (X8, X9): the panel's nominal gamma, until Android sets the brightness |
 | GPU: Adreno 640 | Works (upstream Mesa's freedreno and turnip in userspace), with read faults (source CCU) and hangs in some apps (X5 to X8, also with UBWC off and with the UI on Vulkan). The UBWC settings for the GPU and the display (highest bank bit 15, UBWC 3.0) and the memory interconnect's bus widths match stock's. The GPU voted for no DDR bandwidth (the A640's GMU has no bandwidth table): from CI run 84 each operating point votes the DDR rate stock's does at that clock (X9's samples, 5 s apart, all found the vote at 0, as the GPU drops it whenever it idles; meanwhile the interconnects run at full bandwidth, see [Video codecs](#video-codecs)). X9: fewer faults (about one every 8 s), one glitchy app. Its clocks and speed bins are stock's (585 MHz at most on this tablet). Media codecs need the DMA-BUF system heap (CI run 83) |
 | Video encoder and decoder: Venus (IRIS1) | SM8150 support in the Venus driver from CI run 84, with stock's clock rates, pipes and limits. It never probed in X9, as the video clock controller wasn't built: built in from CI run 86; see [Video codecs](#video-codecs) |
-| Touchscreen: STM FTS1BA90A | Works, 10 fingers. Right after boot it often sensed nothing (X4 to X9; in X9 after every boot) until the screen had gone off and on. From CI run 86 the controller is calibrated each time it starts, as stock's driver does at probe; see [Touchscreen](#touchscreen) |
+| Touchscreen: STM FTS1BA90A | Works, 10 fingers. Right after boot it often sensed nothing (X4 to X9; in X9 after every boot) until the screen had gone off and on. From CI run 86 the controller is calibrated each time it starts, as stock's driver does at probe. From CI run 88 it follows the panel, off with it, and wakes the tablet on a double tap, as stock's does; see [Touchscreen](#touchscreen) |
 | Power and volume keys, cover hall sensor | Work |
 | ADSP, CDSP, SLPI, modem | Start; see [Remote processors](#remote-processors). The modem's restart 40 s after some boots is fixed from CI run 77 (see [Modem restarts](#modem-restarts)) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot on 2.4 and 5 GHz, Wi-Fi Direct work. The WLAN firmware crashes when the station leaves a 5 GHz access point |
@@ -327,6 +327,20 @@ the controller calibrate itself. From CI run 86 the driver calibrates each
 time the controller starts, waiting for it up to stock's 10 s, and the
 panel driver no longer powers the panel off at its first power-on.
 
+Double tap to wake (from CI run 88): the touchscreen follows the panel
+(`panel` in the DT, the DRM panel follower), as Android keeps the input
+device open with the screen off. With the panel off, the controller is
+off too, or, while it may wake the tablet (`power/wakeup`, there from
+`wakeup-source`), in its low power mode watching for a double tap, as
+stock's driver has it with Samsung's "double tap to wake" on: the low
+power operating mode (`0x31 0x01`), the wakeup gesture (`0x39 0x02`), and
+bit 5 of the mode its gesture library ("sponge") reads, at its offset 0.
+A double tap comes as a gesture event (EID 2, Samsung's feature, type 1,
+ID 1), which the driver reports as `KEY_WAKEUP`; the I2C core arms its
+interrupt to wake a suspended tablet. With the panel on, the controller
+goes back to its normal mode, or starts, after the panel's power-on. The
+AOSP tree's power HAL sets `power/wakeup` from Android's "Tap to wake".
+
 ### Remote processors
 
 * The ADSP, CDSP and SLPI firmware, and the GPU's zap shader, are signed
@@ -563,7 +577,9 @@ gating and clock configuration set back to their defaults once the
 clocks are on, and the decoder on both of its pipes (the work route,
 which the driver now also packs for HFI 4XX). It has one video codec
 core: stock's second codec power domain and clock (MVS1) are its
-computer vision processor's.
+computer vision processor's. The encoder also runs on both pipes, as
+stock's does, except for VP8, slices of a set size in bytes and constant
+bitrate up to 720p30 (from CI run 88).
 
 Stock's resources, from its `sm8150-vidc.dtsi` and SM8150 v2 overrides:
 the core clock's rates (240, 338, 365, 444 and 533 MHz, at low SVS, SVS,

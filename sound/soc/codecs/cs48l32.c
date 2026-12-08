@@ -3633,10 +3633,63 @@ static void cs48l32_prop_get_pdm_sup(struct cs48l32_codec *cs48l32_codec)
 	}
 }
 
+/*
+ * LDO2 regulates VOUT_MIC: 0.9 to 1.4 V in steps of 25 mV, then 1.5 to 3.3 V
+ * in steps of 100 mV
+ */
+static int cs48l32_micvdd_sel(u32 uv)
+{
+	if (uv >= 900000 && uv <= 1400000 && !((uv - 900000) % 25000))
+		return (uv - 900000) / 25000;
+	if (uv >= 1500000 && uv <= 3300000 && !((uv - 1500000) % 100000))
+		return 0x15 + (uv - 1500000) / 100000;
+
+	return -EINVAL;
+}
+
+/* MICBIAS1: 1.5 to 2.8 V in steps of 100 mV */
+static int cs48l32_micbias_sel(u32 uv)
+{
+	if (uv >= 1500000 && uv <= 2800000 && !((uv - 1500000) % 100000))
+		return (uv - 1500000) / 100000;
+
+	return -EINVAL;
+}
+
+static void cs48l32_prop_get_mic_supplies(struct cs48l32_codec *cs48l32_codec)
+{
+	struct cs48l32 *cs48l32 = &cs48l32_codec->core;
+	u32 uv;
+	int sel;
+
+	if (!device_property_read_u32(cs48l32->dev, "cirrus,micvdd-microvolt", &uv)) {
+		sel = cs48l32_micvdd_sel(uv);
+		if (sel < 0)
+			dev_warn(cs48l32->dev,
+				 "Illegal cirrus,micvdd-microvolt value %u ignored\n", uv);
+		else
+			regmap_update_bits(cs48l32->regmap, CS48L32_LDO2_CTRL1,
+					   CS48L32_LDO2_VSEL_MASK,
+					   sel << CS48L32_LDO2_VSEL_SHIFT);
+	}
+
+	if (!device_property_read_u32(cs48l32->dev, "cirrus,micbias1-microvolt", &uv)) {
+		sel = cs48l32_micbias_sel(uv);
+		if (sel < 0)
+			dev_warn(cs48l32->dev,
+				 "Illegal cirrus,micbias1-microvolt value %u ignored\n", uv);
+		else
+			regmap_update_bits(cs48l32->regmap, CS48L32_MICBIAS_CTRL1,
+					   CS48L32_MICB1_LVL_MASK,
+					   sel << CS48L32_MICB1_LVL_SHIFT);
+	}
+}
+
 static void cs48l32_handle_properties(struct cs48l32_codec *cs48l32_codec)
 {
 	cs48l32_prop_get_in_type(cs48l32_codec);
 	cs48l32_prop_get_pdm_sup(cs48l32_codec);
+	cs48l32_prop_get_mic_supplies(cs48l32_codec);
 }
 
 static int cs48l32_request_interrupt(struct cs48l32_codec *cs48l32_codec)

@@ -20,6 +20,7 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/sound/cs48l32.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
 #include "sm8150.dtsi"
@@ -111,6 +112,21 @@
 			vdd-supply = <&panel_vdd>;
 			vddio-supply = <&vreg_l14a_1p8>;
 		};
+	};
+
+	/* The audio codec's 1.2 V core supply (DCVDD), switched by a GPIO */
+	codec_dcvdd: codec-dcvdd-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "codec_dcvdd";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+
+		gpio = <&tlmm 60 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <10000>;
+
+		pinctrl-0 = <&codec_dcvdd_en>;
+		pinctrl-names = "default";
 	};
 
 	gpio-keys {
@@ -307,14 +323,28 @@
 		compatible = "qcom,sm8150-sndcard";
 		model = "Samsung Galaxy Tab S6";
 
-		pinctrl-0 = <&sec_tdm_active>;
+		pinctrl-0 = <&sec_tdm_active>, <&quin_mi2s_active>;
 		pinctrl-names = "default";
+
+		/* The microphones, on the codec's MICBIAS1A and 1B */
+		audio-routing = "IN1LP_1", "MICBIAS1A",
+				"IN1LN_1", "MICBIAS1A",
+				"IN1RP_1", "MICBIAS1B",
+				"IN1RN_1", "MICBIAS1B";
 
 		mm1-dai-link {
 			link-name = "MultiMedia1";
 
 			cpu {
 				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
 			};
 		};
 
@@ -339,6 +369,27 @@
 			codec {
 				sound-dai = <&speaker_amp_fl 0>, <&speaker_amp_fr 0>,
 					    <&speaker_amp_rl 0>, <&speaker_amp_rr 0>;
+			};
+		};
+
+		/*
+		 * The two microphones, main and sub, on the codec's IN1L and
+		 * IN1R, which its ASP1 sends on Quinary MI2S's second data
+		 * line, as on stock
+		 */
+		mic-dai-link {
+			link-name = "Microphones";
+
+			cpu {
+				sound-dai = <&q6afedai QUINARY_MI2S_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&audio_codec 0>;
 			};
 		};
 	};
@@ -1093,6 +1144,13 @@
 	/* Not owned by the application processor (qcom,gpios-disallowed) */
 	gpio-reserved-ranges = <6 1>;
 
+	codec_reset_n: codec-reset-n-state {
+		pins = "gpio2";
+		function = "normal";
+		power-source = <0>;
+		bias-disable;
+	};
+
 	hall_sensor_n: hall-sensor-n-state {
 		pins = "gpio3";
 		function = "normal";
@@ -1136,11 +1194,20 @@
 		qcom,tdm-data-delay = <1>;
 		qcom,tdm-data-align = <0>;
 	};
+
+	dai@80 {
+		reg = <QUINARY_MI2S_TX>;
+		qcom,sd-lines = <1>;
+	};
 };
 
 &q6asmdai {
 	dai@0 {
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+	};
+
+	dai@1 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
 	};
 };
 
@@ -1210,6 +1277,39 @@
 	status = "okay";
 };
 
+&spi3 {
+	status = "okay";
+
+	/*
+	 * The audio codec, a CS48L33, as on stock: its interrupt on GPIO 12,
+	 * its reset on PM8150L's GPIO 2, and its microphone supply and bias
+	 * at stock's 2.0 V and 1.8 V. Both microphones are differential.
+	 */
+	audio_codec: codec@0 {
+		compatible = "cirrus,cs48l33";
+		reg = <0>;
+		spi-max-frequency = <25000000>;
+
+		interrupts-extended = <&tlmm 12 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&pm8150l_gpios 2 GPIO_ACTIVE_LOW>;
+
+		vdd-a-supply = <&vreg_s4a_1p8>;
+		vdd-io-supply = <&vreg_s4a_1p8>;
+		vdd-cp-supply = <&vreg_s4a_1p8>;
+		vdd-d-supply = <&codec_dcvdd>;
+
+		pinctrl-0 = <&codec_int_n>, <&codec_reset_n>;
+		pinctrl-names = "default";
+
+		#sound-dai-cells = <1>;
+
+		cirrus,in-type = <CS48L32_IN_TYPE_DIFF CS48L32_IN_TYPE_DIFF
+				  CS48L32_IN_TYPE_DIFF CS48L32_IN_TYPE_DIFF>;
+		cirrus,micvdd-microvolt = <2000000>;
+		cirrus,micbias1-microvolt = <1800000>;
+	};
+};
+
 &tlmm {
 	/*
 	 * GPIOs 0-3 are the secure fingerprint sensor's SPI bus (QUP SE0).
@@ -1217,6 +1317,20 @@
 	 * interface here.
 	 */
 	gpio-reserved-ranges = <0 4>;
+
+	codec_int_n: codec-int-n-state {
+		pins = "gpio12";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	codec_dcvdd_en: codec-dcvdd-en-state {
+		pins = "gpio60";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 
 	mdp_vsync_te: mdp-vsync-te-state {
 		pins = "gpio8";
@@ -1229,6 +1343,14 @@
 		pins = "gpio37";
 		function = "gpio";
 		drive-strength = <2>;
+		bias-disable;
+	};
+
+	/* Quinary MI2S, the codec's: SCK, SD0, WS, SD1 (the microphones) */
+	quin_mi2s_active: quin-mi2s-active-state {
+		pins = "gpio149", "gpio150", "gpio151", "gpio152";
+		function = "spkr_i2s";
+		drive-strength = <8>;
 		bias-disable;
 	};
 

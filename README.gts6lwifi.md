@@ -21,7 +21,7 @@ The tablet boots Android 17 (AOSP).
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works |
 | UFS (system, vendor, data), microSD | Works |
 | USB | USB 2.0 device mode (adb, MTP); see [USB](#usb) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. White bars at every boot, still in X8 (CI run 83, which switches the bootloader's panel off cleanly first), with the console's text slightly blue after them; from CI run 84 the panel's first power off cuts its I/O supply too, as stock's does; see [Display](#display) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. White bars at every boot and on the off-mode charger (X5 to X8), between the bootloader's image and the first console text (X6's video): the splash framebuffer released the panel's power supply when the display driver took over, and nothing else held it, so the lit panel lost its power. From CI run 84 the panel driver holds its supplies from probe until its first power-on switches the panel off, which also cuts its I/O supply, as stock's does. The console's text after them was slightly blue (X8): the panel's nominal gamma, until Android sets the brightness; see [Display](#display) |
 | GPU: Adreno 640 | Works (upstream Mesa's freedreno and turnip in userspace), with read faults (source CCU) and hangs in some apps (X5 to X8, also with UBWC off and with the UI on Vulkan). The UBWC settings for the GPU and the display (highest bank bit 15, UBWC 3.0) and the memory interconnect's bus widths match stock's. The GPU voted for no DDR bandwidth (the A640's GMU has no bandwidth table): from CI run 84 each operating point votes the DDR rate stock's does at that clock. Its clocks and speed bins are stock's (585 MHz at most on this tablet). Media codecs need the DMA-BUF system heap (CI run 83) |
 | Video encoder and decoder: Venus (IRIS1) | From CI run 84: SM8150 support in the Venus driver, with stock's clock rates, pipes and limits; see [Video codecs](#video-codecs) |
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers. Right after boot it sensed nothing after restarts (X4 to X8), until the screen had gone off and on; cold boots were fine from CI run 81. From CI run 84 its 1.8 V supply, shared with the panel, is no longer always on, and goes off at the panel's first power-on, and the controller is powered off at shutdown, as on stock; see [Touchscreen](#touchscreen) |
@@ -538,8 +538,10 @@ SM8150's video encoder and decoder is a Venus with an IRIS1 wrapper,
 which mainline's Venus driver knew of but had no platform for. Its
 firmware speaks HFI 4XX, and its registers are laid out as SDM845's, so
 it takes the driver's SDM845 (AR50) paths, with what stock's driver does
-differently for IRIS1: the watchdog and CPU interrupts unmasked, the CPU's
-clock gating and clock configuration set back to their defaults once the
+differently for IRIS1: the AHB to AXI bridge reset at each power on and
+off (the controller's bus and core clocks and the codec core's bus, from
+CI run 85), the watchdog and CPU interrupts unmasked, the CPU's clock
+gating and clock configuration set back to their defaults once the
 clocks are on, and the decoder on both of its pipes (the work route,
 which the driver now also packs for HFI 4XX). It has one video codec
 core: stock's second codec power domain and clock (MVS1) are its

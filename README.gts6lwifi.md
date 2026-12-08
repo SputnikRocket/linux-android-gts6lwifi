@@ -21,20 +21,21 @@ The tablet boots Android 17 (AOSP).
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works |
 | UFS (system, vendor, data), microSD | Works |
 | USB | USB 2.0 device mode (adb, MTP); see [USB](#usb) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. White bars at every boot (X7, with Display On after the first frame): the driver held the panel in reset from the probe while it still showed the splash; from CI run 83 it switches the bootloader's panel off cleanly first, to be tested; see [Display](#display) |
-| GPU: Adreno 640 | Works (Mesa freedreno and turnip in userspace), with read faults (source CCU) and hangs in some apps (X5 to X7). The UBWC settings for the GPU and the display (highest bank bit 15, UBWC 3.0) and the memory interconnect's bus widths match stock's, so these look like a userspace buffer layout; the AOSP tree now builds upstream Mesa and can turn UBWC off to compare. Media codecs need the DMA-BUF system heap, built from CI run 83 (X7: none) |
-| Touchscreen: STM FTS1BA90A | Works, 10 fingers. Right after boot it sensed nothing on X6's boots; with the panel powered off for 100 ms before its first power-on (CI run 81), it worked after cold boots and the charging screen but not after restarts (X7), and restarting the controller alone didn't help. From CI run 83 the panel stays off for 1 s, to be tested; see [Touchscreen](#touchscreen) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. White bars at every boot, still in X8 (CI run 83, which switches the bootloader's panel off cleanly first), with the console's text slightly blue after them; from CI run 84 the panel's first power off cuts its I/O supply too, as stock's does; see [Display](#display) |
+| GPU: Adreno 640 | Works (upstream Mesa's freedreno and turnip in userspace), with read faults (source CCU) and hangs in some apps (X5 to X8, also with UBWC off and with the UI on Vulkan). The UBWC settings for the GPU and the display (highest bank bit 15, UBWC 3.0) and the memory interconnect's bus widths match stock's. The GPU voted for no DDR bandwidth (the A640's GMU has no bandwidth table): from CI run 84 each operating point votes the DDR rate stock's does at that clock. Its clocks and speed bins are stock's (585 MHz at most on this tablet). Media codecs need the DMA-BUF system heap (CI run 83) |
+| Video encoder and decoder: Venus (IRIS1) | From CI run 84: SM8150 support in the Venus driver, with stock's clock rates, pipes and limits; see [Video codecs](#video-codecs) |
+| Touchscreen: STM FTS1BA90A | Works, 10 fingers. Right after boot it sensed nothing after restarts (X4 to X8), until the screen had gone off and on; cold boots were fine from CI run 81. From CI run 84 its 1.8 V supply, shared with the panel, is no longer always on, and goes off at the panel's first power-on, and the controller is powered off at shutdown, as on stock; see [Touchscreen](#touchscreen) |
 | Power and volume keys, cover hall sensor | Work |
 | ADSP, CDSP, SLPI, modem | Start; see [Remote processors](#remote-processors). The modem's restart 40 s after some boots is fixed from CI run 77 (see [Modem restarts](#modem-restarts)) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot on 2.4 and 5 GHz, Wi-Fi Direct work. The WLAN firmware crashes when the station leaves a 5 GHz access point |
 | Bluetooth: WCN3998 (hci_qca) | Works (A2DP tested). The fix for Bluetooth at boot (from CI run 67) still has to be tested on the tablet |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 |
-| Battery: SM5705 fuel gauge and charger | The gauge works: level, voltage, current, charging state (X5), the port's type (X6), and the charge left (X7). The battery lost charge on a wall charger and a PC with the screen on (X7): the charger's input limit stayed at its default. CI run 83 adds a charger driver which sets stock's input limits by port type; see [Battery and charging](#battery-and-charging) |
+| Battery: SM5705 fuel gauge and charger | The gauge works: level, voltage, current, charging state (X5), the port's type (X6), and the charge left (X7). The charger driver (CI run 83) sets stock's input limits by port type, and the battery charged on a PC and on a wall charger (X8), at the bootloader's 500 mA. From CI run 84 it also sets stock's charge current by port type (2.1 A on a wall charger) and follows the battery's temperature as stock does; see [Battery and charging](#battery-and-charging) |
 | Speakers: four CS35L41 amplifiers | All four play, with stock's speaker protection (X6, from CI run 79's 32-bit slots), and stock's brownout protection from run 82; see [Speakers](#speakers) |
 | Sensors: accelerometer, gyroscope, magnetometer, light | On the SLPI, which hexagonrpcd attaches to without a crash (X6). X7: the light sensor and the magnetometer reached Android; the accelerometer and gyroscope didn't, as the SLPI couldn't read the platform type from hexagonrpcd's tree (an AOSP tree fix); see [Sensors](#sensors) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA | Not yet; see [Cameras](#cameras) |
 | Vibrator | Works (`regulator-haptic`); see [Vibrator](#vibrator) |
-| Charger (SM5705), S Pen (Wacom W90xx), USB-C/PD (S2MM005), grip sensors, microphones, pogo keyboard | Not yet: no mainline drivers |
+| S Pen (Wacom W90xx), USB-C/PD (S2MM005), grip sensors, microphones, pogo keyboard | Not yet: no mainline drivers |
 
 ## What is in the tree
 
@@ -50,7 +51,9 @@ at commit `1836b19cdc0a` (7.3.0). The commits on top of it are the port:
 | `drivers/gpu/drm/panel/panel-samsung-amsa05rb06-*` | The panel driver, and Samsung's smart dimming |
 | `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver |
 | `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC, which connects USB's data lines |
-| `drivers/power/supply/sm5705_fuel_gauge.c` | The SM5705's fuel gauge |
+| `drivers/power/supply/sm5705_fuel_gauge.c`, `sm5705_charger.c` | The SM5705's fuel gauge and charger |
+| `drivers/power/supply/power_supply_core.c` | The battery's charging past its alert temperatures, from the device tree |
+| `drivers/media/platform/qcom/venus/` | SM8150's video encoder and decoder (IRIS1) |
 | `arch/arm64/boot/dts/qcom/sm8150.dtsi`, `sound/soc/qcom/sm8250.c` | SM8150's audio DSP services (APR); TDM speakers on the SM8250 machine driver, which now also takes SM8150 |
 | `drivers/gpu/drm/msm/` | The DSI host defers its continuous clock where the DT asks (`qcom,defer-continuous-clock`); the DPU turns off autorefresh on every interface of a bonded command mode panel, not only the master's |
 | `drivers/soc/qcom/rpmh*.c`, `drivers/regulator/qcom-rpmh-regulator.c` | No RPMh reads on SM8150, where they hang (see [PMICs](#pmics-and-regulators)) |
@@ -59,7 +62,7 @@ at commit `1836b19cdc0a` (7.3.0). The commits on top of it are the port:
 | `drivers/misc/gts6lwifi-diag.c` | Boot diagnostics, for diagnostic builds only (see [Debugging](#debugging)) |
 | `drivers/net/wireless/ath/ath10k/` | Temporary switches to find what crashes the WLAN firmware on a 5 GHz disconnect |
 | `drivers/usb/gadget/` | For the USB serial console of diagnostic builds |
-| `Documentation/devicetree/bindings/` | Bindings for the panel, touchscreen, MUIC and fuel gauge, the board's compatible, the DSI property and the SM8150 sound card |
+| `Documentation/devicetree/bindings/` | Bindings for the panel, touchscreen, MUIC, fuel gauge, charger, SM8150's Venus, the battery's alert-temperature charging, the board's compatible, the DSI property and the SM8150 sound card |
 | `.github/` | The CI build |
 
 The new drivers, bindings and device trees pass `checkpatch.pl --strict`,
@@ -214,6 +217,11 @@ memory is at `0x9e400000`.
   neither Bluetooth nor Wi-Fi asks for a voltage, and RPMh got no vote.
 * PM8150 S4 (1.8 V) isn't exposed by RPMh; it is always on, a fixed
   regulator in the DT.
+* **LDO14A** (1.8 V) is the panel's I/O supply and the touchscreen
+  controller's digital supply. It was always on, so that the splash stayed
+  up without the display drivers; from CI run 84 it is on from the
+  bootloader only, as on stock, and goes off when both are off (the
+  splash framebuffer holds it while used).
 * GPIOs Linux doesn't own (`gpio-reserved-ranges`): PM8150 GPIOs 2, 5 and
   8, PM8150L GPIO 7, and the SoC's GPIOs 0-3 (the fingerprint sensor's
   secure SPI bus) and 126-129. The panel's error flag is PM8150 GPIO 1.
@@ -294,8 +302,21 @@ driver powers the panel off at its first prepare, its reset held, before
 the power sequence. With 100 ms off (CI run 81), touch worked after X7's
 cold boots and the charging screen, but not after its restarts, and
 restarting the controller alone (`inhibited` 1 then 0) didn't bring it
-back, while a screen off and on did. From CI run 83 the panel stays off
-for 1 s.
+back, while a screen off and on did. With 1 s off (CI run 83), the same in
+X8: dead after an `adb reboot`, the first boot and a restart from the
+charging screen, fine after a cold boot and a restart from the power menu.
+
+Neither driver changed between X3, whose restarts were fine, and X4, the
+first round with the problem: what carries over a restart is the state of
+the chips' supplies. LDO14A was always on, so a warm restart never powered
+the controller or the panel's DDI off, while a cold boot (and a forced
+restart) does, and stock lets LDO14A go off whenever the panel and the
+touchscreen are both off. From CI run 84 LDO14A is stock's boot-on
+regulator: the panel driver takes it at probe, while the bootloader's
+panel is on, and lets it go in its first power-off, so both chips start
+from off, as after a cold boot. The touchscreen driver also powers the
+controller off at shutdown, as stock does, rather than leave it scanning
+into the next boot.
 
 ### Remote processors
 
@@ -390,8 +411,11 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
   attach's result is now logged (`sm5705-muic ... attached: type ...`).
 * The battery's temperature is a thermistor on the PMIC's ADC (stock's
   `temp_table_adc`), not the fuel gauge's. Against the battery's
-  `alert-celsius` (stock's 0 and 50 degrees, outside which it stops
-  charging), it gives the battery's health: cold, good or overheated.
+  `operating-range-celsius` (stock's 0 and 50 degrees, outside which it
+  stops charging) and `alert-celsius` (15 and 41 degrees, past which it
+  charges slower), it gives the battery's health: cold, cool, good, warm
+  or overheated (Android takes cool and warm for good). Plugged in outside
+  the operating range, the battery is not charging.
 * The gauge counts charge cycles in register 0x0a, in a way Samsung's driver
   configures and doesn't document, so the driver doesn't report a cycle
   count: Android's health HAL for the tablet counts them (see the AOSP
@@ -402,16 +426,32 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
   1000 mA on a charging port and 1800 mA on a wall charger. Without it, the
   limit stayed at its default, and with the screen on the battery lost
   charge on a wall charger and on a PC (X7). It turns on the input voltage
-  regulation (AICL at 4.5 V, register 0x15), as stock does. The fast charge
-  current, float voltage and charge enable (GPIO 143, active low) stay as
-  the bootloader left them: the driver logs them at boot and at each plug
-  (`sm5705-charger ... plugged in: ...`). Stock charges at up to 2100 mA to
-  4.35 V, less outside 15 to 41 degrees and not at all outside 0 to 50
-  degrees, by its battery driver: the driver sets none of that until it
-  has the temperature guard too.
-* Still to do: the charge current and float voltage with the temperature
-  guard; an SM5705 MFD driver with its flash LEDs (the camera's flash) and
-  haptics; loading the battery model when it is missing.
+  regulation (AICL at 4.5 V, register 0x15), as stock does. In X8 the
+  battery charged on both, at the bootloader's fast charge current, 500 mA
+  (100 mA after one boot), whatever the port.
+* From CI run 84 the charger sets Samsung's fast charge current for the
+  port's type too (register 0x10, 100 mA plus 50 mA steps): 475 mA on a
+  standard port, 1000 mA on a charging port and 2100 mA on a wall charger,
+  no more than the battery's `constant-charge-current-max-microamp`. With
+  the battery's thermistor (the same ADC channel as the fuel gauge's) and
+  its limits, it follows the battery's temperature as stock's battery
+  driver does, with stock's values in the battery node: no charging
+  outside 0 to 50 degrees (the charge enable pin, GPIO 143, active low);
+  1200 mA below 15 degrees; 1800 mA to 4.15 V above 41 degrees; otherwise
+  2100 mA to 4.35 V (register 0x12). It changes back once the temperature
+  is back past the limit by stock's margins: 5 degrees, 2 for the 41
+  degree limit (so off above 50, back at 45; warm above 41, back at 39;
+  cool below 15, back at 20; off below 0, back at 5). Stock also lowers
+  the voltage to 4.15 V below 5 degrees, for which the battery binding
+  has no property. It checks every 30 seconds while plugged in (stock's
+  interval while charging), with an alarm that wakes the system from
+  suspend for it, as charger-manager does, and logs each change
+  (`sm5705-charger ... battery warm (41.5 C): charging slower`). The
+  battery binding takes the alert temperatures' charge currents and
+  voltages, which the power supply core had fields for (from drivers'
+  battery data only).
+* Still to do: an SM5705 MFD driver with its flash LEDs (the camera's
+  flash) and haptics; loading the battery model when it is missing.
 
 ### Speakers
 
@@ -491,6 +531,30 @@ failed. Stock maps the SLPI's buffers at the address with the SID in it
 SM8150's SDSP: those sessions get their IOVAs from the window that starts
 at the SID, and the SID isn't added to them again. On X6 (CI run 80)
 hexagonrpcd attached and served the SLPI its files, with no fault.
+
+### Video codecs
+
+SM8150's video encoder and decoder is a Venus with an IRIS1 wrapper,
+which mainline's Venus driver knew of but had no platform for. Its
+firmware speaks HFI 4XX, and its registers are laid out as SDM845's, so
+it takes the driver's SDM845 (AR50) paths, with what stock's driver does
+differently for IRIS1: the watchdog and CPU interrupts unmasked, the CPU's
+clock gating and clock configuration set back to their defaults once the
+clocks are on, and the decoder on both of its pipes (the work route,
+which the driver now also packs for HFI 4XX). It has one video codec
+core: stock's second codec power domain and clock (MVS1) are its
+computer vision processor's.
+
+Stock's resources, from its `sm8150-vidc.dtsi` and SM8150 v2 overrides:
+the core clock's rates (240, 338, 365, 444 and 533 MHz, at low SVS, SVS,
+SVS L1, nominal and turbo on MMCX, as its clock driver allows them), the
+SMMU stream (0x2300, mask 0x60), the content protected regions, the
+maximum load (1920x1088 at 480 frames per second). Stock computes the
+memory bandwidth at run time, up to 6.5 GB/s: the driver takes SDM845's
+tables, which stay within it. The firmware (PAS ID 9) is Samsung-signed,
+`venus.mdt` from the firmware partition, loaded into stock's region
+(`venus_mem`); the driver is a module, which the AOSP tree loads once
+`/vendor` is mounted. Not tested yet.
 
 ### Vibrator
 

@@ -33,6 +33,11 @@ properties:
   vdd-supply:
     description: Digital supply (1.8V)
 
+  wakeup-source:
+    description:
+      With the panel off, a double tap on it wakes the system. Needs the
+      panel the touchscreen is part of, in its panel property.
+
 unevaluatedProperties: false
 
 required:
@@ -58,6 +63,8 @@ examples:
             interrupts = <87 IRQ_TYPE_LEVEL_LOW>;
             avdd-supply = <&vreg_l17a_3p3>;
             vdd-supply = <&vreg_l14a_1p8>;
+            panel = <&panel>;
+            wakeup-source;
             touchscreen-size-x = <1600>;
             touchscreen-size-y = <2560>;
         };

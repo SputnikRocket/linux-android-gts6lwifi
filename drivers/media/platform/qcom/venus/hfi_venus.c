@@ -477,6 +477,10 @@ static int venus_boot_core(struct venus_hfi_device *hdev)
 		mask_val = readl(wrapper_base + WRAPPER_INTR_MASK);
 		mask_val &= ~(WRAPPER_INTR_MASK_A2HWD_BASK_V6 |
 			      WRAPPER_INTR_MASK_A2HCPU_MASK);
+	} else if (IS_IRIS1(hdev->core)) {
+		mask_val = readl(wrapper_base + WRAPPER_INTR_MASK);
+		mask_val &= ~(WRAPPER_INTR_MASK_A2HWD_BASK |
+			      WRAPPER_INTR_MASK_A2HCPU_MASK);
 	} else {
 		mask_val = WRAPPER_INTR_MASK_A2HVCODEC_MASK;
 	}
@@ -534,7 +538,17 @@ static int venus_run(struct venus_hfi_device *hdev)
 {
 	struct device *dev = hdev->core->dev;
 	void __iomem *cpu_cs_base = hdev->core->cpu_cs_base;
+	void __iomem *wrapper_base = hdev->core->wrapper_base;
 	int ret;
+
+	/*
+	 * IRIS1, as Samsung's driver does once the clocks are on: the CPU's
+	 * clock gating and clock configuration back to their defaults
+	 */
+	if (IS_IRIS1(hdev->core)) {
+		writel(0, wrapper_base + WRAPPER_CPU_CGC_DIS);
+		writel(0, wrapper_base + WRAPPER_CPU_CLOCK_CONFIG);
+	}
 
 	/*
 	 * Re-program all of the registers that get reset as a result of

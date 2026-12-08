@@ -56,12 +56,23 @@ properties:
   opp-table:
     type: object
 
+  resets:
+    maxItems: 3
+
+  reset-names:
+    items:
+      - const: bus
+      - const: core
+      - const: vcodec0_bus
+
 required:
   - compatible
   - power-domain-names
   - interconnects
   - interconnect-names
   - iommus
+  - resets
+  - reset-names
 
 unevaluatedProperties: false
 
@@ -97,4 +108,9 @@ examples:
 
         iommus = <&apps_smmu 0x2300 0x60>;
         memory-region = <&venus_mem>;
+
+        resets = <&gcc GCC_VIDEO_AXIC_CLK_BCR>,
+                 <&videocc VIDEO_CC_MVSC_CORE_CLK_BCR>,
+                 <&gcc GCC_VIDEO_AXI0_CLK_BCR>;
+        reset-names = "bus", "core", "vcodec0_bus";
     };

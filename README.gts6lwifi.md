@@ -275,10 +275,9 @@ device mode only.
   ..., ERR_FG ...".
 * The off-mode charger's screen showed bars, then the kernel's text and
   black (X7, X8: no images for the charger), and from X9, with them, AOSP's
-  battery (empty, at about 90 %) on some boots; on others, in X8 and X9,
-  it froze on the bars. That boot's log is lost at the restart into
-  Android; a
-  diagnostics build (see [Debugging](#debugging)) saves it at the
+  battery, full at about 90 %, on some boots; on others, in X8 and X9, it
+  froze on the bars. That boot's log is lost at the restart into Android;
+  a diagnostics build (see [Debugging](#debugging)) saves it at the
   restart.
 * Gamma: Samsung's init commands carry a placeholder gamma, which leaves
   the dark greys black. One second after the first power-on, the driver

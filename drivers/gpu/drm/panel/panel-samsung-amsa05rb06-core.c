@@ -45,17 +45,19 @@
 #define ANA38401_GP_ACL_START	0x49
 #define ANA38401_GP_ACL_FRAMES	0x4d
 #define ANA38401_GP_ELVSS	0x67
+#define ANA38401_GP_ELVSS_SET	0x70	/* set for HBM on, and back for off */
 #define ANA38401_GP_TSP_SYNC	0x7f
 #define ANA38401_GP_GAMMA_IDX	0xbc
 
 /*
- * The backlight device has Samsung's 256 brightness levels, from 2 nits
- * (0, the dimmest the panel goes, not off) to 360 (255), each set as
- * Samsung's driver sets it (ana38401_platform_levels). The panel's high
- * brightness mode, above, isn't supported. Stock's framework starts at
- * level 125, 162 nits.
+ * The backlight device has Samsung's platform levels, each set as
+ * Samsung's driver sets it: 0 to 255 from 2 nits (0, the dimmest the panel
+ * goes, not off) to 360 (ana38401_platform_levels), and on to 355 for the
+ * panel's high brightness mode, in 8 steps from 378 to 500 nits from level
+ * 268 (ana38401_hbm_levels). Stock's framework starts at level 125, 162
+ * nits, and goes above 255 only in bright light.
  */
-#define AMSA05RB06_BL_MAX	(ANA38401_PLATFORM_LEVELS - 1)
+#define AMSA05RB06_BL_MAX	ANA38401_HBM_PLATFORM_MAX
 #define AMSA05RB06_BL_DEFAULT	125
 
 /*
@@ -80,6 +82,17 @@
 #define ANA38401_GAMMA_LEN	ANA38401_DIMMING_GAMMA_LEN
 #define ANA38401_MTP		0xd8	/* at offset 0x5a */
 #define ANA38401_MTP_OFFSET	0x5a
+
+/*
+ * For the high brightness mode: its gamma (with the same layout), and the
+ * ELVSS settings for it on and off
+ */
+#define ANA38401_HBM_GAMMA		0xd4
+#define ANA38401_HBM_GAMMA_OFFSET	0x5b
+#define ANA38401_HBM_ELVSS		0xd8
+#define ANA38401_HBM_ELVSS_OFFSET	0x81
+#define ANA38401_ELVSS			0xd2
+#define ANA38401_ELVSS_OFFSET		0x70
 
 /*
  * Samsung's init commands carry this placeholder gamma, which its driver
@@ -148,6 +161,13 @@ struct amsa05rb06 {
 	/* ... and for each brightness level (ana38401_levels) */
 	u8 level_gamma[ANA38401_DIMMING_LEVELS][ANA38401_GAMMA_LEN];
 	bool level_gamma_ok;
+	/* ... for each HBM level, and the ELVSS settings for HBM on and off */
+	u8 hbm_gamma[ANA38401_HBM_LEVELS][ANA38401_GAMMA_LEN];
+	u8 hbm_elvss_on;
+	u8 hbm_elvss_off;
+	bool hbm_ok;
+	/* The DDI is in HBM: the ELVSS setting must go back when leaving it */
+	bool hbm_on;
 	ktime_t reset_released;
 	bool prepared;
 	/* The supplies are taken: from probe, or prepare, until unprepare */
@@ -465,16 +485,55 @@ static void ana38401_write_gamma(struct mipi_dsi_multi_context *dsi_ctx,
 	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, cmd, sizeof(cmd));
 }
 
+/* The HBM level for a backlight value, or -1 */
+static int amsa05rb06_hbm_level(const struct amsa05rb06 *ctx, unsigned int bl)
+{
+	int i;
+
+	if (!ctx->hbm_ok)
+		return -1;
+
+	for (i = ANA38401_HBM_LEVELS - 1; i >= 0; i--)
+		if (bl >= ana38401_hbm_levels[i].platform)
+			return i;
+
+	return -1;
+}
+
 /*
  * Gamma, AOR and ELVSS for a backlight value, latched together. They go in
- * the order of Samsung's brightness packet: AOR, ELVSS, gamma, update.
+ * the order of Samsung's brightness packets: for HBM, gamma, AOR, ELVSS
+ * setting, ELVSS, update; otherwise the ELVSS setting back if leaving HBM,
+ * then AOR, ELVSS, gamma, update. Its ACL settings in HBM are those of
+ * amsa05rb06_on() (Samsung's, with its adaptive control off), so they
+ * aren't sent again.
  */
 static void amsa05rb06_set_brightness(struct amsa05rb06 *ctx,
 				      struct mipi_dsi_multi_context *dsi_ctx,
 				      unsigned int bl)
 {
 	const struct ana38401_platform_level *p =
-		&ana38401_platform_levels[min(bl, AMSA05RB06_BL_MAX)];
+		&ana38401_platform_levels[min(bl, ANA38401_PLATFORM_LEVELS - 1)];
+	int hbm = amsa05rb06_hbm_level(ctx, bl);
+
+	if (hbm >= 0) {
+		ctx->hbm_on = true;
+		ana38401_write_gamma(dsi_ctx, ctx->hbm_gamma[hbm]);
+		amsa05rb06_write_aor(dsi_ctx, AMSA05RB06_AOR_MIN);
+		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ELVSS_SET,
+				     ctx->hbm_elvss_on);
+		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ELVSS,
+				     ana38401_hbm_levels[hbm].elvss);
+		ana38401_gpara_write(dsi_ctx, ANA38401_GP_UPDATE, 0x01);
+		return;
+	}
+
+	if (ctx->hbm_on) {
+		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ELVSS_SET,
+				     ctx->hbm_elvss_off);
+		if (!dsi_ctx->accum_err)
+			ctx->hbm_on = false;
+	}
 
 	if (ctx->level_gamma_ok) {
 		amsa05rb06_write_aor(dsi_ctx, p->aor);
@@ -493,6 +552,8 @@ static int amsa05rb06_on(struct amsa05rb06 *ctx)
 {
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
 
+	/* Out of reset, the DDI isn't in HBM */
+	ctx->hbm_on = false;
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_TSP_SYNC, 0x15);
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_GAMMA_IDX, 0x04);
 	amsa05rb06_set_brightness(ctx, &dsi_ctx,
@@ -544,6 +605,42 @@ static int ana38401_read(struct mipi_dsi_device *dsi, u8 reg, u8 offset,
 }
 
 /*
+ * What the high brightness mode needs from the DDI, read as Samsung's
+ * driver reads it, and its gamma for each level
+ */
+static int amsa05rb06_read_hbm(struct amsa05rb06 *ctx, const u8 *mtp)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi[0];
+	u8 hbm[ANA38401_GAMMA_LEN];
+	int ret;
+
+	ret = ana38401_read(dsi, ANA38401_HBM_GAMMA, ANA38401_HBM_GAMMA_OFFSET,
+			    hbm, sizeof(hbm));
+	if (ret)
+		return ret;
+	if (!memchr_inv(hbm, 0, sizeof(hbm)) ||
+	    !memchr_inv(hbm, 0xff, sizeof(hbm)))
+		return -ENODATA;
+
+	ret = ana38401_read(dsi, ANA38401_HBM_ELVSS, ANA38401_HBM_ELVSS_OFFSET,
+			    &ctx->hbm_elvss_on, 1);
+	if (ret)
+		return ret;
+
+	ret = ana38401_read(dsi, ANA38401_ELVSS, ANA38401_ELVSS_OFFSET,
+			    &ctx->hbm_elvss_off, 1);
+	if (ret)
+		return ret;
+
+	ana38401_hbm_gamma(mtp, hbm, ctx->gamma, ctx->hbm_gamma);
+	ctx->hbm_ok = true;
+	dev_dbg(&dsi->dev, "HBM gamma %*ph, ELVSS setting %#x on, %#x off\n",
+		ANA38401_GAMMA_LEN, hbm, ctx->hbm_elvss_on, ctx->hbm_elvss_off);
+
+	return 0;
+}
+
+/*
  * Read the calibration once, from a work item after the first Display On:
  * reading the panel goes through a bus turnaround, and the first power-on
  * runs inside this driver's probe (from mipi_dsi_attach()), where reads
@@ -586,6 +683,12 @@ static void amsa05rb06_calib_work(struct work_struct *work)
 		dev_warn(&dsi->dev, "no smart dimming: %d\n", ret);
 	else
 		ctx->level_gamma_ok = true;
+
+	if (ctx->level_gamma_ok) {
+		ret = amsa05rb06_read_hbm(ctx, mtp);
+		if (ret)
+			dev_warn(&dsi->dev, "no high brightness mode: %d\n", ret);
+	}
 
 	amsa05rb06_set_brightness(ctx, &dsi_ctx,
 				  backlight_get_brightness(ctx->panel.backlight));

@@ -8,10 +8,9 @@
  * Based on Samsung's driver for the SM-T860: the computation and the tables
  * are those of ss_dsi_smart_dimming_ANA38401_AMSA05RB06.c (Copyright (c)
  * 2017 Samsung Electronics), and the AOR and ELVSS those of
- * ss_dsi_interpolation_ANA38401_AMSA05RB06.c. Rewritten without its high
- * brightness mode, dead code and static state, it gives the same gamma,
- * byte for byte, down to its integer arithmetic (unsigned 64-bit, with
- * divisors cut to 32 bits).
+ * ss_dsi_interpolation_ANA38401_AMSA05RB06.c. Rewritten without its dead
+ * code and static state, it gives the same gamma, byte for byte, down to
+ * its integer arithmetic (unsigned 64-bit, with divisors cut to 32 bits).
  *
  * The DDI's gamma has 11 points for each colour, at grey levels 0 (V0), 1,
  * 3, 11, 23, 35, 51, 87, 151, 203 and 255: voltages, from VREG0 (6.8 V, for
@@ -25,6 +24,10 @@
  * 2.15 curve for the level's base luminance; Samsung's tables then correct
  * that grey level, and the value for each colour. Below 72 nits, the gamma
  * stays that of 112 nits, and only the AOR dims.
+ *
+ * Above 360 nits, the panel's high brightness mode (HBM) has its own gamma
+ * for 500 nits, in the DDI, and Samsung's driver interpolates between the
+ * two for the steps in between.
  */
 
 #include <linux/errno.h>
@@ -697,4 +700,83 @@ int ana38401_dimming_gamma(const u8 *mtp,
 out:
 	kfree(d);
 	return ret;
+}
+
+/*
+ * The high brightness mode's steps, as Samsung's driver has them for its
+ * platform levels (pac_hbm_candela_map_table), with their ELVSS at normal
+ * temperature (table_hbm_br_info, for its hbm_brightness list, from 500
+ * nits down). Their AOR is the lowest, 0x00e.
+ */
+const struct ana38401_hbm_level ana38401_hbm_levels[ANA38401_HBM_LEVELS] = {
+	{ 268, 378, 0x1a }, { 280, 395, 0x18 }, { 293, 413, 0x16 },
+	{ 305, 430, 0x15 }, { 318, 448, 0x13 }, { 330, 465, 0x12 },
+	{ 342, 483, 0x10 }, { 355, 500, 0x0f },
+};
+
+#define ANA38401_HBM_TOP_CD	360
+#define ANA38401_HBM_MAX_CD	500
+#define ANA38401_HBM_RATE_SHIFT	22
+
+/* A gamma's V255, 9 bits */
+static int ana38401_v255(const u8 *g)
+{
+	return (g[ANA38401_V255_MSB] & 0x80) << 1 | g[ANA38401_V255_LSB];
+}
+
+/*
+ * The DDI's HBM gamma holds the nominal values for 500 nits, to which the
+ * calibration's offsets are added, as to the nominal values at 360 nits.
+ * (Samsung's driver takes the lower 8 bits of V255 as a signed number
+ * there, which only gives the same for values with bit 7 clear.) Each step
+ * in between is interpolated linearly by its luminance, from the gamma at
+ * 360 nits, in Samsung's fixed point and rounding.
+ */
+void ana38401_hbm_gamma(const u8 *mtp, const u8 *hbm, const u8 *top,
+			u8 gamma[][ANA38401_DIMMING_GAMMA_LEN])
+{
+	int full[ANA38401_DIMMING_GAMMA_LEN], base[ANA38401_DIMMING_GAMMA_LEN];
+	int level, c, i, p;
+
+	for (c = 0; c < 3; c++) {
+		const u8 *m = &mtp[c * ANA38401_COLOUR_LEN];
+		const u8 *h = &hbm[c * ANA38401_COLOUR_LEN];
+		const u8 *t = &top[c * ANA38401_COLOUR_LEN];
+		int *f = &full[c * ANA38401_COLOUR_LEN];
+		int *b = &base[c * ANA38401_COLOUR_LEN];
+
+		for (p = V3; p <= V203; p++) {
+			i = ana38401_point_byte[p];
+			f[i] = clamp(h[i] + ana38401_offset(m[i]), 0, 255);
+			b[i] = t[i];
+		}
+		f[ANA38401_V255_LSB] = clamp(ana38401_v255(h) +
+					     ana38401_offset_v255(m), 0, 511);
+		b[ANA38401_V255_LSB] = ana38401_v255(t);
+	}
+
+	for (level = 0; level < ANA38401_HBM_LEVELS; level++) {
+		s64 rate = div_s64((s64)(ana38401_hbm_levels[level].cd -
+					 ANA38401_HBM_TOP_CD) << ANA38401_HBM_RATE_SHIFT,
+				   ANA38401_HBM_MAX_CD - ANA38401_HBM_TOP_CD);
+
+		for (c = 0; c < 3; c++) {
+			const int *f = &full[c * ANA38401_COLOUR_LEN];
+			const int *b = &base[c * ANA38401_COLOUR_LEN];
+			u8 *g = &gamma[level][c * ANA38401_COLOUR_LEN];
+			int v255;
+
+			for (p = V3; p <= V203; p++) {
+				i = ana38401_point_byte[p];
+				g[i] = b[i] + div_s64((f[i] - b[i]) * rate,
+						      1 << ANA38401_HBM_RATE_SHIFT);
+			}
+			i = ANA38401_V255_LSB;
+			v255 = b[i] + div_s64((f[i] - b[i]) * rate,
+					      1 << ANA38401_HBM_RATE_SHIFT);
+			g[ANA38401_V255_LSB] = v255 & 0xff;
+			g[ANA38401_V255_MSB] = v255 >= 256 ? 0x80 : 0;
+			g[ANA38401_VT] = 0;
+		}
+	}
 }

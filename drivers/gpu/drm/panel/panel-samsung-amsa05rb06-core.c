@@ -830,7 +830,11 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 
 	/*
 	 * The bootloader left the panel on: keep its supplies on until the
-	 * first power-on switches it off, whoever else uses them meanwhile
+	 * first power-on switches it off, whoever else uses them meanwhile.
+	 * The splash framebuffer lets go of them when the display driver
+	 * takes over, before that first power-on: with no other user, that
+	 * cut the lit panel's power, which showed as white bars at every
+	 * boot (X5 to X8).
 	 */
 	ret = regulator_bulk_enable(ARRAY_SIZE(amsa05rb06_supplies),
 				    ctx->supplies);

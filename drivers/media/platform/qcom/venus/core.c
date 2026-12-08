@@ -956,7 +956,9 @@ static const struct freq_tbl sm8150_freq_table[] = {
 /*
  * The SDM845's Venus with an IRIS1 wrapper: the same register layout and
  * HFI 4XX, with one video codec core of two pipes. The second core's power
- * domain and clock are its computer vision processor's.
+ * domain and clock are its computer vision processor's. Its AHB to AXI
+ * bridge is reset at each power on and off, as Qualcomm's driver does: the
+ * controller's bus and core clocks, and the codec core's bus.
  */
 static const struct venus_resources sm8150_res = {
 	.freq_tbl = sm8150_freq_table,
@@ -967,6 +969,8 @@ static const struct venus_resources sm8150_res = {
 	.bw_tbl_dec_size = ARRAY_SIZE(sdm845_bw_table_dec),
 	.clks = { "core", "iface", "bus" },
 	.clks_num = 3,
+	.resets = { "bus", "core", "vcodec0_bus" },
+	.resets_num = 3,
 	.vcodec0_clks = { "vcodec0_core", "vcodec0_bus" },
 	.vcodec_clks_num = 2,
 	.vcodec_pmdomains = (const char *[]) { "venus", "vcodec0" },

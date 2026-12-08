@@ -1465,6 +1465,13 @@
 	status = "okay";
 };
 
+/* Samsung-signed, as the GPU's zap shader: from the tablet */
+&venus {
+	firmware-name = "qcom/sm8150/samsung/gts6lwifi/venus.mdt";
+
+	status = "okay";
+};
+
 &wifi {
 	vdd-0.8-cx-mx-supply = <&vreg_l1a_0p75>;
 	vdd-1.8-xo-supply = <&vreg_l7a_1p8>;

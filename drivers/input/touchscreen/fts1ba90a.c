@@ -10,7 +10,8 @@
  *
  * As Samsung's driver does, the controller is powered only while the input
  * device is open, and reset and set up again each time it is opened, or
- * when it resets itself. It keeps the calibration it was made with.
+ * when it resets itself. Each time, it is calibrated before it scans, as
+ * Samsung's driver does once its probe has powered it on.
  */
 
 #include <linux/bitfield.h>
@@ -29,6 +30,7 @@
 /* Commands */
 #define FTS_CMD_READ_DEVICE_ID		0x22
 #define FTS_CMD_READ_FW_VERSION		0x24
+#define FTS_CMD_FORCE_CALIBRATION	0x13
 #define FTS_CMD_SET_TOUCH_TYPE		0x30
 #define FTS_CMD_READ_ONE_EVENT		0x60
 #define FTS_CMD_READ_ALL_EVENT		0x61
@@ -151,8 +153,12 @@ static int fts1ba90a_wait_ready(struct fts1ba90a *ts)
 	return -ETIMEDOUT;
 }
 
-/* Send a command and wait for the controller to echo it back. */
-static int fts1ba90a_command(struct fts1ba90a *ts, const u8 *cmd, int len)
+/*
+ * Send a command and wait for the controller to echo it back, polling
+ * every 20 ms, up to tries times.
+ */
+static int fts1ba90a_command_wait(struct fts1ba90a *ts, const u8 *cmd, int len,
+				  int tries)
 {
 	u8 event[FTS_EVENT_SIZE];
 	int i, ret;
@@ -161,7 +167,7 @@ static int fts1ba90a_command(struct fts1ba90a *ts, const u8 *cmd, int len)
 	if (ret)
 		return ret;
 
-	for (i = 0; i < 100; i++) {
+	for (i = 0; i < tries; i++) {
 		ret = fts1ba90a_read_one_event(ts, event);
 		if (ret)
 			return ret;
@@ -177,6 +183,25 @@ static int fts1ba90a_command(struct fts1ba90a *ts, const u8 *cmd, int len)
 	}
 
 	return -ETIMEDOUT;
+}
+
+static int fts1ba90a_command(struct fts1ba90a *ts, const u8 *cmd, int len)
+{
+	return fts1ba90a_command_wait(ts, cmd, len, 100);
+}
+
+/*
+ * Calibrate the controller to the panel as it is now, as Samsung's driver
+ * does at probe, waiting up to its 10 s for the echo. Without, the
+ * controller often sensed nothing after a boot (X4 to X9, and after every
+ * boot in X9) until the panel had been powered off and on while it
+ * scanned, which, it seems, made it calibrate itself.
+ */
+static int fts1ba90a_calibrate(struct fts1ba90a *ts)
+{
+	static const u8 cmd[] = { FTS_CMD_FORCE_CALIBRATION };
+
+	return fts1ba90a_command_wait(ts, cmd, sizeof(cmd), 500);
 }
 
 static int fts1ba90a_set_scan_mode(struct fts1ba90a *ts, u8 mode)
@@ -374,9 +399,10 @@ static irqreturn_t fts1ba90a_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-/* Power on, reset, set up and start scanning */
+/* Power on, reset, set up, calibrate and start scanning */
 static int fts1ba90a_start(struct fts1ba90a *ts)
 {
+	static const u8 clear[] = { FTS_CMD_CLEAR_ALL_EVENT };
 	int ret;
 
 	ret = fts1ba90a_power_on(ts);
@@ -384,6 +410,13 @@ static int fts1ba90a_start(struct fts1ba90a *ts)
 		return ret;
 
 	ret = fts1ba90a_init(ts);
+	if (!ret) {
+		ret = fts1ba90a_calibrate(ts);
+		if (ret)
+			dev_warn(&ts->client->dev, "calibration failed: %d\n", ret);
+		/* Samsung's driver clears what the calibration queued */
+		ret = fts1ba90a_command(ts, clear, sizeof(clear));
+	}
 	if (!ret)
 		ret = fts1ba90a_set_scan_mode(ts, FTS_SCAN_MODE_MS_SS);
 	if (ret) {

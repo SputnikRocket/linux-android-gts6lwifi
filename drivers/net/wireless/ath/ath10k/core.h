@@ -1371,5 +1371,7 @@ extern bool ath10k_skip_flush_peer;
 extern bool ath10k_skip_flush_htt;
 extern bool ath10k_skip_disassoc_txbf;
 extern bool ath10k_skip_ps_setup;
+extern bool ath10k_mgmt_host_iv;
+extern bool ath10k_no_peer_pmf;
 
 #endif /* _CORE_H_ */

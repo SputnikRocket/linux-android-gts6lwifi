@@ -2259,7 +2259,7 @@ static void ath10k_peer_assoc_h_crypto(struct ath10k *ar,
 	if (sta->mfp &&
 	    (test_bit(ATH10K_FW_FEATURE_MFP_SUPPORT,
 		      ar->running_fw->fw_file.fw_features) ||
-	     ar->hw_params.peer_pmf_support)) {
+	     (ar->hw_params.peer_pmf_support && !ath10k_no_peer_pmf))) {
 		arg->peer_flags |= ar->wmi.peer_flags->pmf;
 	}
 }
@@ -4278,7 +4278,8 @@ static void ath10k_mac_mgmt_tx_prepare_protected(struct ath10k *ar,
 	 * WCN3990 firmware to fill in, with its own packet number, when the
 	 * peer has PMF: do the same with the header mac80211 wrote.
 	 */
-	if (ar->hw_params.peer_pmf_support &&
+	if (ar->hw_params.peer_pmf_support && !ath10k_no_peer_pmf &&
+	    !ath10k_mgmt_host_iv &&
 	    ATH10K_SKB_CB(skb)->ucast_cipher == WLAN_CIPHER_SUITE_CCMP)
 		memset(skb->data + ieee80211_hdrlen(hdr->frame_control), 0,
 		       IEEE80211_CCMP_HDR_LEN);

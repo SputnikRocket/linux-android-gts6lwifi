@@ -4260,15 +4260,28 @@ void ath10k_mgmt_over_wmi_tx_purge(struct ath10k *ar)
  * reference, and needs room for the MIC after the frame. It reads the whole
  * frame, MIC room included, so add the room before mapping it.
  */
-static void ath10k_mac_mgmt_tx_add_mic_room(struct sk_buff *skb)
+static void ath10k_mac_mgmt_tx_prepare_protected(struct ath10k *ar,
+						 struct sk_buff *skb)
 {
 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
 
-	if ((ieee80211_is_action(hdr->frame_control) ||
-	     ieee80211_is_deauth(hdr->frame_control) ||
-	     ieee80211_is_disassoc(hdr->frame_control)) &&
-	    ieee80211_has_protected(hdr->frame_control))
-		skb_put_zero(skb, IEEE80211_CCMP_MIC_LEN);
+	if (!(ieee80211_is_action(hdr->frame_control) ||
+	      ieee80211_is_deauth(hdr->frame_control) ||
+	      ieee80211_is_disassoc(hdr->frame_control)) ||
+	    !ieee80211_has_protected(hdr->frame_control))
+		return;
+
+	skb_put_zero(skb, IEEE80211_CCMP_MIC_LEN);
+
+	/*
+	 * Qualcomm's driver leaves the CCMP header of such a frame zeroed for
+	 * WCN3990 firmware to fill in, with its own packet number, when the
+	 * peer has PMF: do the same with the header mac80211 wrote.
+	 */
+	if (ar->hw_params.peer_pmf_support &&
+	    ATH10K_SKB_CB(skb)->ucast_cipher == WLAN_CIPHER_SUITE_CCMP)
+		memset(skb->data + ieee80211_hdrlen(hdr->frame_control), 0,
+		       IEEE80211_CCMP_HDR_LEN);
 }
 
 void ath10k_mgmt_over_wmi_tx_work(struct work_struct *work)
@@ -4285,7 +4298,7 @@ void ath10k_mgmt_over_wmi_tx_work(struct work_struct *work)
 
 		if (test_bit(ATH10K_FW_FEATURE_MGMT_TX_BY_REF,
 			     ar->running_fw->fw_file.fw_features)) {
-			ath10k_mac_mgmt_tx_add_mic_room(skb);
+			ath10k_mac_mgmt_tx_prepare_protected(ar, skb);
 			paddr = dma_map_single(ar->dev, skb->data,
 					       skb->len, DMA_TO_DEVICE);
 			if (dma_mapping_error(ar->dev, paddr)) {

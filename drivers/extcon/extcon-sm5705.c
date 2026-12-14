@@ -21,6 +21,11 @@
  * detected, so that user space, and the battery, know when the tablet is
  * plugged in. Register layout taken from Samsung's SM-T860 kernel
  * (drivers/muic/universal/muic_regmap_sm5705.c).
+ *
+ * With a USB Type-C port controller, the switch is a USB role switch in the
+ * way from the connector to the USB controller, and passes the role on. As
+ * the host, the tablet powers the port: D+/D- go to USB at once, with no
+ * port to detect, as stock does for USB OTG, and the port isn't a supply.
  */
 
 #include <linux/bitfield.h>
@@ -34,7 +39,9 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/power_supply.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/usb/role.h>
 #include <linux/workqueue.h>
 
 #define SM5705_REG_DEVICE_ID		0x01
@@ -96,6 +103,14 @@ struct sm5705_muic {
 	bool rescanned;
 	/* Since the last detach: the port is set up */
 	bool attached;
+	/* With a port controller: the role it gave, and the USB controller's switch */
+	enum usb_role role;
+	struct usb_role_switch *usb_sw;
+	/*
+	 * Since the host role came, until VBUS goes or the device role comes:
+	 * VBUS, the tablet's as a rule, is no port to detect or charge from
+	 */
+	bool host_session;
 };
 
 /* Reading the interrupts clears them */
@@ -231,9 +246,15 @@ static int sm5705_muic_get_property(struct power_supply *psy,
 {
 	struct sm5705_muic *muic = power_supply_get_drvdata(psy);
 
+	int ret;
+
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
-		return sm5705_muic_get_online(muic, &val->intval);
+		/* As the host, the tablet powers the port */
+		ret = sm5705_muic_get_online(muic, &val->intval);
+		if (!ret && READ_ONCE(muic->host_session))
+			val->intval = 0;
+		return ret;
 	case POWER_SUPPLY_PROP_USB_TYPE:
 		return sm5705_muic_get_usb_type(muic, &val->intval);
 	default:
@@ -325,14 +346,26 @@ static void sm5705_muic_update(struct sm5705_muic *muic)
 		online = true;	/* keep USB connected */
 	}
 
-	if (!online) {
+	if (muic->role == USB_ROLE_HOST) {
+		/* The tablet's device, on the tablet's VBUS: nothing to detect */
 		cancel_delayed_work_sync(&muic->attach_work);
 		muic->rescanned = false;
 		muic->attached = false;
+		ret = sm5705_muic_set_path(muic->regmap, SM5705_SW_USB);
+		if (ret)
+			dev_err(muic->dev, "cannot connect USB: %d\n", ret);
+	} else if (!online) {
+		cancel_delayed_work_sync(&muic->attach_work);
+		muic->rescanned = false;
+		muic->attached = false;
+		WRITE_ONCE(muic->host_session, false);
 		ret = sm5705_muic_set_path(muic->regmap, SM5705_SW_OPEN);
 		if (ret)
 			dev_err(muic->dev, "cannot open the switch: %d\n",
 				ret);
+	} else if (muic->host_session) {
+		/* The host's VBUS, until it goes: nothing to detect */
+		cancel_delayed_work_sync(&muic->attach_work);
 	} else if (!sm5705_muic_get_chg_type(muic, &type) && type) {
 		mod_delayed_work(system_dfl_wq, &muic->attach_work, 0);
 	} else {
@@ -385,6 +418,63 @@ static int sm5705_muic_init_irq(struct sm5705_muic *muic, int irq)
 
 	return devm_request_threaded_irq(muic->dev, irq, NULL, sm5705_muic_irq,
 					 IRQF_ONESHOT, "sm5705-muic", muic);
+}
+
+/* The port controller's role: set the switch for it, then pass it on */
+static int sm5705_muic_set_role(struct usb_role_switch *sw, enum usb_role role)
+{
+	struct sm5705_muic *muic = usb_role_switch_get_drvdata(sw);
+
+	mutex_lock(&muic->lock);
+	WRITE_ONCE(muic->role, role);
+	if (role == USB_ROLE_HOST)
+		WRITE_ONCE(muic->host_session, true);
+	else if (role == USB_ROLE_DEVICE)
+		WRITE_ONCE(muic->host_session, false);
+	mutex_unlock(&muic->lock);
+
+	sm5705_muic_update(muic);
+
+	return usb_role_switch_set_role(muic->usb_sw, role);
+}
+
+static void sm5705_muic_put_usb_sw(void *data)
+{
+	usb_role_switch_put(data);
+}
+
+static void sm5705_muic_unregister_role_sw(void *data)
+{
+	usb_role_switch_unregister(data);
+}
+
+/* Between a port controller and the USB controller, as the D+/D- lines are */
+static int sm5705_muic_init_role_sw(struct sm5705_muic *muic)
+{
+	struct usb_role_switch_desc desc = {};
+	struct usb_role_switch *sw;
+	struct device *dev = muic->dev;
+	int ret;
+
+	muic->usb_sw = usb_role_switch_get(dev);
+	if (IS_ERR(muic->usb_sw))
+		return dev_err_probe(dev, PTR_ERR(muic->usb_sw),
+				     "cannot get the USB controller's role switch\n");
+	ret = devm_add_action_or_reset(dev, sm5705_muic_put_usb_sw,
+				       muic->usb_sw);
+	if (ret)
+		return ret;
+
+	desc.fwnode = dev_fwnode(dev);
+	desc.set = sm5705_muic_set_role;
+	desc.driver_data = muic;
+	sw = usb_role_switch_register(dev, &desc);
+	if (IS_ERR(sw))
+		return dev_err_probe(dev, PTR_ERR(sw),
+				     "cannot register the role switch\n");
+
+	return devm_add_action_or_reset(dev, sm5705_muic_unregister_role_sw,
+					sw);
 }
 
 static int sm5705_muic_probe(struct i2c_client *client)
@@ -465,6 +555,9 @@ static int sm5705_muic_probe(struct i2c_client *client)
 				SM5705_CONTROL_MASK_INT);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to enable the interrupt\n");
+
+	if (device_property_present(dev, "usb-role-switch"))
+		return sm5705_muic_init_role_sw(muic);
 
 	return 0;
 }

@@ -197,6 +197,7 @@ config EXTCON_SM5502
 config EXTCON_SM5705
 	tristate "Silicon Mitus SM5705 MUIC USB path support"
 	depends on I2C && POWER_SUPPLY
+	depends on USB_ROLE_SWITCH || !USB_ROLE_SWITCH
 	select REGMAP_I2C
 	help
 	  Say Y here to enable the MUIC block of the Silicon Mitus SM5705
@@ -204,7 +205,9 @@ config EXTCON_SM5705
 	  MUIC switches the D+/D- lines of the USB connector, and USB has
 	  no data lines until this driver connects them to the USB PHY.
 	  It also reports the USB port as a power supply: whether a cable
-	  is plugged in, and the kind of port it leads to.
+	  is plugged in, and the kind of port it leads to. With a USB
+	  Type-C port controller, it passes the USB role on to the USB
+	  controller.
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called extcon-sm5705.

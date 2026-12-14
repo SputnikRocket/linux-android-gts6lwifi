@@ -22,11 +22,16 @@
  * regions). It checks every 30 seconds while plugged in, waking the system
  * from suspend for it. It turns the charging off with the charge enable
  * pin.
+ *
+ * The charger also powers the USB port, for USB OTG: it then runs as a
+ * boost converter from the battery. The driver registers this as the
+ * port's VBUS regulator, with Samsung's settings: 5.1 V, up to 1.5 A.
  */
 
 #include <linux/alarmtimer.h>
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/iio/consumer.h>
@@ -38,6 +43,7 @@
 #include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
+#include <linux/regulator/driver.h>
 #include <linux/workqueue.h>
 
 #define SM5705_REG_STATUS1		0x08
@@ -54,6 +60,9 @@
 #define SM5705_REG_STATUS4		0x0b
 #define SM5705_REG_CNTL			0x0c
 #define SM5705_CNTL_OPMODE		GENMASK(2, 0)
+#define SM5705_OPMODE_SUSPEND		0
+#define SM5705_OPMODE_CHG_ON		5
+#define SM5705_OPMODE_USB_OTG		7
 #define SM5705_REG_VBUSCNTL		0x0d
 #define SM5705_VBUSCNTL_LIMIT		GENMASK(6, 0)	/* 100 mA + 25 mA steps */
 #define SM5705_REG_CHGCNTL1		0x0f
@@ -65,10 +74,18 @@
 #define SM5705_CHGCNTL4_BATREG		GENMASK(5, 0)
 #define SM5705_REG_CHGCNTL5		0x13
 #define SM5705_CHGCNTL5_TOPOFF		GENMASK(3, 0)	/* 100 mA + 25 mA steps */
+#define SM5705_REG_CHGCNTL6		0x14
+#define SM5705_CHGCNTL6_OTG_CURRENT	GENMASK(3, 2)
+#define SM5705_OTG_CURRENT_500MA	0
+#define SM5705_OTG_CURRENT_1500MA	3
 #define SM5705_REG_CHGCNTL7		0x15
 #define SM5705_CHGCNTL7_AICLTH		GENMASK(7, 6)	/* 4.5 V + 0.1 V steps */
 #define SM5705_CHGCNTL7_AICLEN		BIT(5)
 #define SM5705_REG_CHGCNTL8		0x16
+#define SM5705_REG_FLEDCNTL6		0x20
+#define SM5705_FLEDCNTL6_BSTOUT		GENMASK(3, 0)	/* 4.0 V + 0.1 V steps */
+#define SM5705_BSTOUT_4500MV		0x5
+#define SM5705_BSTOUT_5100MV		0xb
 #define SM5705_REG_DEVICEID		0x37
 
 #define SM5705_LIMIT_MIN_MA		100
@@ -130,6 +147,7 @@ struct sm5705_chg {
 	enum sm5705_chg_zone zone;	/* the temperature region set for */
 	bool charging_set;	/* the charging was set for usb_type and zone */
 	bool stopping;		/* no more updates */
+	unsigned int opmode;	/* the operating mode before USB OTG */
 };
 
 static unsigned int sm5705_chg_limit_ma(int usb_type)
@@ -596,6 +614,94 @@ static const struct power_supply_desc sm5705_chg_desc = {
 	.external_power_changed = sm5705_chg_external_power_changed,
 };
 
+/* As Samsung's: the boost at 5.1 V and up to 1.5 A, then the charger's mode */
+static int sm5705_otg_enable(struct regulator_dev *rdev)
+{
+	struct sm5705_chg *chg = rdev_get_drvdata(rdev);
+	unsigned int val;
+	int ret;
+
+	ret = regmap_read(chg->regmap, SM5705_REG_CNTL, &val);
+	if (ret)
+		return ret;
+	chg->opmode = FIELD_GET(SM5705_CNTL_OPMODE, val);
+	if (chg->opmode == SM5705_OPMODE_USB_OTG)
+		chg->opmode = SM5705_OPMODE_CHG_ON;
+
+	ret = regmap_update_bits(chg->regmap, SM5705_REG_FLEDCNTL6,
+				 SM5705_FLEDCNTL6_BSTOUT, SM5705_BSTOUT_5100MV);
+	if (!ret)
+		ret = regmap_update_bits(chg->regmap, SM5705_REG_CHGCNTL6,
+					 SM5705_CHGCNTL6_OTG_CURRENT,
+					 FIELD_PREP(SM5705_CHGCNTL6_OTG_CURRENT,
+						    SM5705_OTG_CURRENT_1500MA));
+	if (!ret)
+		ret = regmap_update_bits(chg->regmap, SM5705_REG_CNTL,
+					 SM5705_CNTL_OPMODE,
+					 SM5705_OPMODE_USB_OTG);
+	return ret;
+}
+
+/*
+ * As Samsung's: from USB OTG, a tenth of a second suspended for the
+ * battery's regulation to settle, then the mode before, and the boost's
+ * settings for charging
+ */
+static int sm5705_otg_disable(struct regulator_dev *rdev)
+{
+	struct sm5705_chg *chg = rdev_get_drvdata(rdev);
+	int ret;
+
+	ret = regmap_update_bits(chg->regmap, SM5705_REG_CNTL,
+				 SM5705_CNTL_OPMODE, SM5705_OPMODE_SUSPEND);
+	if (ret)
+		return ret;
+	msleep(100);
+
+	ret = regmap_update_bits(chg->regmap, SM5705_REG_CNTL,
+				 SM5705_CNTL_OPMODE,
+				 chg->opmode ?: SM5705_OPMODE_CHG_ON);
+	if (!ret)
+		ret = regmap_update_bits(chg->regmap, SM5705_REG_CHGCNTL6,
+					 SM5705_CHGCNTL6_OTG_CURRENT,
+					 FIELD_PREP(SM5705_CHGCNTL6_OTG_CURRENT,
+						    SM5705_OTG_CURRENT_500MA));
+	if (!ret)
+		ret = regmap_update_bits(chg->regmap, SM5705_REG_FLEDCNTL6,
+					 SM5705_FLEDCNTL6_BSTOUT,
+					 SM5705_BSTOUT_4500MV);
+	return ret;
+}
+
+static int sm5705_otg_is_enabled(struct regulator_dev *rdev)
+{
+	struct sm5705_chg *chg = rdev_get_drvdata(rdev);
+	unsigned int val;
+	int ret;
+
+	ret = regmap_read(chg->regmap, SM5705_REG_CNTL, &val);
+	if (ret)
+		return ret;
+
+	return FIELD_GET(SM5705_CNTL_OPMODE, val) == SM5705_OPMODE_USB_OTG;
+}
+
+static const struct regulator_ops sm5705_otg_ops = {
+	.enable = sm5705_otg_enable,
+	.disable = sm5705_otg_disable,
+	.is_enabled = sm5705_otg_is_enabled,
+};
+
+static const struct regulator_desc sm5705_otg_desc = {
+	.name = "usb-otg-vbus",
+	.of_match = "usb-otg-vbus",
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.ops = &sm5705_otg_ops,
+	.fixed_uV = 5100000,
+	.n_voltages = 1,
+};
+
 static const struct regmap_config sm5705_chg_regmap_config = {
 	.reg_bits = 8,
 	.val_bits = 8,
@@ -621,7 +727,9 @@ static void sm5705_chg_stop(void *data)
 static int sm5705_chg_probe(struct i2c_client *client)
 {
 	struct power_supply_config psy_cfg = {};
+	struct regulator_config rcfg = {};
 	struct device *dev = &client->dev;
+	struct regulator_dev *otg;
 	struct sm5705_chg *chg;
 	u8 regs[SM5705_REG_CHGCNTL8 - SM5705_REG_STATUS1 + 1];
 	unsigned int id;
@@ -718,6 +826,14 @@ static int sm5705_chg_probe(struct i2c_client *client)
 	ret = devm_add_action_or_reset(dev, sm5705_chg_stop, chg);
 	if (ret)
 		return ret;
+
+	rcfg.dev = dev;
+	rcfg.driver_data = chg;
+	rcfg.regmap = chg->regmap;
+	otg = devm_regulator_register(dev, &sm5705_otg_desc, &rcfg);
+	if (IS_ERR(otg))
+		return dev_err_probe(dev, PTR_ERR(otg),
+				     "cannot register the USB OTG regulator\n");
 
 	sm5705_chg_queue_update(chg);
 

@@ -23,8 +23,8 @@ The tablet boots Android 17 (AOSP).
 | USB | USB 2.0 device mode (adb, MTP); see [USB](#usb) |
 | Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. The high brightness mode (to 500 nits in bright light), new, still has to be tested on the tablet. White bars at every boot and on the off-mode charger (X5 to X9), between the bootloader's image and the first console text (X6's video): the panel driver's first power-on held the bootloader's panel in reset, still lit, for over a second. From CI run 86 it goes from the bootloader's panel straight into the power sequence, without powering it off. The off-mode charger's screen worked on some boots, and froze on the bars on others (X9); see [Display](#display). The console's text after them was slightly blue (X8, X9): the panel's nominal gamma, until Android sets the brightness |
 | GPU: Adreno 640 | Works (upstream Mesa's freedreno and turnip in userspace), with read faults (source CCU) and hangs in some apps (X5 to X8, also with UBWC off and with the UI on Vulkan). The UBWC settings for the GPU and the display (highest bank bit 15, UBWC 3.0) and the memory interconnect's bus widths match stock's. The GPU voted for no DDR bandwidth (the A640's GMU has no bandwidth table): from CI run 84 each operating point votes the DDR rate stock's does at that clock (X9's samples, 5 s apart, all found the vote at 0, as the GPU drops it whenever it idles; meanwhile the interconnects run at full bandwidth, see [Video codecs](#video-codecs)). X9: fewer faults (about one every 8 s), one glitchy app. Its clocks and speed bins are stock's (585 MHz at most on this tablet). Media codecs need the DMA-BUF system heap (CI run 83) |
-| Video encoder and decoder: Venus (IRIS1) | SM8150 support in the Venus driver from CI run 84, with stock's clock rates, pipes and limits. It never probed in X9, as the video clock controller wasn't built: built in from CI run 86; see [Video codecs](#video-codecs) |
-| Touchscreen: STM FTS1BA90A | Works, 10 fingers. Right after boot it often sensed nothing (X4 to X9; in X9 after every boot) until the screen had gone off and on. From CI run 86 the controller is calibrated each time it starts, as stock's driver does at probe. From CI run 88 it follows the panel, off with it, and wakes the tablet on a double tap, as stock's does; see [Touchscreen](#touchscreen) |
+| Video encoder and decoder: Venus (IRIS1) | SM8150 support in the Venus driver from CI run 84, with stock's clock rates, pipes and limits. It never probed in X9, as the video clock controller wasn't built: built in from CI run 86. In X10 it probed, but the decoders couldn't start (Venus refused an early format query the V4L2 decoder interface allows): answered from CI run 92, to be tested; see [Video codecs](#video-codecs) |
+| Touchscreen: STM FTS1BA90A | Works, 10 fingers. Right after boot it often sensed nothing (X4 to X10; in X9 after every boot, in X10 four boots of five) until the screen had gone off and on; from CI run 92 the driver starts the controller again when the panel restarted under it unnoticed, to be tested. From CI run 86 the controller is calibrated each time it starts, as stock's driver does at probe. From CI run 88 it follows the panel, off with it, and wakes the tablet on a double tap, as stock's does; see [Touchscreen](#touchscreen) |
 | Power and volume keys, cover hall sensor | Work |
 | ADSP, CDSP, SLPI, modem | Start; see [Remote processors](#remote-processors). The modem's restart 40 s after some boots is fixed from CI run 77 (see [Modem restarts](#modem-restarts)) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot on 2.4 and 5 GHz, Wi-Fi Direct work. The WLAN firmware crashed on some disconnects from a WPA3 5 GHz access point; the fixes (see [Wi-Fi](#wi-fi)) still have to be tested on the tablet |
@@ -338,7 +338,16 @@ initializes the panel again after the touchscreen's probe, which may make
 a probe-time calibration stale, and the panel's power cycle seems to make
 the controller calibrate itself. From CI run 86 the driver calibrates each
 time the controller starts, waiting for it up to stock's 10 s, and the
-panel driver no longer powers the panel off at its first power-on.
+panel driver no longer powers the panel off at its first power-on. That
+didn't end it either (X10: four boots of five). X10 showed the controller
+working in its low power mode on those boots (a double tap woke the
+tablet) and sensing again once the screen had gone off and on, as before.
+The panel's off and on each queue an update of the controller, and one
+run of the work may handle both: it then sees the panel on, as it was,
+and leaves the controller scanning, though the panel restarted under it.
+From CI run 92 the driver notes when the panel goes off, and starts the
+controller again when an update finds the panel on again with the
+controller still scanning (logged as "panel restarted: starting again").
 
 Double tap to wake (from CI run 88): the touchscreen follows the panel
 (`panel` in the DT, the DRM panel follower), as Android keeps the input
@@ -396,11 +405,24 @@ AOSP tree's power HAL sets `power/wakeup` from Android's "Tap to wake".
   linux-wireless are applied as `FROMLIST:` commits: the PMF peer flag, no
   vdev down for a station vdev that isn't up, a vdev down after a failed
   connection attempt, and no quiet mode (a known firmware crash, sent when
-  thermal throttling changes). Whether they end the crash is to be tested.
-  `ath10k_core`'s `skip_flush_peer`, `skip_flush_htt`, `skip_disassoc_txbf`
-  and `skip_ps_setup` parameters (in `/sys/module/ath10k_core/parameters/`)
-  each skip one of the commands sent around a disconnect, for the case where
-  it doesn't. They are temporary.
+  thermal throttling changes). They didn't end it: in X10 the firmware
+  crashed on 9 of 10 disconnects from that access point, each time about
+  10 ms after ath10k gave it the protected deauthentication, and three
+  times on stopping a WPA3 hotspot, which deauthenticates its stations with
+  protected frames too; none of the `skip_*` switches below helped. So the
+  trigger is the protected frame. Qualcomm's driver (qcacld-3.0, its
+  `wma_tx_packet()`) sends such a frame to a PMF peer with its CCMP header
+  and MIC zeroed, "firmware shall fill this"; mac80211 writes the header
+  itself (`IEEE80211_KEY_FLAG_GENERATE_IV_MGMT`), and ath10k added the MIC's
+  room only after mapping the frame for the firmware, eight bytes short.
+  From CI run 92 the room is added, zeroed, before the mapping, and on
+  WCN3990 the header mac80211 wrote is zeroed for the firmware, as
+  Qualcomm's driver has it. Whether that ends the crash is to be tested.
+  `ath10k_core`'s parameters (in `/sys/module/ath10k_core/parameters/`),
+  all temporary: `skip_flush_peer`, `skip_flush_htt`, `skip_disassoc_txbf`
+  and `skip_ps_setup` each skip one of the commands sent around a
+  disconnect; `mgmt_host_iv` sends mac80211's CCMP header again, and
+  `no_peer_pmf` stops setting the PMF peer flag, to compare.
 * A 5 GHz hotspot needs Android to set the access point's country, through
   a vendor Wi-Fi HAL this device doesn't have; 2.4 GHz works.
 
@@ -628,6 +650,16 @@ tables, which stay within it. The firmware (PAS ID 9) is Samsung-signed,
 `/vendor` is mounted. In X9 it never probed: the video clock controller,
 one of its suppliers, had no driver (`CONFIG_SM_VIDEOCC_8150` was off in
 the config fragment). It is built in from CI run 86.
+
+In X10 it probed, but no decoder started: Android's V4L2 Codec2 decoder
+sets up the decoded frames' queue (CAPTURE) before the stream's header,
+with one buffer at the smallest size, and reads its format back, which
+Venus refused (`-EINVAL`) until the header was parsed, for a client
+waiting for the source change event. The V4L2 decoder interface says
+those calls succeed then, with values that aren't the stream's yet: from
+CI run 92 Venus returns the format set. ("error reading F/W version" at
+probe is the driver not parsing this firmware's version string, which
+only matters for features newer firmware versions gate.)
 
 While devices still wait for a driver (the camera clock controller, with
 no camera support yet, and until it loads the video codec), the clock and

@@ -56,9 +56,13 @@
  * panel's high brightness mode, in 8 steps from 378 to 500 nits from level
  * 268 (ana38401_hbm_levels). Stock's framework starts at level 125, 162
  * nits, and goes above 255 only in bright light.
+ *
+ * Until the system sets a level, the panel takes the top of the normal
+ * range, 255: 360 nits, the brightest gamma short of the high brightness
+ * mode, from its first power-on in the kernel.
  */
 #define AMSA05RB06_BL_MAX	ANA38401_HBM_PLATFORM_MAX
-#define AMSA05RB06_BL_DEFAULT	125
+#define AMSA05RB06_BL_DEFAULT	255
 
 /*
  * Until the panel's calibration has been read (or if it can't be), the

@@ -20,7 +20,7 @@ The tablet boots Android 17 (AOSP).
 |---|---|
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works |
 | UFS (system, vendor, data), microSD | Works |
-| USB | USB 2.0 device mode works (adb, MTP). New from CI run 98, to be tested: USB-C with the S2MM005 Type-C and PD controller, USB 3, host mode (OTG, with VBUS from the charger) and DisplayPort out; see [USB](#usb) |
+| USB | USB 2.0 device mode works (adb, MTP). New from CI run 100, to be tested: USB-C with the S2MM005 Type-C and PD controller, USB 3, host mode (OTG, with VBUS from the charger) and DisplayPort out; see [USB](#usb) |
 | Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. The high brightness mode (to 500 nits in bright light), new, still has to be tested on the tablet. White bars at every boot and on the off-mode charger (X5 to X9), between the bootloader's image and the first console text (X6's video): the panel driver's first power-on held the bootloader's panel in reset, still lit, for over a second. From CI run 86 it goes from the bootloader's panel straight into the power sequence, without powering it off. The off-mode charger's screen worked on some boots, and froze on the bars on others (X9); see [Display](#display). The console's text after them was slightly blue (X8, X9): the panel's nominal gamma, until Android sets the brightness. X10 traced the bars to the DPU's IOMMU taking over the bootloader's still running refresh: from CI run 94 the refresh is stopped first, with simpledrm's last frame on the panel, to be tested |
 | GPU: Adreno 640 | Works (upstream Mesa's freedreno and turnip in userspace), with read faults (source CCU) and hangs in some apps (X5 to X8, also with UBWC off and with the UI on Vulkan). The UBWC settings for the GPU and the display (highest bank bit 15, UBWC 3.0) and the memory interconnect's bus widths match stock's. The GPU voted for no DDR bandwidth (the A640's GMU has no bandwidth table): from CI run 84 each operating point votes the DDR rate stock's does at that clock (X9's samples, 5 s apart, all found the vote at 0, as the GPU drops it whenever it idles; meanwhile the interconnects run at full bandwidth, see [Video codecs](#video-codecs)). X9: fewer faults (about one every 8 s), one glitchy app. Its clocks and speed bins are stock's (585 MHz at most on this tablet). Media codecs need the DMA-BUF system heap (CI run 83) |
 | Video encoder and decoder: Venus (IRIS1) | SM8150 support in the Venus driver from CI run 84, with stock's clock rates, pipes and limits. It never probed in X9, as the video clock controller wasn't built: built in from CI run 86. In X10 it probed, but the decoders couldn't start (Venus refused an early format query the V4L2 decoder interface allows): answered from CI run 92, to be tested; see [Video codecs](#video-codecs) |
@@ -244,7 +244,7 @@ The USB-C port's orientation, roles, power delivery and DisplayPort
 alternate mode are the S2MM005's (I2C 0x33 on `i2c15`, interrupt on GPIO
 123), which runs them in its own firmware; `s2mm005` follows it, with the
 register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
-`ccic_alternate.c`). New from CI run 98, to be tested:
+`ccic_alternate.c`). New from CI run 100, to be tested:
 
 * Roles as stock has them: attached as a source, the tablet is the USB
   host and turns VBUS on (the SM5705 charger's boost, 5.1 V, up to 1.5 A,

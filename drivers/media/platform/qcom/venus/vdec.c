@@ -250,11 +250,10 @@ static int vdec_check_src_change(struct venus_inst *inst)
 {
 	int ret;
 
-	if (inst->subscriptions & V4L2_EVENT_SOURCE_CHANGE &&
-	    inst->codec_state == VENUS_DEC_STATE_INIT &&
-	    !inst->reconfig)
-		return -EINVAL;
-
+	/*
+	 * Before the source change event, the format is the one the client
+	 * set, or the default: the stream's isn't known yet.
+	 */
 	if (inst->subscriptions & V4L2_EVENT_SOURCE_CHANGE)
 		return 0;
 

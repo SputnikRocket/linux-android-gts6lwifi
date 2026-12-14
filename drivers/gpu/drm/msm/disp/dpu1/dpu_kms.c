@@ -10,6 +10,7 @@
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 
 #include <linux/debugfs.h>
+#include <linux/delay.h>
 #include <linux/dma-buf.h>
 #include <linux/of_irq.h>
 #include <linux/pm_opp.h>
@@ -1135,6 +1136,49 @@ unsigned long dpu_kms_get_clk_rate(struct dpu_kms *dpu_kms, char *clock_name)
 
 #define	DPU_PERF_DEFAULT_MAX_CORE_CLK_RATE	412500000
 
+/* Two frames at 60 Hz */
+#define DPU_BOOT_REFRESH_SETTLE_MS	34
+
+/*
+ * A bootloader may leave a command mode panel refreshed from its splash
+ * framebuffer (autorefresh), which simpledrm then draws into. Once the
+ * DPU's IOMMU address space is attached, those fetches fault, and the panel
+ * is sent garbage until the first commit sets the pipes up again. Let the
+ * framebuffer's last contents reach the panel, then stop autorefresh and
+ * let the transfer in progress end: the panel then holds that frame in its
+ * own memory until the driver drives it.
+ */
+static bool dpu_kms_boot_autorefresh(struct dpu_kms *dpu_kms, bool stop)
+{
+	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
+	bool on = false;
+	unsigned int i;
+
+	if (cat->mdss_ver->core_major_ver >= 5) {
+		for (i = 0; i < cat->intf_count; i++)
+			on |= dpu_hw_intf_boot_autorefresh(&cat->intf[i],
+							   dpu_kms->mmio, stop);
+	} else {
+		for (i = 0; i < cat->pingpong_count; i++)
+			on |= dpu_hw_pingpong_boot_autorefresh(&cat->pingpong[i],
+							       dpu_kms->mmio, stop);
+	}
+
+	return on;
+}
+
+static void dpu_kms_stop_boot_autorefresh(struct dpu_kms *dpu_kms)
+{
+	if (!dpu_kms_boot_autorefresh(dpu_kms, false))
+		return;
+
+	msleep(DPU_BOOT_REFRESH_SETTLE_MS);
+	dpu_kms_boot_autorefresh(dpu_kms, true);
+	msleep(DPU_BOOT_REFRESH_SETTLE_MS);
+
+	drm_info(dpu_kms->dev, "stopped the bootloader's autorefresh\n");
+}
+
 static int dpu_kms_hw_init(struct msm_kms *kms)
 {
 	struct dpu_kms *dpu_kms;
@@ -1173,6 +1217,9 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
 		rc = -EINVAL;
 		goto err_pm_put;
 	}
+
+	/* Before the IOMMU address space replaces the bootloader's */
+	dpu_kms_stop_boot_autorefresh(dpu_kms);
 
 	/*
 	 * Now we need to read the HW catalog and initialize resources such as

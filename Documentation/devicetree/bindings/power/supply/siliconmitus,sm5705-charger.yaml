@@ -16,7 +16,8 @@ description:
   it, up to a charge current and a charge voltage. The PMIC's MUIC, which
   tells the port's type, is its supply. The charger has no input for the
   battery's thermistor, so the charging follows the battery's temperature
-  only with a thermistor channel given here.
+  only with a thermistor channel given here. The charger also powers the
+  USB port, for USB OTG, as a boost converter from the battery.
 
 allOf:
   - $ref: power-supply.yaml#
@@ -48,6 +49,12 @@ properties:
     maxItems: 1
     description: The charger's charge enable input (nCHGEN)
 
+  usb-otg-vbus:
+    type: object
+    $ref: /schemas/regulator/regulator.yaml#
+    unevaluatedProperties: false
+    description: The boost converter that powers the USB port's VBUS
+
 dependencies:
   io-channels: [ monitored-battery ]
 
@@ -74,5 +81,9 @@ examples:
             io-channels = <&adc 0x4d>;
             io-channel-names = "temp";
             charge-enable-gpios = <&tlmm 143 GPIO_ACTIVE_LOW>;
+
+            otg_vbus: usb-otg-vbus {
+                regulator-name = "usb_otg_vbus";
+            };
         };
     };

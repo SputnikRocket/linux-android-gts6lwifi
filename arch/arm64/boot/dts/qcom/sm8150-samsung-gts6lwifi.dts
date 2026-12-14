@@ -169,6 +169,22 @@
 		pinctrl-names = "default";
 	};
 
+	/* The USB-C redriver's 1.8 V: an LDO, which a GPIO turns on */
+	redriver_vdd: redriver-vdd-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "redriver_vdd";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+
+		gpio = <&tlmm 97 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		/* Stock waits a second; the redriver answers well before */
+		startup-delay-us = <100000>;
+
+		pinctrl-0 = <&redriver_en>;
+		pinctrl-names = "default";
+	};
+
 	vph_pwr: vph-pwr-regulator {
 		compatible = "regulator-fixed";
 		regulator-name = "vph_pwr";
@@ -666,6 +682,13 @@
 			regulator-max-microvolt = <3304000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
+
+		/* The USB 3 and DisplayPort PHY's core, as on stock */
+		vreg_l18a_0p8: ldo18 {
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <912000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
 	};
 
 	regulators-1 {
@@ -784,6 +807,10 @@
 };
 
 &gpi_dma0 {
+	status = "okay";
+};
+
+&gpi_dma1 {
 	status = "okay";
 };
 
@@ -907,7 +934,11 @@
 
 	status = "okay";
 
-	/* USB D+/D- switch: USB has no data lines until this connects them */
+	/*
+	 * USB D+/D- switch: USB has no data lines until this connects them.
+	 * It sits between the connector and the USB controller, so the USB
+	 * role goes through it.
+	 */
 	muic: extcon@25 {
 		compatible = "siliconmitus,sm5705-muic";
 		reg = <0x25>;
@@ -915,6 +946,29 @@
 		interrupts-extended = <&tlmm 122 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-0 = <&muic_int_n>;
 		pinctrl-names = "default";
+
+		usb-role-switch;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				muic_con_hs: endpoint {
+					remote-endpoint = <&typec_con_hs>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				muic_usb_hs: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs>;
+				};
+			};
+		};
 	};
 
 	/* The rest of the SM5705: its charger, at the PMIC's address */
@@ -931,6 +985,49 @@
 		power-supplies = <&muic>;
 
 		monitored-battery = <&battery>;
+
+		/* USB OTG: the charger's boost powers the port */
+		otg_vbus: usb-otg-vbus {
+			regulator-name = "usb_otg_vbus";
+		};
+	};
+};
+
+/* The USB-C redriver, on the SuperSpeed and DisplayPort AUX lines */
+&i2c10 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	typec-mux@1a {
+		compatible = "nxp,ptn36502";
+		reg = <0x1a>;
+
+		vdd18-supply = <&redriver_vdd>;
+
+		orientation-switch;
+		retimer-switch;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				redriver_con_ss: endpoint {
+					remote-endpoint = <&typec_con_ss>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				redriver_phy_ss: endpoint {
+					remote-endpoint = <&usb_1_qmpphy_out>;
+				};
+			};
+		};
 	};
 };
 
@@ -959,6 +1056,56 @@
 		power-supplies = <&muic>;
 
 		monitored-battery = <&battery>;
+	};
+};
+
+/* The USB Type-C and Power Delivery controller */
+&i2c15 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	typec@33 {
+		compatible = "samsung,s2mm005";
+		reg = <0x33>;
+
+		interrupts-extended = <&tlmm 123 IRQ_TYPE_EDGE_FALLING>;
+		pinctrl-0 = <&typec_int_n>, <&typec_cc_dir>;
+		pinctrl-names = "default";
+
+		/* High for CC1, as stock reads it ("cc-dir-inv") */
+		orientation-gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
+
+		vbus-supply = <&otg_vbus>;
+
+		connector {
+			compatible = "usb-c-connector";
+			label = "USB-C";
+			power-role = "dual";
+			data-role = "dual";
+			try-power-role = "sink";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					typec_con_hs: endpoint {
+						remote-endpoint = <&muic_con_hs>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+
+					typec_con_ss: endpoint {
+						remote-endpoint = <&redriver_con_ss>;
+					};
+				};
+			};
+		};
 	};
 };
 
@@ -995,6 +1142,15 @@
 
 &mdss {
 	status = "okay";
+};
+
+/* DisplayPort out over USB-C: two lanes, as on the SM8150 reference boards */
+&mdss_dp {
+	status = "okay";
+};
+
+&mdss_dp_out {
+	data-lanes = <0 1>;
 };
 
 /*
@@ -1389,6 +1545,47 @@
 		bias-disable;
 	};
 
+	/*
+	 * The DisplayPort AUX lines' switch. The redriver crosses AUX over for
+	 * a reversed plug itself, so the switch stays straight through, and
+	 * on, as stock has it with its redriver; outside DisplayPort modes the
+	 * redriver keeps AUX apart from the SBU lines.
+	 */
+	dp-aux-en-hog {
+		gpio-hog;
+		gpios = <66 GPIO_ACTIVE_LOW>;
+		output-high;
+		line-name = "dp-aux-en";
+	};
+
+	dp-aux-sel-hog {
+		gpio-hog;
+		gpios = <67 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "dp-aux-sel";
+	};
+
+	redriver_en: redriver-en-state {
+		pins = "gpio97";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	typec_cc_dir: typec-cc-dir-state {
+		pins = "gpio38";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	typec_int_n: typec-int-n-state {
+		pins = "gpio123";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	ts_int_n: ts-int-n-state {
 		pins = "gpio87";
 		function = "gpio";
@@ -1566,21 +1763,22 @@
 	status = "okay";
 };
 
-/*
- * USB-C orientation and roles are handled by the S2MM005 PD controller,
- * which has no mainline driver, so run the port as a USB 2.0 device only.
- */
 &usb_1 {
-	qcom,select-utmi-as-pipe-clk;
-
 	status = "okay";
 };
 
+/*
+ * The S2MM005 gives the role, through the D+/D- switch. Until it does,
+ * the port is a device, as before it had a driver.
+ */
 &usb_1_dwc3 {
-	dr_mode = "peripheral";
-	maximum-speed = "high-speed";
-	phys = <&usb_1_hsphy>;
-	phy-names = "usb2-phy";
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+};
+
+&usb_1_dwc3_hs {
+	remote-endpoint = <&muic_usb_hs>;
 };
 
 &usb_1_hsphy {
@@ -1589,6 +1787,21 @@
 	vdda33-supply = <&vreg_l2a_3p1>;
 
 	status = "okay";
+};
+
+/* USB 3 and DisplayPort, behind the redriver, which forwards the switching */
+&usb_1_qmpphy {
+	vdda-phy-supply = <&vreg_l18a_0p8>;
+	vdda-pll-supply = <&vreg_l3c_1p2>;
+
+	mode-switch;
+	orientation-switch;
+
+	status = "okay";
+};
+
+&usb_1_qmpphy_out {
+	remote-endpoint = <&redriver_phy_ss>;
 };
 
 /* Samsung-signed, as the GPU's zap shader: from the tablet */

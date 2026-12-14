@@ -20,7 +20,7 @@ The tablet boots Android 17 (AOSP).
 |---|---|
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works |
 | UFS (system, vendor, data), microSD | Works |
-| USB | USB 2.0 device mode (adb, MTP); see [USB](#usb) |
+| USB | USB 2.0 device mode works (adb, MTP). New from CI run 98, to be tested: USB-C with the S2MM005 Type-C and PD controller, USB 3, host mode (OTG, with VBUS from the charger) and DisplayPort out; see [USB](#usb) |
 | Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. The high brightness mode (to 500 nits in bright light), new, still has to be tested on the tablet. White bars at every boot and on the off-mode charger (X5 to X9), between the bootloader's image and the first console text (X6's video): the panel driver's first power-on held the bootloader's panel in reset, still lit, for over a second. From CI run 86 it goes from the bootloader's panel straight into the power sequence, without powering it off. The off-mode charger's screen worked on some boots, and froze on the bars on others (X9); see [Display](#display). The console's text after them was slightly blue (X8, X9): the panel's nominal gamma, until Android sets the brightness. X10 traced the bars to the DPU's IOMMU taking over the bootloader's still running refresh: from CI run 94 the refresh is stopped first, with simpledrm's last frame on the panel, to be tested |
 | GPU: Adreno 640 | Works (upstream Mesa's freedreno and turnip in userspace), with read faults (source CCU) and hangs in some apps (X5 to X8, also with UBWC off and with the UI on Vulkan). The UBWC settings for the GPU and the display (highest bank bit 15, UBWC 3.0) and the memory interconnect's bus widths match stock's. The GPU voted for no DDR bandwidth (the A640's GMU has no bandwidth table): from CI run 84 each operating point votes the DDR rate stock's does at that clock (X9's samples, 5 s apart, all found the vote at 0, as the GPU drops it whenever it idles; meanwhile the interconnects run at full bandwidth, see [Video codecs](#video-codecs)). X9: fewer faults (about one every 8 s), one glitchy app. Its clocks and speed bins are stock's (585 MHz at most on this tablet). Media codecs need the DMA-BUF system heap (CI run 83) |
 | Video encoder and decoder: Venus (IRIS1) | SM8150 support in the Venus driver from CI run 84, with stock's clock rates, pipes and limits. It never probed in X9, as the video clock controller wasn't built: built in from CI run 86. In X10 it probed, but the decoders couldn't start (Venus refused an early format query the V4L2 decoder interface allows): answered from CI run 92, to be tested; see [Video codecs](#video-codecs) |
@@ -36,7 +36,7 @@ The tablet boots Android 17 (AOSP).
 | Cameras: S5K3M5, S5K5E9, S5K4HA | Not yet; see [Cameras](#cameras) |
 | Vibrator | Works (`regulator-haptic`); see [Vibrator](#vibrator) |
 | Microphones: two, on a CS48L33 codec | New, still to be tested on the tablet: mainline's CS48L32 driver, which now takes the CS48L33, on Quinary MI2S; see [Speakers](#speakers) |
-| S Pen (Wacom W90xx), USB-C/PD (S2MM005), grip sensors, pogo keyboard | Not yet: no mainline drivers |
+| S Pen (Wacom W90xx), grip sensors, pogo keyboard | Not yet: no mainline drivers |
 
 ## What is in the tree
 
@@ -51,8 +51,9 @@ at commit `1836b19cdc0a` (7.3.0). The commits on top of it are the port:
 | `arch/arm64/configs/gts6lwifi.config` | The config, on top of `gki_defconfig` |
 | `drivers/gpu/drm/panel/panel-samsung-amsa05rb06-*` | The panel driver, and Samsung's smart dimming |
 | `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver |
-| `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC, which connects USB's data lines |
-| `drivers/power/supply/sm5705_fuel_gauge.c`, `sm5705_charger.c` | The SM5705's fuel gauge and charger |
+| `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC, which connects USB's data lines, and passes the USB role on |
+| `drivers/usb/typec/s2mm005.c` | The S2MM005 USB Type-C and PD controller |
+| `drivers/power/supply/sm5705_fuel_gauge.c`, `sm5705_charger.c` | The SM5705's fuel gauge and charger, whose boost powers the USB port for OTG |
 | `drivers/power/supply/power_supply_core.c` | The battery's charging past its alert temperatures, from the device tree |
 | `drivers/media/platform/qcom/venus/` | SM8150's video encoder and decoder (IRIS1) |
 | `arch/arm64/boot/dts/qcom/sm8150.dtsi`, `sound/soc/qcom/sm8250.c` | SM8150's audio DSP services (APR); TDM speakers on the SM8250 machine driver, which now also takes SM8150, and Quinary MI2S capture with a CS48L32-family codec's clocks |
@@ -64,7 +65,7 @@ at commit `1836b19cdc0a` (7.3.0). The commits on top of it are the port:
 | `drivers/misc/gts6lwifi-diag.c` | Boot diagnostics, for diagnostic builds only (see [Debugging](#debugging)) |
 | `drivers/net/wireless/ath/ath10k/` | WCN3990-family fixes posted to linux-wireless (`FROMLIST:`), and temporary switches to find what crashes the WLAN firmware on a disconnect |
 | `drivers/usb/gadget/` | For the USB serial console of diagnostic builds |
-| `Documentation/devicetree/bindings/` | Bindings for the panel, touchscreen, MUIC, fuel gauge, charger, SM8150's Venus, the battery's alert-temperature charging, the board's compatible, the DSI property and the SM8150 sound card |
+| `Documentation/devicetree/bindings/` | Bindings for the panel, touchscreen, MUIC, fuel gauge, charger, S2MM005, SM8150's Venus, the battery's alert-temperature charging, the board's compatible, the DSI property and the SM8150 sound card |
 | `.github/` | The CI build |
 
 The new drivers, bindings and device trees pass `checkpatch.pl --strict`,
@@ -237,9 +238,48 @@ interrupt on GPIO 122), which the stock kernel disconnects at shutdown:
 without `extcon-sm5705`, which connects them, USB never enumerates. As on
 stock, the driver keeps the switch in manual mode, open while unplugged so
 that the MUIC can detect the next port (BC1.2), and connects USB once it
-has (see [Battery and charging](#battery-and-charging)). Orientation, roles and power delivery
-are the S2MM005's, which has no mainline driver, so the port is USB 2.0,
-device mode only.
+has (see [Battery and charging](#battery-and-charging)).
+
+The USB-C port's orientation, roles, power delivery and DisplayPort
+alternate mode are the S2MM005's (I2C 0x33 on `i2c15`, interrupt on GPIO
+123), which runs them in its own firmware; `s2mm005` follows it, with the
+register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
+`ccic_alternate.c`). New from CI run 98, to be tested:
+
+* Roles as stock has them: attached as a source, the tablet is the USB
+  host and turns VBUS on (the SM5705 charger's boost, 5.1 V, up to 1.5 A,
+  stock's settings); as a sink, it is the device. After a role swap, the
+  roles are the ones the chip reports. User space can swap roles
+  (`/sys/class/typec/port0/data_role`, `power_role`) and fix one
+  (`port_type`), as stock's driver can. The USB role goes through the
+  MUIC's switch, a USB role switch here: as the host, it connects D+/D-
+  at once, and doesn't report the tablet's own VBUS as a charger. A hub
+  that powers the tablet and makes it the host shows as a charger only
+  through the S2MM005's power supply (`s2mm005-typec`).
+* The plug's orientation comes from GPIO 38, high for CC1 (stock reads it
+  the same way, `secdp,cc-dir-inv`). It goes to the PTN36502 redriver
+  (I2C 0x1a on `i2c10`, its 1.8 V LDO on GPIO 97), which passes it, and
+  the lines' mode, on to the QMP USB 3 and DisplayPort PHY. USB 3 is on
+  again (the port was USB 2.0 only before). Mainline's PTN36502 driver
+  leaves bits 7:6 of the mode register clear, where stock sets 0x40 as
+  the host and 0x80 as the device (and flips the orientation bit for USB
+  3 as the device); to be checked on the tablet.
+* DisplayPort: the chip discovers and enters the mode itself; the driver
+  picks the pin assignment as stock does (D, B, F for a partner that
+  prefers USB as well; else C, E, A, D, B, F), sets the redriver and the
+  PHY once configured, and reports the hot plug to the display driver.
+  The DisplayPort controller drives two lanes, as on the SM8150
+  reference boards. The AUX switch (GPIO 66, enable, active low; GPIO 67,
+  select) stays straight through and on, as stock's with the redriver,
+  which crosses AUX over for a reversed plug itself.
+* The display driver waits for the DisplayPort output's bridges, so the
+  S2MM005 and PTN36502 drivers are built in. If either fails to probe,
+  the display driver doesn't bind either: then the console stays on
+  simpledrm, and adb (a device, the USB controller's default role) still
+  works.
+* Not done: the chip's moisture detection, Samsung's accessories (VR,
+  DeX), the analog audio accessory mode, and the sink capabilities stock
+  rewrites at boot (5 to 9 V at 2 A; the chip's own are used).
 
 ### Display
 

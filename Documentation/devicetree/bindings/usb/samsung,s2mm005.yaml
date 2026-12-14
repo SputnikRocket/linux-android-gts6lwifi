@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/usb/samsung,s2mm005.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung S2MM005 USB Type-C and Power Delivery controller
+
+maintainers:
+  - SputnikRocket <108942763+SputnikRocket@users.noreply.github.com>
+
+description:
+  The S2MM005 is a USB Type-C port controller that runs the Type-C state
+  machine, USB Power Delivery and the DisplayPort alternate mode's
+  discovery in its own firmware. The host follows it over I2C, and switches
+  the USB controller's role, the SuperSpeed lines and VBUS for it.
+
+properties:
+  compatible:
+    const: samsung,s2mm005
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  orientation-gpios:
+    maxItems: 1
+    description:
+      The plug's orientation, as the board reports it. The active level
+      means CC2, a reversed plug.
+
+  vbus-supply:
+    description: The regulator that powers VBUS while the port is a source
+
+  connector:
+    type: object
+    $ref: /schemas/connector/usb-connector.yaml#
+    unevaluatedProperties: false
+    description:
+      The USB Type-C connector. Its port@0 leads to the USB 2.0 role switch,
+      port@1 to the SuperSpeed lines' switches or redriver, and port@2 to
+      the SBU lines' switch, if any.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - connector
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        typec@33 {
+            compatible = "samsung,s2mm005";
+            reg = <0x33>;
+            interrupts-extended = <&tlmm 123 IRQ_TYPE_EDGE_FALLING>;
+            orientation-gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
+            vbus-supply = <&otg_vbus>;
+
+            connector {
+                compatible = "usb-c-connector";
+                power-role = "dual";
+                data-role = "dual";
+                try-power-role = "sink";
+
+                ports {
+                    #address-cells = <1>;
+                    #size-cells = <0>;
+
+                    port@0 {
+                        reg = <0>;
+                        endpoint {
+                            remote-endpoint = <&usb_switch_con>;
+                        };
+                    };
+
+                    port@1 {
+                        reg = <1>;
+                        endpoint {
+                            remote-endpoint = <&redriver_con_ss>;
+                        };
+                    };
+                };
+            };
+        };
+    };
+...

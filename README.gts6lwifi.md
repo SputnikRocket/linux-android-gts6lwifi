@@ -21,7 +21,7 @@ The tablet boots Android 17 (AOSP).
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works |
 | UFS (system, vendor, data), microSD | Works |
 | USB | USB 2.0 device mode (adb, MTP); see [USB](#usb) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. The high brightness mode (to 500 nits in bright light), new, still has to be tested on the tablet. White bars at every boot and on the off-mode charger (X5 to X9), between the bootloader's image and the first console text (X6's video): the panel driver's first power-on held the bootloader's panel in reset, still lit, for over a second. From CI run 86 it goes from the bootloader's panel straight into the power sequence, without powering it off. The off-mode charger's screen worked on some boots, and froze on the bars on others (X9); see [Display](#display). The console's text after them was slightly blue (X8, X9): the panel's nominal gamma, until Android sets the brightness |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works, with brightness on Samsung's 256 levels (X7: smooth over the whole range) and Samsung's smart dimming. The high brightness mode (to 500 nits in bright light), new, still has to be tested on the tablet. White bars at every boot and on the off-mode charger (X5 to X9), between the bootloader's image and the first console text (X6's video): the panel driver's first power-on held the bootloader's panel in reset, still lit, for over a second. From CI run 86 it goes from the bootloader's panel straight into the power sequence, without powering it off. The off-mode charger's screen worked on some boots, and froze on the bars on others (X9); see [Display](#display). The console's text after them was slightly blue (X8, X9): the panel's nominal gamma, until Android sets the brightness. X10 traced the bars to the DPU's IOMMU taking over the bootloader's still running refresh: from CI run 94 the refresh is stopped first, with simpledrm's last frame on the panel, to be tested |
 | GPU: Adreno 640 | Works (upstream Mesa's freedreno and turnip in userspace), with read faults (source CCU) and hangs in some apps (X5 to X8, also with UBWC off and with the UI on Vulkan). The UBWC settings for the GPU and the display (highest bank bit 15, UBWC 3.0) and the memory interconnect's bus widths match stock's. The GPU voted for no DDR bandwidth (the A640's GMU has no bandwidth table): from CI run 84 each operating point votes the DDR rate stock's does at that clock (X9's samples, 5 s apart, all found the vote at 0, as the GPU drops it whenever it idles; meanwhile the interconnects run at full bandwidth, see [Video codecs](#video-codecs)). X9: fewer faults (about one every 8 s), one glitchy app. Its clocks and speed bins are stock's (585 MHz at most on this tablet). Media codecs need the DMA-BUF system heap (CI run 83) |
 | Video encoder and decoder: Venus (IRIS1) | SM8150 support in the Venus driver from CI run 84, with stock's clock rates, pipes and limits. It never probed in X9, as the video clock controller wasn't built: built in from CI run 86. In X10 it probed, but the decoders couldn't start (Venus refused an early format query the V4L2 decoder interface allows): answered from CI run 92, to be tested; see [Video codecs](#video-codecs) |
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers. Right after boot it often sensed nothing (X4 to X10; in X9 after every boot, in X10 four boots of five) until the screen had gone off and on; from CI run 92 the driver starts the controller again when the panel restarted under it unnoticed, to be tested. From CI run 86 the controller is calibrated each time it starts, as stock's driver does at probe. From CI run 88 it follows the panel, off with it, and wakes the tablet on a double tap, as stock's does; see [Touchscreen](#touchscreen) |
@@ -274,7 +274,21 @@ device mode only.
   sequence's 70 ms reset, after which the panel is dark until Display On.
   If the bootloader's panel isn't running (TCON_RDY low) or flags an error
   (ERR_FG, PM8150 GPIO 1), the driver logs "Bootloader's panel: TCON_RDY
-  ..., ERR_FG ...".
+  ..., ERR_FG ...". The bars stayed (X10, every boot), and the charging
+  screen's log showed why: the bootloader's autorefresh keeps the DPU
+  fetching the splash framebuffer (0x9c400000), which simpledrm draws the
+  console into, and when the DPU driver attaches its IOMMU address space
+  (1.37 s) those fetches fault ("Unhandled context fault ...
+  iova=0x9c43c000 ... cbfrsynra=0x800"): the panel is sent garbage until
+  the first commit, half a second later. From CI run 94 the DPU driver,
+  before attaching its address space, lets the framebuffer's last frame
+  (simpledrm's, the console on black) reach the panel, stops the
+  autorefresh, and lets the transfer end ("stopped the bootloader's
+  autorefresh"): the panel, in command mode, holds that frame until the
+  driver drives it.
+* The boot's brightness: from CI run 94 the panel takes level 255 (360
+  nits, the brightest gamma short of the high brightness mode) at its first
+  power-on, until Android sets the user's; before, stock's default, 125.
 * The off-mode charger's screen showed bars, then the kernel's text and
   black (X7, X8: no images for the charger), and from X9, with them, AOSP's
   battery, full at about 90 %, on some boots; on others, in X8 and X9, it

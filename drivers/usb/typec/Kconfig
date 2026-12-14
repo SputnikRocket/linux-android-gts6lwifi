@@ -88,6 +88,22 @@ config TYPEC_HD3SS3220
 	  If you choose to build this driver as a dynamically linked module, the
 	  module will be called hd3ss3220.ko.
 
+config TYPEC_S2MM005
+	tristate "Samsung S2MM005 Type-C and PD controller driver"
+	depends on I2C
+	depends on USB_ROLE_SWITCH
+	depends on POWER_SUPPLY
+	depends on DRM || DRM=n
+	select DRM_AUX_HPD_BRIDGE if DRM_BRIDGE && OF
+	help
+	  Say Y or M here if your system has a Samsung S2MM005 USB Type-C
+	  and Power Delivery controller, as the Galaxy Tab S6 has. The
+	  driver handles the port's roles, VBUS as a source, the plug's
+	  orientation and the DisplayPort alternate mode.
+
+	  If you choose to build this driver as a dynamically linked module, the
+	  module will be called s2mm005.ko.
+
 config TYPEC_STUSB160X
 	tristate "STMicroelectronics STUSB160x Type-C controller driver"
 	depends on USB_ROLE_SWITCH || !USB_ROLE_SWITCH

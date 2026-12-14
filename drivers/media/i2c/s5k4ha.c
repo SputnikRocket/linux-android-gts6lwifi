@@ -88,6 +88,7 @@ struct s5k4ha_mode {
 
 struct s5k4ha_model {
 	const char *name;
+	const char *devname;		/* Subdevice name, which names the model */
 	u16 chip_id;
 	unsigned int lanes;
 	s64 link_freq;			/* MIPI clock, Hz: half the lane rate */
@@ -403,6 +404,7 @@ static const struct s5k4ha_mode s5k5e9_modes[] = {
 
 static const struct s5k4ha_model s5k4ha_model = {
 	.name = "S5K4HA",
+	.devname = "s5k4ha",
 	.chip_id = S5K4HA_CHIP_ID,
 	.lanes = 4,
 	.link_freq = 396000000,
@@ -417,6 +419,7 @@ static const struct s5k4ha_model s5k4ha_model = {
 
 static const struct s5k4ha_model s5k5e9_model = {
 	.name = "S5K5E9",
+	.devname = "s5k5e9",
 	.chip_id = S5K5E9_CHIP_ID,
 	.lanes = 2,
 	.link_freq = 448800000,
@@ -947,6 +950,8 @@ static int s5k4ha_probe(struct i2c_client *client)
 	s5k4ha->link_freq_menu[0] = s5k4ha->model->link_freq;
 
 	v4l2_i2c_subdev_init(&s5k4ha->sd, client, &s5k4ha_subdev_ops);
+	v4l2_i2c_subdev_set_name(&s5k4ha->sd, client, s5k4ha->model->devname,
+				 NULL);
 
 	s5k4ha->regmap = devm_cci_regmap_init_i2c(client, 16);
 	if (IS_ERR(s5k4ha->regmap))

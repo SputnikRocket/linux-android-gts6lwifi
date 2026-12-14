@@ -609,6 +609,37 @@ static void dpu_hw_intf_program_intf_cmd_cfg(struct dpu_hw_intf *intf,
  * @addr: mapped register io address of MDP
  * @mdss_rev: dpu core's major and minor versions
  */
+/**
+ * dpu_hw_intf_boot_autorefresh() - Check for, or stop, a bootloader's autorefresh
+ * @cfg:  the interface's catalog entry
+ * @addr: mapped register io address of MDP
+ * @stop: stop it if it is on
+ *
+ * For use before the interface is set up, while a bootloader may still be
+ * refreshing a command mode panel from its splash framebuffer.
+ *
+ * Return: true if autorefresh was on.
+ */
+bool dpu_hw_intf_boot_autorefresh(const struct dpu_intf_cfg *cfg,
+				  void __iomem *addr, bool stop)
+{
+	void __iomem *reg = addr + cfg->base + INTF_TEAR_AUTOREFRESH_CONFIG;
+	u32 val;
+
+	if (cfg->type != INTF_DSI ||
+	    cfg->len < INTF_TEAR_AUTOREFRESH_CONFIG + sizeof(u32))
+		return false;
+
+	val = readl_relaxed(reg);
+	if (!(val & BIT(31)))
+		return false;
+
+	if (stop)
+		writel_relaxed(val & ~BIT(31), reg);
+
+	return true;
+}
+
 struct dpu_hw_intf *dpu_hw_intf_init(struct drm_device *dev,
 				     const struct dpu_intf_cfg *cfg,
 				     void __iomem *addr,

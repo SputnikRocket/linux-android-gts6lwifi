@@ -125,6 +125,8 @@ struct fts1ba90a {
 	bool started_panel_off;
 	/* The panel is on, or not followed */
 	bool panel_on;
+	/* The panel went off since the last update */
+	bool panel_was_off;
 	/* Suspended or shut down: left as it is until resumed */
 	bool suspended;
 	/* Its interrupt disabled across a suspend, watching for the gesture */
@@ -589,11 +591,15 @@ static int fts1ba90a_update(struct fts1ba90a *ts, bool open)
 {
 	bool on = open && (ts->panel_on || device_may_wakeup(&ts->client->dev));
 	bool lowpower = on && !ts->panel_on;
+	bool panel_restarted;
 	int ret;
 
 	/* Brought up to date on resume */
 	if (ts->suspended)
 		return 0;
+
+	panel_restarted = ts->panel_was_off && ts->panel_on;
+	ts->panel_was_off = false;
 
 	if (!on) {
 		if (ts->running)
@@ -615,6 +621,17 @@ static int fts1ba90a_update(struct fts1ba90a *ts, bool open)
 			ret = -EAGAIN;
 		if (!ret)
 			return 0;
+		fts1ba90a_stop(ts);
+	}
+
+	/*
+	 * The panel went off and on again while the controller scanned, both
+	 * before this update: it then senses nothing (X10, after most boots,
+	 * where the display restarts the panel). Start it again, as it is
+	 * when the update sees the panel off.
+	 */
+	if (ts->running && !ts->lowpower && panel_restarted) {
+		dev_info(&ts->client->dev, "panel restarted: starting again\n");
 		fts1ba90a_stop(ts);
 	}
 
@@ -683,8 +700,10 @@ static int fts1ba90a_panel_unpreparing(struct drm_panel_follower *follower)
 	struct fts1ba90a *ts = container_of(follower, struct fts1ba90a,
 					    panel_follower);
 
-	scoped_guard(mutex, &ts->input->mutex)
+	scoped_guard(mutex, &ts->input->mutex) {
 		ts->panel_on = false;
+		ts->panel_was_off = true;
+	}
 	schedule_work(&ts->update_work);
 
 	return 0;

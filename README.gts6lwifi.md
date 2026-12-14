@@ -33,7 +33,7 @@ The tablet boots Android 17 (AOSP).
 | Battery: SM5705 fuel gauge and charger | The gauge works: level, voltage, current, charging state (X5), the port's type (X6), and the charge left (X7). The charger driver (CI run 83) sets stock's input limits by port type, and the battery charged on a PC and on a wall charger (X8), at the bootloader's 500 mA. From CI run 84 it also sets stock's charge current by port type (2.1 A on a wall charger) and follows the battery's temperature as stock does; see [Battery and charging](#battery-and-charging) |
 | Speakers: four CS35L41 amplifiers | All four play, with stock's speaker protection (X6, from CI run 79's 32-bit slots), and stock's brownout protection from run 82; see [Speakers](#speakers) |
 | Sensors: accelerometer, gyroscope, magnetometer, light | On the SLPI, which hexagonrpcd attaches to without a crash (X6). X7: the light sensor and the magnetometer reached Android; the accelerometer and gyroscope didn't, as the SLPI couldn't read the platform type from hexagonrpcd's tree (an AOSP tree fix); see [Sensors](#sensors) |
-| Cameras: S5K3M5, S5K5E9, S5K4HA | Not yet; see [Cameras](#cameras) |
+| Cameras: S5K3M5, S5K5E9, S5K4HA | New from CI run 102, to be tested: SM8150's camera subsystem (CAMSS), its I2C controllers (CCI) and the three sensors, for raw capture. Android's camera HAL (libcamera's, with its software ISP and stock's tuning) is still to come in the AOSP tree. No autofocus or flash yet; see [Cameras](#cameras) |
 | Vibrator | Works (`regulator-haptic`); see [Vibrator](#vibrator) |
 | Microphones: two, on a CS48L33 codec | New, still to be tested on the tablet: mainline's CS48L32 driver, which now takes the CS48L33, on Quinary MI2S; see [Speakers](#speakers) |
 | S Pen (Wacom W90xx), grip sensors, pogo keyboard | Not yet: no mainline drivers |
@@ -56,6 +56,8 @@ at commit `1836b19cdc0a` (7.3.0). The commits on top of it are the port:
 | `drivers/power/supply/sm5705_fuel_gauge.c`, `sm5705_charger.c` | The SM5705's fuel gauge and charger, whose boost powers the USB port for OTG |
 | `drivers/power/supply/power_supply_core.c` | The battery's charging past its alert temperatures, from the device tree |
 | `drivers/media/platform/qcom/venus/` | SM8150's video encoder and decoder (IRIS1) |
+| `drivers/media/platform/qcom/camss/` | SM8150's camera subsystem (Titan 175) |
+| `drivers/media/i2c/s5k4ha.c` | The front camera's S5K4HA and the ultra wide camera's S5K5E9 |
 | `arch/arm64/boot/dts/qcom/sm8150.dtsi`, `sound/soc/qcom/sm8250.c` | SM8150's audio DSP services (APR); TDM speakers on the SM8250 machine driver, which now also takes SM8150, and Quinary MI2S capture with a CS48L32-family codec's clocks |
 | `sound/soc/codecs/cs48l32.c`, `include/sound/cs48l32.h` | The CS48L33, and the microphone supply and bias voltages |
 | `drivers/gpu/drm/msm/` | The DSI host defers its continuous clock where the DT asks (`qcom,defer-continuous-clock`); the DPU turns off autorefresh on every interface of a bonded command mode panel, not only the master's |
@@ -65,7 +67,7 @@ at commit `1836b19cdc0a` (7.3.0). The commits on top of it are the port:
 | `drivers/misc/gts6lwifi-diag.c` | Boot diagnostics, for diagnostic builds only (see [Debugging](#debugging)) |
 | `drivers/net/wireless/ath/ath10k/` | WCN3990-family fixes posted to linux-wireless (`FROMLIST:`), and temporary switches to find what crashes the WLAN firmware on a disconnect |
 | `drivers/usb/gadget/` | For the USB serial console of diagnostic builds |
-| `Documentation/devicetree/bindings/` | Bindings for the panel, touchscreen, MUIC, fuel gauge, charger, S2MM005, SM8150's Venus, the battery's alert-temperature charging, the board's compatible, the DSI property and the SM8150 sound card |
+| `Documentation/devicetree/bindings/` | Bindings for the panel, touchscreen, MUIC, fuel gauge, charger, S2MM005, SM8150's Venus, CAMSS and CCI, the S5K4HA and S5K5E9, the battery's alert-temperature charging, the board's compatible, the DSI property and the SM8150 sound card |
 | `.github/` | The CI build |
 
 The new drivers, bindings and device trees pass `checkpatch.pl --strict`,
@@ -715,12 +717,14 @@ CI run 92 Venus returns the format set. ("error reading F/W version" at
 probe is the driver not parsing this firmware's version string, which
 only matters for features newer firmware versions gate.)
 
-While devices still wait for a driver (the camera clock controller, with
-no camera support yet, and until it loads the video codec), the clock and
-power domain controllers keep the bootloader's state (`sync_state()
-pending`), and the interconnect providers keep every path at full
-bandwidth: DDR runs at its highest rate throughout, whatever the GPU and
-the other users vote.
+While devices still wait for a driver, the clock and power domain
+controllers keep the bootloader's state (`sync_state() pending`), and the
+interconnect providers keep every path at full bandwidth: DDR runs at its
+highest rate throughout, whatever the GPU and the other users vote. Up
+to CI run 101 the camera clock controller had no driver, so this lasted
+until shutdown. It is built in from CI run 102: once the video codec's
+module has loaded, if nothing else waits, the paths follow their users'
+votes. To be tested: the display and GPU at those votes.
 
 ### Vibrator
 
@@ -735,11 +739,43 @@ have: its driver (`CONFIG_SS_VIBRATOR`) isn't built.
 
 ### Cameras
 
-Rear S5K3M5 (13 MP, with an actuator), rear ultra-wide S5K5E9 (5 MP) and
-front S5K4HA (8 MP), on the two CCI buses. Mainline has a driver for the
-S5K3M5 and the CCI, but its camera subsystem (CAMSS) driver doesn't support
-SM8150's (Titan 175) yet: SDM845's (Titan 170) is the nearest. Userspace
-would be libcamera's Android HAL, with its software ISP.
+| Camera | Sensor | CSI port | Control bus | MCLK | Reset | Analogue supply |
+|---|---|---|---|---|---|---|
+| Rear wide, 13 MP | S5K3M5 | CSIPHY0, 4 lanes, 602.5 MHz | CCI0 bus 0, 0x2d | MCLK0, 24 MHz | GPIO 92 | GPIO 22, also the autofocus actuator's |
+| Front, 8 MP | S5K4HA | CSIPHY1, 4 lanes, 396 MHz | CCI0 bus 1, 0x2d | MCLK2, 19.2 MHz | GPIO 82 | GPIO 29 |
+| Rear ultra wide, 5 MP | S5K5E9 | CSIPHY2, 2 lanes, 448.8 MHz | CCI1 bus 0, 0x10 | MCLK1, 19.2 MHz | GPIO 21 | GPIO 16 |
+
+The wiring is stock's. GPIO 54 turns on the I/O supply of all three
+sensors, and the table's GPIOs each sensor's analogue supply (LDOs). The
+CSI PHYs take L3C (1.2 V, stock's `mipi-csi-vdd`) and L5A (0.88 V, which
+stock leaves to the display's PHYs). Stock runs all three sensors from a
+19.2 MHz MCLK: its camera modules' settings override the 24 MHz its
+device tree lists for the rear two. Mainline's S5K3M5 driver only has
+settings for 24 MHz, so the rear wide camera's MCLK runs at 24 MHz.
+
+The camera subsystem (CAMSS) is Titan 175: SDM845's Titan 170 blocks (CSID
+gen2, VFE 170), with a second lite CSID and IFE, and a CSIPHY v1.1, whose
+lane settings differ from SDM845's in one value. CAMSS on SM8150 is new
+in this tree. Its clocks run at the camera clock controller's low SVS
+levels (from stock's device tree): the clock controller holds the MMCX
+rail at low SVS, and CAMSS votes nothing higher. That is enough for raw
+capture (the IFEs' RDI paths), which is all libcamera's software ISP
+needs: the AOSP tree has stock's tuning for it (`camera/`), and is still
+to get libcamera's camera HAL. The IFEs' own image pipeline, and the
+offline ISP (IPE and BPS), have no mainline driver.
+
+The S5K3M5 has mainline's driver. The S5K4HA and S5K5E9 share a register
+map, and `s5k4ha.c`: the S5K4HA's initial settings are Samsung's setfile
+from the GPL MediaTek camera sources (`s5k4hayx_mipi_raw`, revision 37),
+which run it from 26 MHz; its PLL and MIPI settings, and all the S5K5E9's,
+are the ones this tablet's camera modules use at 19.2 MHz.
+
+Not yet:
+
+* The rear autofocus actuator (CCI1 bus 1, 0x18): its chip is unknown, so
+  the rear wide camera stays at the lens's rest position.
+* The camera modules' EEPROMs, with each module's calibration.
+* The flash LED, on the SM5705 (see [Battery and charging](#battery-and-charging)).
 
 ### Modem restarts
 

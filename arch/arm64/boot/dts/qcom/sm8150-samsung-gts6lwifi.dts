@@ -124,6 +124,56 @@
 		};
 	};
 
+	/*
+	 * The cameras' supplies: LDOs which GPIOs turn on. One supplies the
+	 * I/O of all three sensors and the rear autofocus actuator; one per
+	 * sensor supplies its analogue rail. The rear wide camera's also
+	 * supplies its autofocus actuator.
+	 */
+	cam_front_avdd: cam-front-avdd-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_front_avdd";
+
+		gpio = <&tlmm 29 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+
+		pinctrl-0 = <&cam_front_avdd_en>;
+		pinctrl-names = "default";
+	};
+
+	cam_rear_avdd: cam-rear-avdd-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_rear_avdd";
+
+		gpio = <&tlmm 22 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+
+		pinctrl-0 = <&cam_rear_avdd_en>;
+		pinctrl-names = "default";
+	};
+
+	cam_uw_avdd: cam-uw-avdd-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_uw_avdd";
+
+		gpio = <&tlmm 16 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+
+		pinctrl-0 = <&cam_uw_avdd_en>;
+		pinctrl-names = "default";
+	};
+
+	cam_vio: cam-vio-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_vio";
+
+		gpio = <&tlmm 54 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+
+		pinctrl-0 = <&cam_vio_en>;
+		pinctrl-names = "default";
+	};
+
 	/* The audio codec's 1.2 V core supply (DCVDD), switched by a GPIO */
 	codec_dcvdd: codec-dcvdd-regulator {
 		compatible = "regulator-fixed";
@@ -812,6 +862,153 @@
 	};
 };
 
+&camss {
+	vdd-csiphy-0p8-supply = <&vreg_l5a_0p875>;
+	vdd-csiphy-1p2-supply = <&vreg_l3c_1p2>;
+
+	status = "okay";
+
+	ports {
+		/* Rear wide camera */
+		port@0 {
+			camss_csiphy0_ep: endpoint {
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&cam_rear_ep>;
+			};
+		};
+
+		/* Front camera */
+		port@1 {
+			camss_csiphy1_ep: endpoint {
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&cam_front_ep>;
+			};
+		};
+
+		/* Rear ultra wide camera */
+		port@2 {
+			camss_csiphy2_ep: endpoint {
+				data-lanes = <0 1>;
+				remote-endpoint = <&cam_uw_ep>;
+			};
+		};
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+/* Stock drives this bus, to the rear wide and front cameras, at 6 mA */
+&cci0_default {
+	drive-strength = <6>;
+};
+
+&cci0_i2c0 {
+	/* Rear wide camera, 13 MP */
+	camera@2d {
+		compatible = "samsung,s5k3m5";
+		reg = <0x2d>;
+
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 92 GPIO_ACTIVE_LOW>;
+
+		vdda-supply = <&cam_rear_avdd>;
+		vddio-supply = <&cam_vio>;
+		afvdd-supply = <&cam_rear_avdd>;
+
+		pinctrl-0 = <&cam_rear_mclk>, <&cam_rear_reset_n>;
+		pinctrl-names = "default";
+
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			cam_rear_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <602500000>;
+				remote-endpoint = <&camss_csiphy0_ep>;
+			};
+		};
+	};
+};
+
+&cci0_i2c1 {
+	/* Front camera, 8 MP */
+	camera@2d {
+		compatible = "samsung,s5k4ha";
+		reg = <0x2d>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 82 GPIO_ACTIVE_LOW>;
+
+		vdda-supply = <&cam_front_avdd>;
+		vddio-supply = <&cam_vio>;
+
+		pinctrl-0 = <&cam_front_mclk>, <&cam_front_reset_n>;
+		pinctrl-names = "default";
+
+		orientation = <0>;
+		rotation = <270>;
+
+		port {
+			cam_front_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <396000000>;
+				remote-endpoint = <&camss_csiphy1_ep>;
+			};
+		};
+	};
+};
+
+/* Stock leaves this bus unpulled while idle */
+&cci0_sleep {
+	/delete-property/ bias-pull-down;
+	drive-strength = <6>;
+	bias-disable;
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c0 {
+	/* Rear ultra wide camera, 5 MP */
+	camera@10 {
+		compatible = "samsung,s5k5e9";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 21 GPIO_ACTIVE_LOW>;
+
+		vdda-supply = <&cam_uw_avdd>;
+		vddio-supply = <&cam_vio>;
+
+		pinctrl-0 = <&cam_uw_mclk>, <&cam_uw_reset_n>;
+		pinctrl-names = "default";
+
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			cam_uw_ep: endpoint {
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <448800000>;
+				remote-endpoint = <&camss_csiphy2_ep>;
+			};
+		};
+	};
+};
+
 &gmu {
 	status = "okay";
 };
@@ -1483,6 +1680,76 @@
 	 * interface here.
 	 */
 	gpio-reserved-ranges = <0 4>;
+
+	cam_front_avdd_en: cam-front-avdd-en-state {
+		pins = "gpio29";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_front_mclk: cam-front-mclk-state {
+		pins = "gpio15";
+		function = "cam_mclk";
+		drive-strength = <4>;
+		bias-disable;
+	};
+
+	cam_front_reset_n: cam-front-reset-n-state {
+		pins = "gpio82";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_rear_avdd_en: cam-rear-avdd-en-state {
+		pins = "gpio22";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_rear_mclk: cam-rear-mclk-state {
+		pins = "gpio13";
+		function = "cam_mclk";
+		drive-strength = <4>;
+		bias-disable;
+	};
+
+	cam_rear_reset_n: cam-rear-reset-n-state {
+		pins = "gpio92";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_uw_avdd_en: cam-uw-avdd-en-state {
+		pins = "gpio16";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_uw_mclk: cam-uw-mclk-state {
+		pins = "gpio14";
+		function = "cam_mclk";
+		drive-strength = <4>;
+		bias-disable;
+	};
+
+	cam_uw_reset_n: cam-uw-reset-n-state {
+		pins = "gpio21";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_vio_en: cam-vio-en-state {
+		pins = "gpio54";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 
 	codec_int_n: codec-int-n-state {
 		pins = "gpio12";

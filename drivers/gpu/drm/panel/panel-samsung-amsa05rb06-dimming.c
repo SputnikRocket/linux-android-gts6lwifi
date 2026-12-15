@@ -30,6 +30,7 @@
  * two for the steps in between.
  */
 
+#include <linux/cleanup.h>
 #include <linux/errno.h>
 #include <linux/math64.h>
 #include <linux/minmax.h>
@@ -675,13 +676,12 @@ void ana38401_calibrated_gamma(const u8 *mtp, u8 *gamma)
 int ana38401_dimming_gamma(const u8 *mtp,
 			   u8 gamma[][ANA38401_DIMMING_GAMMA_LEN])
 {
-	struct ana38401_dimming *d;
+	struct ana38401_dimming *d __free(kfree) = kzalloc_obj(*d);
 	int grey[ANA38401_POINTS];
-	int level, c, ret = 0;
+	int level, c, ret;
 
 	BUILD_BUG_ON(ANA38401_DIMMING_GAMMA_LEN != 3 * ANA38401_COLOUR_LEN);
 
-	d = kzalloc_obj(*d);
 	if (!d)
 		return -ENOMEM;
 
@@ -691,15 +691,14 @@ int ana38401_dimming_gamma(const u8 *mtp,
 	for (level = 0; level < ANA38401_DIMMING_LEVELS - 1; level++) {
 		ret = ana38401_level_greys(level, grey);
 		if (ret)
-			goto out;
+			return ret;
 		for (c = 0; c < 3; c++)
 			ana38401_level_gamma(d, c, level, grey,
 					     &gamma[level][c * ANA38401_COLOUR_LEN]);
 	}
 	ana38401_calibrated_gamma(mtp, gamma[ANA38401_DIMMING_LEVELS - 1]);
-out:
-	kfree(d);
-	return ret;
+
+	return 0;
 }
 
 /*

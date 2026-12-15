@@ -260,13 +260,14 @@ static void amsa05rb06_reset(struct amsa05rb06 *ctx)
 	ctx->reset_released = ktime_get();
 }
 
-static int amsa05rb06_wait_tcon_ready(struct amsa05rb06 *ctx)
+/* The DDI raises TCON_RDY once out of reset; carry on if it never does */
+static void amsa05rb06_wait_tcon_ready(struct amsa05rb06 *ctx)
 {
 	struct device *dev = &ctx->dsi[0]->dev;
 	int ret, val;
 
 	if (!ctx->tcon_rdy_gpio)
-		return 0;
+		return;
 
 	ret = read_poll_timeout(gpiod_get_value_cansleep, val, val != 0,
 				1000, 200000, false, ctx->tcon_rdy_gpio);
@@ -275,8 +276,6 @@ static int amsa05rb06_wait_tcon_ready(struct amsa05rb06 *ctx)
 	else
 		dev_dbg(dev, "TCON_RDY high %lld ms after reset\n",
 			ktime_ms_delta(ktime_get(), ctx->reset_released));
-
-	return 0;
 }
 
 /*
@@ -660,21 +659,22 @@ static void amsa05rb06_calib_work(struct work_struct *work)
 	u8 mtp[ANA38401_GAMMA_LEN];
 	int ret;
 
-	mutex_lock(&ctx->cmd_lock);
+	guard(mutex)(&ctx->cmd_lock);
+
 	if (!ctx->prepared || ctx->gamma_calibrated)
-		goto out;
+		return;
 
 	ret = ana38401_read(dsi, ANA38401_MTP, ANA38401_MTP_OFFSET, mtp,
 			    sizeof(mtp));
 	if (ret) {
 		dev_warn(&dsi->dev, "cannot read the gamma calibration: %d\n",
 			 ret);
-		goto out;
+		return;
 	}
 	if (!memchr_inv(mtp, 0, sizeof(mtp)) ||
 	    !memchr_inv(mtp, 0xff, sizeof(mtp))) {
 		dev_warn(&dsi->dev, "no gamma calibration in the panel\n");
-		goto out;
+		return;
 	}
 
 	ana38401_calibrated_gamma(mtp, ctx->gamma);
@@ -696,18 +696,15 @@ static void amsa05rb06_calib_work(struct work_struct *work)
 
 	amsa05rb06_set_brightness(ctx, &dsi_ctx,
 				  backlight_get_brightness(ctx->panel.backlight));
-out:
-	mutex_unlock(&ctx->cmd_lock);
 }
 
 /*
- * The bootloader leaves the panel on, showing its splash, its supplies
+ * The bootloader leaves the panel on, showing its splash, with its supplies
  * taken since the probe. Switch it off as a screen off does before the
  * power sequence resets it: held in reset while still lit, the panel shows
- * white bars (X6, X7). Its supplies stay on: when they were cut here for
- * a second, with the reset held, the bars stayed up for that second at
- * every boot (X8, X9), and in X9, where that cut the I/O supply too, which
- * the touchscreen's controller shares, touch was dead after every boot.
+ * white bars. Its supplies stay on: cut here, even briefly, they leave the
+ * bars up for as long, and the I/O supply is the touchscreen controller's
+ * too, which then senses nothing until it is set up again.
  */
 static void amsa05rb06_take_over(struct amsa05rb06 *ctx)
 {

@@ -31,6 +31,7 @@
 #include <linux/alarmtimer.h>
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/cleanup.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
@@ -44,6 +45,7 @@
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
+#include <linux/string_choices.h>
 #include <linux/workqueue.h>
 
 #define SM5705_REG_STATUS1		0x08
@@ -68,12 +70,16 @@
 #define SM5705_REG_CHGCNTL1		0x0f
 #define SM5705_REG_CHGCNTL2		0x10
 #define SM5705_CHGCNTL2_FASTCHG		GENMASK(5, 0)	/* 100 mA + 50 mA steps */
+#define SM5705_FASTCHG_BASE_MA		100
+#define SM5705_FASTCHG_STEP_MA		50
 #define SM5705_FASTCHG_MIN_MA		200
 #define SM5705_FASTCHG_MAX_MA		3250
 #define SM5705_REG_CHGCNTL4		0x12
 #define SM5705_CHGCNTL4_BATREG		GENMASK(5, 0)
 #define SM5705_REG_CHGCNTL5		0x13
 #define SM5705_CHGCNTL5_TOPOFF		GENMASK(3, 0)	/* 100 mA + 25 mA steps */
+#define SM5705_TOPOFF_BASE_MA		100
+#define SM5705_TOPOFF_STEP_MA		25
 #define SM5705_REG_CHGCNTL6		0x14
 #define SM5705_CHGCNTL6_OTG_CURRENT	GENMASK(3, 2)
 #define SM5705_OTG_CURRENT_500MA	0
@@ -182,12 +188,14 @@ static unsigned int sm5705_chg_limit_from_reg(unsigned int reg)
 
 static unsigned int sm5705_chg_fastchg_from_reg(unsigned int reg)
 {
-	return 100 + 50 * FIELD_GET(SM5705_CHGCNTL2_FASTCHG, reg);
+	return SM5705_FASTCHG_BASE_MA + SM5705_FASTCHG_STEP_MA *
+	       FIELD_GET(SM5705_CHGCNTL2_FASTCHG, reg);
 }
 
 static unsigned int sm5705_chg_topoff_from_reg(unsigned int reg)
 {
-	return 100 + 25 * FIELD_GET(SM5705_CHGCNTL5_TOPOFF, reg);
+	return SM5705_TOPOFF_BASE_MA + SM5705_TOPOFF_STEP_MA *
+	       FIELD_GET(SM5705_CHGCNTL5_TOPOFF, reg);
 }
 
 /* The float voltage, in mV: 3.8 V, 4.0 V, then 4.01 V in 10 mV steps */
@@ -225,15 +233,15 @@ static void sm5705_chg_log_state(struct sm5705_chg *chg, const char *when)
 	    sm5705_chg_read(chg, SM5705_REG_CHGCNTL7, &chgcntl7))
 		return;
 
-	dev_info(chg->dev,
-		 "%s: VBUS %s, input limit %u mA, fast charge %u mA, float %u mV, AICL %s, mode %u, status %#04x %#04x\n",
-		 when, status1 & SM5705_STATUS1_VBUSPOK ? "on" : "off",
-		 sm5705_chg_limit_from_reg(vbus),
-		 sm5705_chg_fastchg_from_reg(fastchg),
-		 sm5705_chg_batreg_from_reg(batreg),
-		 chgcntl7 & SM5705_CHGCNTL7_AICLEN ? "on" : "off",
-		 (unsigned int)FIELD_GET(SM5705_CNTL_OPMODE, cntl),
-		 status1, status2);
+	dev_dbg(chg->dev,
+		"%s: VBUS %s, input limit %u mA, fast charge %u mA, float %u mV, AICL %s, mode %u, status %#04x %#04x\n",
+		when, str_on_off(status1 & SM5705_STATUS1_VBUSPOK),
+		sm5705_chg_limit_from_reg(vbus),
+		sm5705_chg_fastchg_from_reg(fastchg),
+		sm5705_chg_batreg_from_reg(batreg),
+		str_on_off(chgcntl7 & SM5705_CHGCNTL7_AICLEN),
+		(unsigned int)FIELD_GET(SM5705_CNTL_OPMODE, cntl),
+		status1, status2);
 }
 
 static int sm5705_chg_set_limit(struct sm5705_chg *chg, unsigned int ma)
@@ -253,7 +261,7 @@ static int sm5705_chg_set_fastchg(struct sm5705_chg *chg, unsigned int ma)
 	unsigned int val;
 
 	ma = clamp(ma, SM5705_FASTCHG_MIN_MA, SM5705_FASTCHG_MAX_MA);
-	val = (ma - 100) / 50;
+	val = (ma - SM5705_FASTCHG_BASE_MA) / SM5705_FASTCHG_STEP_MA;
 
 	return regmap_update_bits(chg->regmap, SM5705_REG_CHGCNTL2,
 				  SM5705_CHGCNTL2_FASTCHG,
@@ -422,7 +430,7 @@ static bool sm5705_chg_update(struct sm5705_chg *chg)
 	bool changed = false;
 	int usb_type, ret;
 
-	mutex_lock(&chg->lock);
+	guard(mutex)(&chg->lock);
 
 	usb_type = sm5705_chg_usb_type(chg);
 	if (usb_type != chg->usb_type) {
@@ -469,8 +477,6 @@ static bool sm5705_chg_update(struct sm5705_chg *chg)
 	else
 		alarm_try_to_cancel(&chg->alarm);
 
-	mutex_unlock(&chg->lock);
-
 	return changed;
 }
 
@@ -506,14 +512,10 @@ static void sm5705_chg_external_power_changed(struct power_supply *psy)
 /* Whether the charging is off for the battery's temperature */
 static bool sm5705_chg_stopped(struct sm5705_chg *chg)
 {
-	bool stopped;
+	guard(mutex)(&chg->lock);
 
-	mutex_lock(&chg->lock);
-	stopped = chg->charging_set && chg->info &&
-		  (chg->zone == SM5705_ZONE_COLD || chg->zone == SM5705_ZONE_HOT);
-	mutex_unlock(&chg->lock);
-
-	return stopped;
+	return chg->charging_set && chg->info &&
+	       (chg->zone == SM5705_ZONE_COLD || chg->zone == SM5705_ZONE_HOT);
 }
 
 static int sm5705_chg_get_property(struct power_supply *psy,
@@ -772,13 +774,13 @@ static int sm5705_chg_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot read the device ID\n");
 
-	/* What the bootloader left, for comparison with stock */
+	/* What the bootloader left */
 	ret = regmap_bulk_read(chg->regmap, SM5705_REG_STATUS1, regs,
 			       ARRAY_SIZE(regs));
 	if (!ret)
-		dev_info(dev, "device ID %#04x, registers %#04x-%#04x: %*ph\n",
-			 id, SM5705_REG_STATUS1, SM5705_REG_CHGCNTL8,
-			 (int)ARRAY_SIZE(regs), regs);
+		dev_dbg(dev, "device ID %#04x, registers %#04x-%#04x: %*ph\n",
+			id, SM5705_REG_STATUS1, SM5705_REG_CHGCNTL8,
+			(int)ARRAY_SIZE(regs), regs);
 	sm5705_chg_log_state(chg, "at boot");
 
 	/* As Samsung's: AICL at 4.5 V */
@@ -817,10 +819,10 @@ static int sm5705_chg_probe(struct i2c_client *client)
 				 "no charge enable pin: charging can't stop by temperature\n");
 
 		/* The MUIC may have had the charger set already */
-		mutex_lock(&chg->lock);
-		chg->info = info;
-		chg->charging_set = false;
-		mutex_unlock(&chg->lock);
+		scoped_guard(mutex, &chg->lock) {
+			chg->info = info;
+			chg->charging_set = false;
+		}
 	}
 
 	ret = devm_add_action_or_reset(dev, sm5705_chg_stop, chg);

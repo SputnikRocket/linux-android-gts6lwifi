@@ -8,7 +8,7 @@ See also: the AOSP tree's bringup-notes/power-and-thermal.md, for the other tree
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-11-25 `d6ded74eb` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Fix the LDO17A voltage**
   LDO17A is a PMIC5 PLDO, which makes 1.504 V + n * 8 mV, so it cannot make

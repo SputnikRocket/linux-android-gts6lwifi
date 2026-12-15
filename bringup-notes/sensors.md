@@ -7,7 +7,7 @@ See also: the AOSP tree's bringup-notes/sensors.md, for the other tree's side, w
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-12-06 `56bb5f48c` **misc: fastrpc: Map SM8150's SDSP buffers at the address with the SID**
   FastRPC gives a DSP the IOVA of a buffer with the session's SID in bits 32

@@ -6,7 +6,7 @@ See also: the AOSP tree's bringup-notes/bluetooth.md, for the other tree's side,
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-11-26 `44ab7ee70` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Keep the Bluetooth UART pins on the UART**
   The WCN3998 never answers hci_qca's first command (0xfc00, tx timeout, on

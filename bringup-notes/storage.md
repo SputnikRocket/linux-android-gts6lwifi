@@ -6,7 +6,7 @@ See also: the AOSP tree's bringup-notes/storage.md, for the other tree's side, w
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-11-25 `d1b259f30` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the Android fstab, drop PM8150B**
   With storage working, the kernel mounts system and starts Android's init,

@@ -9,7 +9,7 @@ See also: the AOSP tree's bringup-notes/audio.md, for the other tree's side, whe
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-12-01 `1c0074c05` **arm64: dts: qcom: sm8150: Add the ADSP's audio services**
   The ADSP serves audio over APR, as on SDM845: describe its core, AFE, ASM

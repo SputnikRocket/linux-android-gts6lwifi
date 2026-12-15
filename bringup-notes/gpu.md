@@ -8,7 +8,7 @@ See also: the AOSP tree's bringup-notes/gpu.md, for the other tree's side, where
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-11-25 `188747de6` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Use per-device firmware paths**
   The remote processor firmware and the GPU zap shader are signed for this

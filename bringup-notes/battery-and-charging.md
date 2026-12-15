@@ -9,7 +9,7 @@ See also: the AOSP tree's bringup-notes/battery-and-charging.md, for the other t
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-11-25 `91c1e8b6c` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the SM5705 MUIC**
   The USB D+/D- lines of the Galaxy Tab S6 run through the MUIC of the SM5705
@@ -104,7 +104,9 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
 
 - 2026-12-07 `0f95fefb6` **power: supply: sm5705-fuel-gauge: Report the charge left**
   Android reads the charge left from charge_counter, which the driver didn't
-  have: in X6, Android had 0 and an app showed the battery as 2.0 mAh.
+  have: Android had 0, and an app showed the battery as 2.0 mAh. The gauge
+  doesn't count charge itself. Report the state of charge times the design
+  capacity, as Samsung's drivers for other fuel gauges do.
 
 - 2026-12-07 `06663f0ce` **dt-bindings: power: supply: Add the Silicon Mitus SM5705 charger**
   The SM5705 PMIC's charger is in its main block, at the PMIC's own I2C
@@ -113,7 +115,11 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
 - 2026-12-07 `f7b19dc98` **power: supply: Add a driver for the Silicon Mitus SM5705 charger**
   Without a driver, the SM5705's charger keeps its default input current
   limit, which can be less than the system takes: on the Galaxy Tab S6, on a
-  wall charger and on a PC, the battery lost charge with the screen on (X7).
+  wall charger and on a PC, the battery lost charge with the screen on. Set
+  the input limit for the port's type, which the MUIC reports: Samsung's
+  values for the tablet, 475 mA on a standard port, 1000 mA on a charging port
+  and 1800 mA on a wall charger, with the input voltage regulation (AICL, 4.5
+  V) on, as Samsung's driver has it.
 
 - 2026-12-07 `40c49b68c` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the SM5705 charger**
   At the PMIC's address on the MUIC's bus, as on stock (sm5705@49), supplied
@@ -151,8 +157,12 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
 - 2026-12-07 `3c2d78bc6` **power: supply: sm5705-charger: Charge as the battery's temperature allows**
   The driver left the charging as the bootloader set it up: 500 mA, or 100 mA
   after some boots, whatever the port, so a wall charger charged no faster
-  than a PC (X8), and nothing slowed or stopped it by the battery's
-  temperature, as Samsung's battery driver does.
+  than a PC, and nothing slowed or stopped it by the battery's temperature, as
+  Samsung's battery driver does. Set the fast charge current for the port's
+  type (Samsung's values: 475 mA on a standard port, 1000 mA on a charging
+  port, 2100 mA on a wall charger), and follow the battery's temperature as
+  Samsung's driver does, checking every 30 seconds while plugged in, with an
+  alarm that wakes the system from suspend for it.
 
 - 2026-12-07 `39b5fd21c` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Charge as stock does**
   Describe the battery's charging as stock's device tree has it: 2100 mA up to

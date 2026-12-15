@@ -3,15 +3,15 @@
 The SM5705's MUIC connects USB's data lines and detects the port type; the
 S2MM005 runs Type-C and PD, and its driver sets the roles, the orientation,
 the PTN36502 redriver and the QMP PHY, turns VBUS on as a source, and handles
-DisplayPort alternate mode on two lanes. X12: sink, host and USB 3 both ways,
-DisplayPort with the plug one way; the other way has a fix waiting to be
+DisplayPort alternate mode on two lanes. Tested: sink, host and USB 3 both
+ways, DisplayPort with the plug one way; the other way has a fix waiting to be
 tested. No PD contract yet.
 
 See also: the AOSP tree's bringup-notes/usb-c-and-displayport.md, for the other tree's side, where it has one.
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-11-25 `75fe38cb9` **ANDROID: usb: gadget: u_serial: Hold the boot log until the host reads it**
   The serial gadget console buffers its output until the host reads it, in an
@@ -155,20 +155,21 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
 
 - 2026-12-15 `866679fd6` **usb: typec: s2mm005: Take the orientation from the CC lines' states**
   The orientation GPIO reads the normal orientation whichever way the plug is
-  in while the port is a source: in X12 a DisplayPort display worked in one
+  in while the port is a source: a DisplayPort display worked in one
   orientation only, the other getting its SuperSpeed lines switched the wrong
   way. The function state has each CC line's plug state, which Samsung's
-  driver takes the orientation from (CC1 2 and CC2 4 in the normal
-  orientation, the other way round when reversed), and which agrees with the
-  GPIO while the port is a sink. Use it, and the GPIO only when neither
-  matches.
+  driver takes the orientation from, and which agrees with the GPIO while the
+  port is a sink. Use it, and the GPIO only when neither matches.
 
 - 2026-12-15 `d30a7aff4` **ANDROID: extcon: sm5705: Report the current the port may supply**
   Android takes the charger's power from the highest current_max (times
-  voltage_max, 5 V if unset) among the chargers online. It calls anything
+  voltage_max, 5 V if unset) among the chargers online, and calls anything
   under 5 W "charging slowly". The MUIC's supply had no current_max, and the
-  Type-C port's said 500 mA. So Settings showed "slow charging" on a wall
-  charger, though the charger draws 1.8 A from it (X12).
+  Type-C port's said 500 mA, so Settings showed "charging slowly" on a wall
+  charger, though the charger draws 1.8 A from it. Report USB Battery Charging
+  1.2's current for the port's type: 1.5 A for a dedicated charger or a
+  charging downstream port; 500 mA for a standard port; nothing while
+  unplugged, or while the tablet is the host.
 
 - 2026-12-15 `33d5fd77d` **usb: typec: s2mm005: Log routine events at debug level, and use scoped locks**
   - Log attach, detach, role swaps, partner discovery and the DisplayPort

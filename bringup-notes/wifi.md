@@ -10,7 +10,7 @@ See also: the AOSP tree's bringup-notes/wifi.md, for the other tree's side, wher
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-11-25 `69e8667c2` **arm64: dts: qcom: Add Samsung Galaxy Tab S6 Wi-Fi (gts6lwifi)**
   Add an initial device tree for the Samsung Galaxy Tab S6 Wi-Fi (SM-T860),
@@ -149,12 +149,12 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
   TAC0:0x2070:cmnos_thread.c:4005'
 
 - 2026-12-13 `817cf1ad0` **ANDROID: gts6lwifi: ath10k: Add switches for protected management frames**
-  X10 found the WLAN firmware crash on a disconnect tied to the protected
-  deauthentication frame (9 of 10 disconnects from a WPA3 access point, and on
-  stopping a WPA3 hotspot), and none of the earlier switches helped. Add two
-  more, to compare with the fix for it: mgmt_host_iv sends mac80211's CCMP
-  header again, and no_peer_pmf stops telling the firmware that a peer has
-  PMF.
+  The WLAN firmware crashes on a disconnect when the protected
+  deauthentication frame is involved (9 of 10 disconnects from a WPA3 access
+  point, and on stopping a WPA3 hotspot), and none of the earlier switches
+  helped. Add two more, to compare with the fix for it: mgmt_host_iv sends
+  mac80211's CCMP header again, and no_peer_pmf stops telling the firmware
+  that a peer has PMF. Bring-up only, to be dropped with the others.
 
 - 2026-12-15 `9a58d0a5f` **ANDROID: gts6lwifi: ath10k: Describe the disconnect switches as temporary**
   The comments now say what the switches are for, and that they go once the

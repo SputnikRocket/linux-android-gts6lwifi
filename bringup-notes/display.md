@@ -7,15 +7,15 @@ computed from the panel's calibration, the high brightness mode up to 500
 nits, and the DDI's colour engine (an sRGB mode by default). The DPU takes
 over from the bootloader's splash: the display clock is left running at
 registration, and the bootloader's refresh is stopped and its pipes unstaged
-before the IOMMU attaches. The white bars at boot are gone (X12). The SMMU
-faults and rainbow stripes that came with that handover have a fix waiting to
-be tested. DisplayPort out is under USB-C.
+before the IOMMU attaches. The white bars at boot are gone. The SMMU faults
+and rainbow stripes that came with that handover have a fix waiting to be
+tested. DisplayPort out is under USB-C.
 
 See also: the AOSP tree's bringup-notes/display.md, for the other tree's side, where it has one.
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-11-25 `91f8f8fe9` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Clarify DTB selection and splash comments**
   Say how the bootloader actually matches the base DTB (by SoC ID, with board-
@@ -120,12 +120,14 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
   within one frame.
 
 - 2026-11-25 `aca79f04d` **ANDROID: drm/panel: samsung-amsa05rb06: Keep status reads out of the first modeset**
-  With the status reads, run 34 never finished probing the display (the DSI
-  hosts stayed unbound, and storage and USB, waiting behind it in deferred
-  probe, never came up). The first read went out 20 ms after Display On, from
-  a work item, while the first modeset was still going: that runs inside this
-  driver's probe, from mipi_dsi_attach(), and the MSM DSI host does not keep a
-  read's bus turnaround clear of command mode frames.
+  With the status reads, the display never finished probing (the DSI hosts
+  stayed unbound, and storage and USB, waiting behind it in deferred probe,
+  never came up). The first read went out 20 ms after Display On, from a work
+  item, while the first modeset was still going, and the MSM DSI host does not
+  keep a read's bus turnaround clear of command mode frames. Read once,
+  synchronously, right after Display On, before the first frame is sent, and
+  the rest from 5 s on, well after probe. Make it opt in (status_log), and
+  have the workflow's log-saving builds turn it on.
 
 - 2026-11-25 `066424677` **drm/msm/dpu: Disable autorefresh on every command mode interface**
   dpu_encoder_phys_cmd_enable_te() turns off autorefresh, which a bootloader
@@ -312,10 +314,12 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
   the off-mode charger's screen.
 
 - 2026-12-07 `ac1a42ecd` **drm/panel: samsung-amsa05rb06: Power the panel off before its first power-on**
-  From X4 to X6, the touchscreen sensed nothing after a boot (it raised no
-  interrupt at all) until the screen had gone off and on once; after a forced
-  restart, which powers everything off, it worked right away. The screen going
-  off and on powers the panel off and on, while the touchscreen keeps running.
+  The touchscreen sensed nothing after a boot (it raised no interrupt at all)
+  until the screen had gone off and on once; after a forced restart, which
+  powers everything off, it worked right away. The screen going off and on
+  powers the panel off and on, while the touchscreen keeps running. At boot,
+  the panel is still on from the bootloader, and the driver only resets it.
+  Power it off once first, so that the first power-on is like every later one.
 
 - 2026-12-07 `0fc7c9773` **drm/panel: samsung-amsa05rb06: Use Samsung's 256 brightness levels**
   The backlight device counted tenths of a nit from 2 to 360 nits, 3581 steps,
@@ -326,9 +330,12 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
 - 2026-12-07 `dddbd1230` **drm/panel: samsung-amsa05rb06: Switch the bootloader's panel off first**
   The driver held the panel in reset from the probe, while it still showed the
   bootloader's splash, until its first prepare powered it off: the panel
-  showed white bars in between, at every boot (X6, X7). Leave it out of reset
-  at the probe, and at the first prepare switch it off as a screen off does
-  (Display Off, Sleep In) before the reset and power off.
+  showed white bars in between, at every boot. Leave it out of reset at the
+  probe, and at the first prepare switch it off as a screen off does (Display
+  Off, Sleep In) before the reset and power off. Keep it off for 1 s rather
+  than 100 ms: with 100 ms the touchscreen, which only senses once the panel
+  has been off, worked after cold boots and the charging screen but not after
+  restarts.
 
 - 2026-12-07 `7d86ea903` **drm/panel: samsung-amsa05rb06: Keep the bootloader's panel powered until switched off**
   The first power-on switches the bootloader's panel off and powers it off
@@ -340,28 +347,30 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
 - 2026-12-07 `44628848c` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Switch the panel's I/O supply off with it**
   L14A, the panel's I/O supply and the touchscreen controller's, was always
   on, so that the bootloader's splash stayed up even without the display
-  drivers. Neither chip then started from off after a restart: from X4 to X8,
-  after restarts, the touchscreen sensed nothing until the screen had gone off
-  and on, while cold boots were fine.
+  drivers. Neither chip then started from off after a restart: after restarts,
+  the touchscreen sensed nothing until the screen had gone off and on, while
+  cold boots were fine. Have it on from the bootloader only, as stock does
+  (regulator-boot-on, with the panel's and touchscreen's drivers as its
+  users), so that it goes off when both are off.
 
 - 2026-12-08 `56ec99b84` **drm/panel: samsung-amsa05rb06: Note the white bars' cause**
   The splash framebuffer held the panel's power supply until the display
   driver took over, and released it before the panel's first power-on: with no
   other user, that cut the lit panel's power, which is when the white bars
-  showed at every boot and on the off-mode charger (X5 to X8, X6's video:
-  between the bootloader's image and the first console text). Taking the
-  supplies at probe, for the touchscreen's sake, also keeps them on then. Say
-  so where they are taken.
+  showed, at every boot and on the off-mode charger, between the bootloader's
+  image and the first console text. Taking the supplies at probe, for the
+  touchscreen's sake, also keeps them on then. Say so where they are taken.
 
 - 2026-12-08 `b693c3afa` **drm/panel: samsung-amsa05rb06: Take the bootloader's panel over without powering it off**
   At its first prepare, the driver sent the bootloader's panel Display Off and
   Sleep In, then held it in reset and cut its supplies for a second before the
   power sequence. The white bars stayed up for all of that second, at every
-  boot (X8, X9): the panel never went dark, so it didn't take the commands,
-  and held in reset while lit, it shows white bars (X6, X7). In X9, where the
-  probe held the supplies so that the cut switched off the I/O supply too
-  (LDO14A), which the touchscreen's controller shares, touch was also dead
-  after every boot, cold ones included.
+  boot: the panel never went dark, so it didn't take the commands, and held in
+  reset while lit, it shows white bars. Where the probe held the supplies, the
+  cut switched off the I/O supply too (LDO14A), which the touchscreen's
+  controller shares, and touch was dead after every boot. Keep the supplies
+  the probe took through the first prepare, and go from the bootloader's panel
+  straight into the power sequence.
 
 - 2026-12-08 `bbff936d0` **drm/panel: samsung-amsa05rb06: Add the high brightness mode**
   Stock goes on above 360 nits into the panel's high brightness mode, to 500
@@ -417,12 +426,13 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
   coloured stripes until the first commit.
 
 - 2026-12-15 `c70d981d0` **drm/panel: samsung-amsa05rb06: Use scoped cleanup, and tidy comments**
-  - The calibration work takes its lock with guard(), and the dimming
+  The calibration work takes its lock with guard(), and the dimming
   computation frees its scratch buffer with __free(kfree), in place of goto-
   based cleanup; amsa05rb06_wait_tcon_ready() returned 0 whatever happened, so
-  it now returns nothing; The take-over comment explains the white bars and
-  the shared I/O supply by what happens, not by the test rounds that found
-  them.
+  it now returns nothing; the take-over comment explains the white bars and
+  the shared I/O supply by what happens. The core object's code is unchanged,
+  and the dimming code computes identical gamma tables for 3000 random
+  calibrations.
 
 - 2026-12-15 `c602cdc89` **drm/msm/dpu: Tidy the bootloader handover helpers**
   - dpu_hw_ctl_boot_unstage() takes each mixer's flush bit from

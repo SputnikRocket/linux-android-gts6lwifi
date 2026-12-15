@@ -10,7 +10,7 @@ See also: the AOSP tree's bringup-notes/cameras.md, for the other tree's side, w
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-12-14 `0061fed05` **dt-bindings: i2c: qcom-cci: Document the SM8150 CCI**
   SM8150 has two CCI controllers, CCI v2 like the other Titan SoCs. Its camera
@@ -64,9 +64,9 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
   Built in, the camera subsystem registered /dev/video0 to 15 before the video
   codec's driver, a module, loaded, which then got /dev/video16 and 17.
   Android's V4L2 Codec2 components (v4l2_codec2) only look for their devices
-  among /dev/video0 to 9, so in X12 every video played on the software
-  decoders. Build CAMSS as a module, which the AOSP tree loads after the video
-  codec's. The sensors and CCI stay built in.
+  among /dev/video0 to 9, so every video played on the software decoders.
+  Build CAMSS as a module, which the AOSP tree loads after the video codec's.
+  The sensors and CCI stay built in.
 
 - 2026-12-15 `2cfb6be5e` **media: i2c: s5k4ha: Modernise the PM ops and the match data lookup**
   - Define the runtime PM ops with DEFINE_RUNTIME_DEV_PM_OPS() and pm_ptr(),

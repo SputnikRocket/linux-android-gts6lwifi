@@ -10,7 +10,7 @@ See also: the AOSP tree's bringup-notes/touchscreen.md, for the other tree's sid
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-11-25 `e34828cb6` **dt-bindings: input: touchscreen: Add STMicroelectronics FTS1BA90A**
   Document the STMicroelectronics FTS1BA90A touchscreen controller with
@@ -41,9 +41,11 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
 
 - 2026-12-02 `3a22a1e73` **Input: fts1ba90a: Power the controller only while open**
   At boot Android closes the touchscreen and opens it again when the display's
-  viewport goes inactive and active, and in X4 the touchscreen then stayed
-  silent until the screen was turned off and on again. Opening only started
-  the controller scanning again; resuming reset and set it up too.
+  viewport goes inactive and active, and the touchscreen then stayed silent
+  until the screen was turned off and on again. Opening only started the
+  controller scanning again; resuming reset and set it up too. Do as Samsung's
+  driver does: power the controller on, reset and set it up each time the
+  device is opened, and power it off when closed or suspended.
 
 - 2026-12-06 `08105b632` **Input: fts1ba90a: Start the controller as Samsung's driver does**
   After a restart that kept the board powered, the touchscreen stayed silent
@@ -90,26 +92,30 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
   for both: it then sees the panel on, as before, and leaves the controller
   scanning, though the panel restarted under it. After that the controller
   senses nothing until the panel goes off and on again with an update in
-  between, which matches X10's touch, dead after most boots and brought back
-  by turning the screen off and on.
+  between, which matches touch dead after most boots and brought back by
+  turning the screen off and on. Note when the panel went off, and when an
+  update finds it on again with the controller still scanning in the normal
+  mode, start the controller again.
 
 - 2026-12-15 `77ff89ba6` **ANDROID: gts6lwifi: Input: fts1ba90a: Diagnostics for touch after boot**
-  Touch is still dead after most boots (X11: every boot but those after the
-  charging screen), with no interrupt while touched. Screen off and on revives
-  it: that takes the controller to its low power mode and back, and powers the
-  panel off and on. Restarting the controller with the panel on (the input
-  device inhibited and back) doesn't.
+  Touch is still dead after most boots (all but those after the charging
+  screen), with no interrupt while touched. Screen off and on revives it: that
+  takes the controller to its low power mode and back, and powers the panel
+  off and on. Restarting the controller with the panel on doesn't. Log the
+  driver's state changes, and add a write-only "diag" parameter that does one
+  step to the running controller with the panel left as it is, to find which
+  one revives it. Bring-up only, to be replaced by the fix.
 
 - 2026-12-15 `fb4f8f1fa` **ANDROID: gts6lwifi: Input: fts1ba90a: Poll the event FIFO (temporary)**
-  In X12, none of the diag steps revived touch after boot. So "poll", a new
-  step, reads the controller's event FIFO for 3 s with the IRQ off, and logs
-  up to 20 of the events queued while the screen is touched. That tells a
-  controller which reports nothing from an IRQ which never fires.
+  None of the diag steps revived touch after boot. So "poll", a new step,
+  reads the controller's event FIFO for 3 s with the IRQ off, and logs up to
+  20 of the events queued while the screen is touched. That tells a controller
+  which reports nothing from an IRQ which never fires. Temporary: it goes with
+  the other diag steps once touch after boot is fixed.
 
 - 2026-12-15 `cf4880439` **Input: fts1ba90a: Name the supplies, and log state changes at debug level**
-  - Index the supplies by name rather than by number; Log the controller's
-  state changes (opened, closed, started, stopped, low power and normal mode,
-  panel prepared and unpreparing) at debug level. Dynamic debug can switch
-  them on; Describe the calibration and the panel-restart check by what they
-  guard against, not by the test rounds that found them; Note that the device
-  ID check accepts either byte, as Samsung's driver does.
+  Index the supplies by name rather than by number; log the controller's state
+  changes at debug level, which dynamic debug can switch on; describe the
+  calibration and the panel-restart check by what they guard against; note
+  that the device ID check accepts either byte, as Samsung's driver does. With
+  the logging change undone, the object code is identical to before.

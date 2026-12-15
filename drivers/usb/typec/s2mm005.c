@@ -24,7 +24,10 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
-#include <linux/kernel.h>
+#include <linux/array_size.h>
+#include <linux/cleanup.h>
+#include <linux/completion.h>
+#include <linux/container_of.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -33,6 +36,7 @@
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
+#include <linux/string_choices.h>
 #include <linux/unaligned.h>
 #include <linux/usb/pd.h>
 #include <linux/usb/pd_vdo.h>
@@ -72,6 +76,9 @@
 /* Each CC line's plug state: in the normal orientation CC1 2, CC2 4 */
 #define S2MM005_FUNC_CC1_STATE		GENMASK(10, 8)
 #define S2MM005_FUNC_CC2_STATE		GENMASK(14, 12)
+/* The CC line the plug's CC is on reads this; the other one, VCONN's, 4 */
+#define S2MM005_CC_STATE_CC		2
+#define S2MM005_CC_STATE_VCONN		4
 #define S2MM005_FUNC_IS_SOURCE		BIT(25)
 #define S2MM005_FUNC_IS_DFP		BIT(26)
 #define S2MM005_FUNC_RP_LEVEL		GENMASK(28, 27)
@@ -281,9 +288,9 @@ static enum typec_orientation s2mm005_orientation(struct s2mm005 *s)
 	u32 cc2 = FIELD_GET(S2MM005_FUNC_CC2_STATE, s->func_state);
 	int val;
 
-	if (cc1 == 2 && cc2 == 4)
+	if (cc1 == S2MM005_CC_STATE_CC && cc2 == S2MM005_CC_STATE_VCONN)
 		return TYPEC_ORIENTATION_NORMAL;
-	if (cc1 == 4 && cc2 == 2)
+	if (cc1 == S2MM005_CC_STATE_VCONN && cc2 == S2MM005_CC_STATE_CC)
 		return TYPEC_ORIENTATION_REVERSE;
 
 	if (!s->orientation)
@@ -416,11 +423,9 @@ static void s2mm005_attach(struct s2mm005 *s, enum typec_role pwr_role)
 	struct typec_partner *partner;
 	int ret;
 
-	dev_info(s->dev, "attached as %s, %s plug (function state %#010x)\n",
-		 pwr_role == TYPEC_SOURCE ? "source" : "sink",
-		 orientation == TYPEC_ORIENTATION_REVERSE ? "reversed" :
-		 orientation == TYPEC_ORIENTATION_NORMAL ? "normal" :
-		 "unknown", s->func_state);
+	dev_dbg(s->dev, "attached as %s, orientation %d (function state %#010x)\n",
+		pwr_role == TYPEC_SOURCE ? "source" : "sink", orientation,
+		s->func_state);
 
 	s->attached = true;
 	s->swapped = false;
@@ -455,7 +460,7 @@ static void s2mm005_detach(struct s2mm005 *s)
 {
 	int ret;
 
-	dev_info(s->dev, "detached\n");
+	dev_dbg(s->dev, "detached\n");
 
 	s2mm005_dp_reset(s);
 
@@ -513,15 +518,15 @@ static void s2mm005_sync_roles(struct s2mm005 *s)
 					 TYPEC_HOST : TYPEC_DEVICE;
 
 	if (pwr_role != s->pwr_role) {
-		dev_info(s->dev, "power role swapped: %s\n",
-			 pwr_role == TYPEC_SOURCE ? "source" : "sink");
+		dev_dbg(s->dev, "power role swapped: %s\n",
+			pwr_role == TYPEC_SOURCE ? "source" : "sink");
 		s2mm005_set_pwr_role(s, pwr_role);
 	}
 
 	/* DisplayPort needs the host role, which the chip keeps */
 	if (data_role != s->data_role && !s->dp_configured) {
-		dev_info(s->dev, "data role swapped: %s\n",
-			 data_role == TYPEC_HOST ? "host" : "device");
+		dev_dbg(s->dev, "data role swapped: %s\n",
+			data_role == TYPEC_HOST ? "host" : "device");
 		s2mm005_set_data_role(s, data_role);
 	}
 }
@@ -607,9 +612,9 @@ static void s2mm005_discover_identity(struct s2mm005 *s)
 	if (s->partner)
 		typec_partner_set_identity(s->partner);
 
-	dev_info(s->dev, "partner %04x:%04x\n",
-		 PD_IDH_VID(s->partner_ident.id_header),
-		 PD_PRODUCT_PID(s->partner_ident.product));
+	dev_dbg(s->dev, "partner %04x:%04x\n",
+		PD_IDH_VID(s->partner_ident.id_header),
+		PD_PRODUCT_PID(s->partner_ident.product));
 }
 
 static void s2mm005_discover_svids(struct s2mm005 *s)
@@ -624,7 +629,7 @@ static void s2mm005_discover_svids(struct s2mm005 *s)
 	svid1 = msg[S2MM005_MSG_VDO] & 0xffff;
 	s->dp_svid = svid0 == USB_TYPEC_DP_SID || svid1 == USB_TYPEC_DP_SID;
 
-	dev_info(s->dev, "partner SVIDs %04x %04x\n", svid0, svid1);
+	dev_dbg(s->dev, "partner SVIDs %04x %04x\n", svid0, svid1);
 }
 
 static void s2mm005_discover_modes(struct s2mm005 *s)
@@ -641,8 +646,8 @@ static void s2mm005_discover_modes(struct s2mm005 *s)
 		vdo = msg[S2MM005_MSG_VDO];
 		if (DP_CAP_CAPABILITY(vdo) & DP_CAP_UFP_D)
 			s->dp_pins = DP_CAP_PIN_ASSIGN_UFP_D(vdo);
-		dev_info(s->dev, "DisplayPort capabilities %#010x: pins %#04x\n",
-			 vdo, s->dp_pins);
+		dev_dbg(s->dev, "DisplayPort capabilities %#010x: pins %#04x\n",
+			vdo, s->dp_pins);
 	}
 
 	/* As stock: the chip waits for this before it enters the mode */
@@ -660,8 +665,8 @@ static void s2mm005_enter_mode(struct s2mm005 *s)
 		return;
 
 	header = msg[S2MM005_MSG_VDM_HEADER];
-	dev_info(s->dev, "Enter Mode %04x: %s\n", PD_VDO_VID(header),
-		 PD_VDO_CMDT(header) == CMDT_RSP_ACK ? "ACK" : "NAK");
+	dev_dbg(s->dev, "Enter Mode %04x: %s\n", PD_VDO_VID(header),
+		PD_VDO_CMDT(header) == CMDT_RSP_ACK ? "ACK" : "NAK");
 }
 
 /*
@@ -698,7 +703,7 @@ static void s2mm005_dp_status(struct s2mm005 *s, u16 reg)
 		return;
 
 	status = msg[S2MM005_MSG_VDO];
-	dev_info(s->dev, "DisplayPort status %#010x\n", status);
+	dev_dbg(s->dev, "DisplayPort status %#010x\n", status);
 
 	if (!DP_STATUS_CONNECTION(status)) {
 		if (s->dp_configured && s->hpd)
@@ -725,7 +730,7 @@ static void s2mm005_dp_status(struct s2mm005 *s, u16 reg)
 		}
 
 		s->dp_pin = pin;
-		dev_info(s->dev, "DisplayPort pin assignment %c\n", 'A' + pin);
+		dev_dbg(s->dev, "DisplayPort pin assignment %c\n", 'A' + pin);
 	}
 
 	/* The hot plug, once the lines are DisplayPort's */
@@ -744,7 +749,7 @@ static void s2mm005_dp_configure(struct s2mm005 *s)
 	if (s->dp_pin < 0)
 		return;
 
-	dev_info(s->dev, "DisplayPort configured\n");
+	dev_dbg(s->dev, "DisplayPort configured\n");
 
 	s->dp_configured = true;
 	s2mm005_set_mode(s, TYPEC_MODAL_STATE(s->dp_pin), true,
@@ -758,7 +763,7 @@ static void s2mm005_exit_mode(struct s2mm005 *s)
 {
 	bool configured = s->dp_configured;
 
-	dev_info(s->dev, "Exit Mode\n");
+	dev_dbg(s->dev, "Exit Mode\n");
 
 	s2mm005_dp_reset(s);
 	if (configured)
@@ -820,7 +825,7 @@ static void s2mm005_update(struct s2mm005 *s)
 
 	/* The chip restarted: back to automatic low power mode, as stock */
 	if (s->func_state & S2MM005_FUNC_RESET) {
-		dev_info(s->dev, "the controller restarted\n");
+		dev_dbg(s->dev, "the controller restarted\n");
 		ret = s2mm005_cmd(s, S2MM005_CMD_LPM, S2MM005_LPM_AUTO);
 		if (ret)
 			dev_err(s->dev, "cannot set low power mode: %d\n", ret);
@@ -845,40 +850,38 @@ static irqreturn_t s2mm005_irq(int irq, void *data)
 
 	pm_wakeup_event(s->dev, 1000);
 
-	mutex_lock(&s->lock);
+	guard(mutex)(&s->lock);
 	s2mm005_update(s);
-	mutex_unlock(&s->lock);
 
 	return IRQ_HANDLED;
 }
 
 static int s2mm005_swap(struct s2mm005 *s, u8 mode)
 {
+	const u8 cmd[] = { S2MM005_CMD_MODE, mode };
 	int ret;
 
-	mutex_lock(&s->lock);
-	if (!s->attached || s->swap_pending) {
-		mutex_unlock(&s->lock);
-		return -EBUSY;
+	scoped_guard(mutex, &s->lock) {
+		if (!s->attached || s->swap_pending)
+			return -EBUSY;
+
+		reinit_completion(&s->swap_done);
+		s->swap_pending = true;
+		s->swap_pwr_role = s->pwr_role;
+		s->swap_data_role = s->data_role;
+		/* The roles are the chip's from now */
+		s->swapped = true;
+		ret = s2mm005_write(s, S2MM005_REG_CMD, cmd, sizeof(cmd));
+		if (ret) {
+			s->swap_pending = false;
+			return ret;
+		}
 	}
-	reinit_completion(&s->swap_done);
-	s->swap_pending = true;
-	s->swap_pwr_role = s->pwr_role;
-	s->swap_data_role = s->data_role;
-	/* The roles are the chip's from now */
-	s->swapped = true;
-	ret = s2mm005_write(s, S2MM005_REG_CMD, (u8[]){ S2MM005_CMD_MODE, mode }, 2);
-	if (ret)
-		s->swap_pending = false;
-	mutex_unlock(&s->lock);
-	if (ret)
-		return ret;
 
 	if (!wait_for_completion_timeout(&s->swap_done,
 					 msecs_to_jiffies(S2MM005_SWAP_TIMEOUT_MS))) {
-		mutex_lock(&s->lock);
+		guard(mutex)(&s->lock);
 		s->swap_pending = false;
-		mutex_unlock(&s->lock);
 		return -ETIMEDOUT;
 	}
 	return 0;
@@ -922,31 +925,27 @@ static int s2mm005_port_type_set(struct typec_port *port,
 				 enum typec_port_type type)
 {
 	struct s2mm005 *s = typec_get_drvdata(port);
+	const u8 cmd[] = {
+		S2MM005_CMD_MODE,
+		type == TYPEC_PORT_SRC ? S2MM005_MODE_SOURCE : S2MM005_MODE_SINK,
+	};
 	int ret;
 
-	mutex_lock(&s->lock);
-	s2mm005_wake(s);
-	if (type == TYPEC_PORT_DRP) {
-		ret = s2mm005_cmd(s, S2MM005_CMD_REG_WRITE, 0x01, 0x00, 0x50,
-				  0x03);
-		mutex_unlock(&s->lock);
-		return ret;
-	}
+	scoped_guard(mutex, &s->lock) {
+		s2mm005_wake(s);
+		if (type == TYPEC_PORT_DRP)
+			return s2mm005_cmd(s, S2MM005_CMD_REG_WRITE, 0x01, 0x00,
+					   0x50, 0x03);
 
-	ret = s2mm005_cmd(s, S2MM005_CMD_MODE, S2MM005_MODE_DETACH);
-	mutex_unlock(&s->lock);
-	if (ret)
-		return ret;
+		ret = s2mm005_cmd(s, S2MM005_CMD_MODE, S2MM005_MODE_DETACH);
+		if (ret)
+			return ret;
+	}
 
 	msleep(S2MM005_PORT_TYPE_DETACH_MS);
 
-	mutex_lock(&s->lock);
-	ret = s2mm005_write(s, S2MM005_REG_CMD,
-			    (u8[]){ S2MM005_CMD_MODE,
-				    type == TYPEC_PORT_SRC ? S2MM005_MODE_SOURCE :
-							     S2MM005_MODE_SINK }, 2);
-	mutex_unlock(&s->lock);
-	return ret;
+	guard(mutex)(&s->lock);
+	return s2mm005_write(s, S2MM005_REG_CMD, cmd, sizeof(cmd));
 }
 
 static const struct typec_operations s2mm005_typec_ops = {
@@ -1043,10 +1042,9 @@ static void s2mm005_stop(void *data)
 
 	disable_irq(s->client->irq);
 
-	mutex_lock(&s->lock);
+	guard(mutex)(&s->lock);
 	if (s->attached)
 		s2mm005_detach(s);
-	mutex_unlock(&s->lock);
 }
 
 static int s2mm005_get_switches(struct s2mm005 *s,
@@ -1207,9 +1205,8 @@ static int s2mm005_probe(struct i2c_client *client)
 		return ret;
 
 	/* What happened before the interrupt was there */
-	mutex_lock(&s->lock);
-	s2mm005_update(s);
-	mutex_unlock(&s->lock);
+	scoped_guard(mutex, &s->lock)
+		s2mm005_update(s);
 
 	return 0;
 }
@@ -1221,17 +1218,16 @@ static void s2mm005_shutdown(struct i2c_client *client)
 
 	disable_irq(client->irq);
 
-	mutex_lock(&s->lock);
+	guard(mutex)(&s->lock);
 	s2mm005_set_vbus(s, false);
 	s2mm005_wake(s);
 	if (FIELD_GET(S2MM005_FUNC_PD_STATE, s->func_state)) {
 		s2mm005_cmd(s, S2MM005_CMD_LPM, S2MM005_LPM_OFF_ATTACHED);
-		mdelay(110);
+		msleep(110);
 		s2mm005_wake(s);
 	}
 	s2mm005_cmd(s, S2MM005_CMD_REG_WRITE, 0x01, 0x1c, 0x10, 0x01);
 	msleep(100);
-	mutex_unlock(&s->lock);
 }
 
 static int s2mm005_suspend(struct device *dev)

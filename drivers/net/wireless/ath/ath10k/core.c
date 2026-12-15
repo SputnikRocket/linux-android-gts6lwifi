@@ -54,9 +54,10 @@ module_param_named(frame_mode, ath10k_frame_mode, uint, 0644);
 module_param_named(coredump_mask, ath10k_coredump_mask, ulong, 0444);
 
 /*
- * Bring-up switches for the WCN3998 on the Galaxy Tab S6 (gts6lwifi), whose
- * WLAN firmware crashes when the station leaves a 5 GHz access point: each
- * skips one of the commands ath10k sends around the disconnect.
+ * Temporary switches for the WCN3998 on the Galaxy Tab S6 (gts6lwifi), whose
+ * WLAN firmware crashes when the station leaves some 5 GHz access points:
+ * each skips one of the commands ath10k sends around the disconnect. They
+ * go once the crash is understood.
  */
 bool ath10k_skip_flush_peer;
 bool ath10k_skip_flush_htt;

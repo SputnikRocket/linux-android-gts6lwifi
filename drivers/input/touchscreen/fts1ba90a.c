@@ -491,6 +491,8 @@ static int fts1ba90a_start(struct fts1ba90a *ts)
 	ts->running = true;
 	ts->started_panel_off = !ts->panel_on;
 	enable_irq(ts->client->irq);
+	dev_info(&ts->client->dev, "diag: started, panel %s\n",
+		 ts->panel_on ? "on" : "off");
 
 	return 0;
 }
@@ -510,6 +512,8 @@ static void fts1ba90a_release_contacts(struct fts1ba90a *ts)
 /* Lift the contacts still down and power off, as Samsung's driver does */
 static void fts1ba90a_stop(struct fts1ba90a *ts)
 {
+	dev_info(&ts->client->dev, "diag: stopped, panel %s\n",
+		 ts->panel_on ? "on" : "off");
 	disable_irq(ts->client->irq);
 	ts->running = false;
 	ts->lowpower = false;
@@ -561,6 +565,7 @@ static int fts1ba90a_enter_lowpower(struct fts1ba90a *ts)
 	}
 
 	ts->lowpower = true;
+	dev_info(&ts->client->dev, "diag: low power mode\n");
 	return 0;
 }
 
@@ -578,6 +583,7 @@ static int fts1ba90a_exit_lowpower(struct fts1ba90a *ts)
 	}
 
 	ts->lowpower = false;
+	dev_info(&ts->client->dev, "diag: normal mode\n");
 	return 0;
 }
 
@@ -690,6 +696,7 @@ static int fts1ba90a_panel_prepared(struct drm_panel_follower *follower)
 
 	scoped_guard(mutex, &ts->input->mutex)
 		ts->panel_on = true;
+	dev_info(&ts->client->dev, "diag: panel prepared\n");
 	schedule_work(&ts->update_work);
 
 	return 0;
@@ -704,6 +711,7 @@ static int fts1ba90a_panel_unpreparing(struct drm_panel_follower *follower)
 		ts->panel_on = false;
 		ts->panel_was_off = true;
 	}
+	dev_info(&ts->client->dev, "diag: panel unpreparing\n");
 	schedule_work(&ts->update_work);
 
 	return 0;
@@ -718,6 +726,7 @@ static int fts1ba90a_input_open(struct input_dev *dev)
 {
 	struct fts1ba90a *ts = input_get_drvdata(dev);
 
+	dev_info(&ts->client->dev, "diag: opened\n");
 	return fts1ba90a_update(ts, true);
 }
 
@@ -725,8 +734,74 @@ static void fts1ba90a_input_close(struct input_dev *dev)
 {
 	struct fts1ba90a *ts = input_get_drvdata(dev);
 
+	dev_info(&ts->client->dev, "diag: closed\n");
 	fts1ba90a_update(ts, false);
 }
+
+/*
+ * Bring-up only (X12): touch is dead after most boots, and screen off and
+ * on (the low power mode and back, the panel powered off and on) revives
+ * it, a restart of the controller doesn't. Each word written to
+ * /sys/module/fts1ba90a/parameters/diag does one step to a running
+ * controller, with the panel left as it is, to find which one revives it:
+ * "opmode" (normal mode command), "lowpower" (into the low power mode and
+ * back), "scan" (scanning off and on), "calibrate", "restart".
+ */
+static struct fts1ba90a *fts1ba90a_diag_ts;
+
+static int fts1ba90a_diag_set(const char *val, const struct kernel_param *kp)
+{
+	static const u8 normal[] = { FTS_CMD_SET_OPMODE, FTS_OPMODE_NORMAL };
+	static const u8 clear[] = { FTS_CMD_CLEAR_ALL_EVENT };
+	struct fts1ba90a *ts = fts1ba90a_diag_ts;
+	int ret;
+
+	if (!ts || !ts->input)
+		return -ENODEV;
+
+	guard(mutex)(&ts->input->mutex);
+
+	if (!ts->running || ts->suspended)
+		return -EAGAIN;
+
+	if (sysfs_streq(val, "opmode")) {
+		disable_irq(ts->client->irq);
+		ret = fts1ba90a_command(ts, normal, sizeof(normal));
+		enable_irq(ts->client->irq);
+	} else if (sysfs_streq(val, "lowpower")) {
+		ret = fts1ba90a_enter_lowpower(ts);
+		if (!ret)
+			ret = fts1ba90a_exit_lowpower(ts);
+	} else if (sysfs_streq(val, "scan")) {
+		disable_irq(ts->client->irq);
+		ret = fts1ba90a_set_scan_mode(ts, FTS_SCAN_MODE_OFF);
+		msleep(20);
+		if (!ret)
+			ret = fts1ba90a_set_scan_mode(ts, FTS_SCAN_MODE_MS_SS);
+		enable_irq(ts->client->irq);
+	} else if (sysfs_streq(val, "calibrate")) {
+		disable_irq(ts->client->irq);
+		ret = fts1ba90a_calibrate(ts);
+		if (!ret)
+			ret = fts1ba90a_command(ts, clear, sizeof(clear));
+		enable_irq(ts->client->irq);
+	} else if (sysfs_streq(val, "restart")) {
+		fts1ba90a_stop(ts);
+		msleep(100);
+		ret = fts1ba90a_update(ts, input_device_enabled(ts->input));
+	} else {
+		return -EINVAL;
+	}
+
+	dev_info(&ts->client->dev, "diag: %.*s: %d\n",
+		 (int)strcspn(val, "\n"), val, ret);
+	return 0;
+}
+
+static const struct kernel_param_ops fts1ba90a_diag_ops = {
+	.set = fts1ba90a_diag_set,
+};
+module_param_cb(diag, &fts1ba90a_diag_ops, NULL, 0200);
 
 static int fts1ba90a_probe(struct i2c_client *client)
 {
@@ -840,6 +915,8 @@ static int fts1ba90a_probe(struct i2c_client *client)
 	ret = input_register_device(ts->input);
 	if (ret)
 		return ret;
+
+	fts1ba90a_diag_ts = ts;
 
 	if (drm_is_panel_follower(dev)) {
 		ts->panel_follower.funcs = &fts1ba90a_panel_follower_funcs;

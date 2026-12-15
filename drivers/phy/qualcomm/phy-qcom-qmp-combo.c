@@ -3987,6 +3987,27 @@ static int qmp_combo_dp_configure(struct phy *phy, union phy_configure_opts *opt
 	return 0;
 }
 
+/*
+ * DisplayPort takes all four lanes only when the USB-C mux gave it the whole
+ * connector; alongside USB 3, it has two
+ */
+static int qmp_combo_dp_validate(struct phy *phy, enum phy_mode mode,
+				 int submode, union phy_configure_opts *opts)
+{
+	struct qmp_combo *qmp = phy_get_drvdata(phy);
+	unsigned int max_lanes;
+
+	if (mode != PHY_MODE_DP)
+		return -EINVAL;
+
+	scoped_guard(mutex, &qmp->phy_mutex)
+		max_lanes = qmp->qmpphy_mode == QMPPHY_MODE_DP_ONLY ? 4 : 2;
+
+	opts->dp.lanes = min(opts->dp.lanes, max_lanes);
+
+	return 0;
+}
+
 static int qmp_combo_dp_calibrate(struct phy *phy)
 {
 	struct qmp_combo *qmp = phy_get_drvdata(phy);
@@ -4353,6 +4374,7 @@ static const struct phy_ops qmp_combo_usb_phy_ops = {
 static const struct phy_ops qmp_combo_dp_phy_ops = {
 	.init		= qmp_combo_dp_init,
 	.configure	= qmp_combo_dp_configure,
+	.validate	= qmp_combo_dp_validate,
 	.power_on	= qmp_combo_dp_power_on,
 	.calibrate	= qmp_combo_dp_calibrate,
 	.power_off	= qmp_combo_dp_power_off,

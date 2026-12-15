@@ -274,7 +274,6 @@ static int sm5705_muic_get_property(struct power_supply *psy,
 				    union power_supply_propval *val)
 {
 	struct sm5705_muic *muic = power_supply_get_drvdata(psy);
-
 	int ret;
 
 	switch (psp) {
@@ -344,10 +343,10 @@ static void sm5705_muic_attach_work(struct work_struct *work)
 	if (!muic->attached) {
 		regmap_read(muic->regmap, SM5705_REG_DEVICE_TYPE1, &devt1);
 		regmap_read(muic->regmap, SM5705_REG_DEVICE_TYPE3, &devt3);
-		dev_info(muic->dev,
-			 "attached: type %#04x, device type %#04x %#04x%s\n",
-			 type, devt1, devt3,
-			 muic->rescanned ? ", after a rescan" : "");
+		dev_dbg(muic->dev,
+			"attached: type %#04x, device type %#04x %#04x%s\n",
+			type, devt1, devt3,
+			muic->rescanned ? ", after a rescan" : "");
 		muic->attached = true;
 	}
 
@@ -457,13 +456,13 @@ static int sm5705_muic_set_role(struct usb_role_switch *sw, enum usb_role role)
 {
 	struct sm5705_muic *muic = usb_role_switch_get_drvdata(sw);
 
-	mutex_lock(&muic->lock);
-	WRITE_ONCE(muic->role, role);
-	if (role == USB_ROLE_HOST)
-		WRITE_ONCE(muic->host_session, true);
-	else if (role == USB_ROLE_DEVICE)
-		WRITE_ONCE(muic->host_session, false);
-	mutex_unlock(&muic->lock);
+	scoped_guard(mutex, &muic->lock) {
+		WRITE_ONCE(muic->role, role);
+		if (role == USB_ROLE_HOST)
+			WRITE_ONCE(muic->host_session, true);
+		else if (role == USB_ROLE_DEVICE)
+			WRITE_ONCE(muic->host_session, false);
+	}
 
 	sm5705_muic_update(muic);
 

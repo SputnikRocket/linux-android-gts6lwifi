@@ -419,16 +419,16 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
 - 2026-12-15 `c70d981d0` **drm/panel: samsung-amsa05rb06: Use scoped cleanup, and tidy comments**
   - The calibration work takes its lock with guard(), and the dimming
   computation frees its scratch buffer with __free(kfree), in place of goto-
-  based cleanup. - amsa05rb06_wait_tcon_ready() returned 0 whatever happened,
-  so it now returns nothing. - The take-over comment explains the white bars
-  and the shared I/O supply by what happens, not by the test rounds that found
+  based cleanup; amsa05rb06_wait_tcon_ready() returned 0 whatever happened, so
+  it now returns nothing; The take-over comment explains the white bars and
+  the shared I/O supply by what happens, not by the test rounds that found
   them.
 
 - 2026-12-15 `c602cdc89` **drm/msm/dpu: Tidy the bootloader handover helpers**
   - dpu_hw_ctl_boot_unstage() takes each mixer's flush bit from
   dpu_hw_ctl_update_pending_flush_mixer(). It no longer keeps a copy of the
-  table, which also covers LM_6 and LM_7 now. It moves below that helper. -
+  table, which also covers LM_6 and LM_7 now. It moves below that helper;
   dpu_hw_pingpong_boot_autorefresh() moves above the kernel-doc of
   dpu_hw_pingpong_init(), which it had split from its function. That fixes the
-  W=1 kernel-doc warnings. - The dump of the pipes a bootloader left fetching
-  is logged at KMS debug level, and its comment says what it is for.
+  W=1 kernel-doc warnings; The dump of the pipes a bootloader left fetching is
+  logged at KMS debug level, and its comment says what it is for.

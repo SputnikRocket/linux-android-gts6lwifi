@@ -72,6 +72,6 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
   - Define the runtime PM ops with DEFINE_RUNTIME_DEV_PM_OPS() and pm_ptr(),
   in place of the deprecated SET_RUNTIME_PM_OPS(). A sensor left powered
   across a system suspend is now powered off for it, through
-  pm_runtime_force_suspend(). - Take the model from device_get_match_data(). -
+  pm_runtime_force_suspend(); Take the model from device_get_match_data();
   Give subdevice finalisation an error message of its own. It repeated the
-  media pads' message. - Log the sensor's detection at debug level.
+  media pads' message; Log the sensor's detection at debug level.

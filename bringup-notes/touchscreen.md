@@ -107,9 +107,9 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
   controller which reports nothing from an IRQ which never fires.
 
 - 2026-12-15 `cf4880439` **Input: fts1ba90a: Name the supplies, and log state changes at debug level**
-  - Index the supplies by name rather than by number. - Log the controller's
+  - Index the supplies by name rather than by number; Log the controller's
   state changes (opened, closed, started, stopped, low power and normal mode,
   panel prepared and unpreparing) at debug level. Dynamic debug can switch
-  them on. - Describe the calibration and the panel-restart check by what they
-  guard against, not by the test rounds that found them. - Note that the
-  device ID check accepts either byte, as Samsung's driver does.
+  them on; Describe the calibration and the panel-restart check by what they
+  guard against, not by the test rounds that found them; Note that the device
+  ID check accepts either byte, as Samsung's driver does.

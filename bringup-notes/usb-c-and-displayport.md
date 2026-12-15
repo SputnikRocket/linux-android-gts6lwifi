@@ -173,13 +173,13 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
 - 2026-12-15 `33d5fd77d` **usb: typec: s2mm005: Log routine events at debug level, and use scoped locks**
   - Log attach, detach, role swaps, partner discovery and the DisplayPort
   exchange at debug level. Dynamic debug can switch them on. The probe still
-  reports the chip's versions. - Name the CC lines' plug states the
-  orientation is read from. - Take the lock with guard() and scoped_guard(). -
-  Build the commands in local arrays rather than compound literals. - Include
-  what the driver uses in place of kernel.h. - Sleep rather than busy-wait for
-  the 110 ms at shutdown.
+  reports the chip's versions; Name the CC lines' plug states the orientation
+  is read from; Take the lock with guard() and scoped_guard(); Build the
+  commands in local arrays rather than compound literals; Include what the
+  driver uses in place of kernel.h; Sleep rather than busy-wait for the 110 ms
+  at shutdown.
 
 - 2026-12-15 `1c037ca99` **ANDROID: extcon: sm5705: Log the attach at debug level, and use a scoped lock**
   - Log the port's detection result at debug level. Dynamic debug can switch
-  it on. - Take the lock with scoped_guard() when the role is set. - Drop a
-  stray blank line among the declarations.
+  it on; Take the lock with scoped_guard() when the role is set; Drop a stray
+  blank line among the declarations.

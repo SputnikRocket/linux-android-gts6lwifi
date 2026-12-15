@@ -602,14 +602,6 @@ static void dpu_hw_intf_program_intf_cmd_cfg(struct dpu_hw_intf *intf,
 }
 
 /**
- * dpu_hw_intf_init() - Initializes the INTF driver for the passed
- * interface catalog entry.
- * @dev:  Corresponding device for devres management
- * @cfg:  interface catalog entry for which driver object is required
- * @addr: mapped register io address of MDP
- * @mdss_rev: dpu core's major and minor versions
- */
-/**
  * dpu_hw_intf_boot_autorefresh() - Check for, or stop, a bootloader's autorefresh
  * @cfg:  the interface's catalog entry
  * @addr: mapped register io address of MDP
@@ -634,12 +626,25 @@ bool dpu_hw_intf_boot_autorefresh(const struct dpu_intf_cfg *cfg,
 	if (!(val & BIT(31)))
 		return false;
 
-	if (stop)
+	if (stop) {
+		void __iomem *vsync = addr + cfg->base + INTF_TEAR_SYNC_CONFIG_VSYNC;
+
+		/* The external TE off first, as in dpu_hw_intf_disable_autorefresh() */
+		writel_relaxed(readl_relaxed(vsync) & ~BIT(20), vsync);
 		writel_relaxed(val & ~BIT(31), reg);
+	}
 
 	return true;
 }
 
+/**
+ * dpu_hw_intf_init() - Initializes the INTF driver for the passed
+ * interface catalog entry.
+ * @dev:  Corresponding device for devres management
+ * @cfg:  interface catalog entry for which driver object is required
+ * @addr: mapped register io address of MDP
+ * @mdss_rev: dpu core's major and minor versions
+ */
 struct dpu_hw_intf *dpu_hw_intf_init(struct drm_device *dev,
 				     const struct dpu_intf_cfg *cfg,
 				     void __iomem *addr,

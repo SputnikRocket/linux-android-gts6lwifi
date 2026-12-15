@@ -23,6 +23,10 @@
  * from suspend for it. It turns the charging off with the charge enable
  * pin.
  *
+ * Userspace can hold the charging off while the port powers the system
+ * (charge_behaviour inhibit-charge), with the same pin: to keep the battery
+ * below a charge limit, for one.
+ *
  * The charger also powers the USB port, for USB OTG: it then runs as a
  * boost converter from the battery. The driver registers this as the
  * port's VBUS regulator, with Samsung's settings: 5.1 V, up to 1.5 A.
@@ -152,6 +156,7 @@ struct sm5705_chg {
 	int usb_type;		/* that the charger was set for, or -1 */
 	enum sm5705_chg_zone zone;	/* the temperature region set for */
 	bool charging_set;	/* the charging was set for usb_type and zone */
+	bool inhibit;		/* charge_behaviour is inhibit-charge */
 	bool stopping;		/* no more updates */
 	unsigned int opmode;	/* the operating mode before USB OTG */
 };
@@ -334,7 +339,8 @@ static int sm5705_chg_set_charging(struct sm5705_chg *chg, int usb_type,
 	const struct power_supply_battery_info *info = chg->info;
 	int ua = info->constant_charge_current_max_ua;
 	int uv = info->constant_charge_voltage_max_uv;
-	bool enable = zone != SM5705_ZONE_COLD && zone != SM5705_ZONE_HOT;
+	bool enable = zone != SM5705_ZONE_COLD && zone != SM5705_ZONE_HOT &&
+		      !chg->inhibit;
 	unsigned int ma;
 	int ret;
 
@@ -460,9 +466,10 @@ static bool sm5705_chg_update(struct sm5705_chg *chg)
 	} else if (usb_type >= 0 && !chg->temp && !chg->charging_set) {
 		/* With no thermistor, the charge current for the port */
 		ret = sm5705_chg_set_fastchg(chg, sm5705_chg_charge_ma(usb_type));
+		if (!ret && chg->enable)
+			ret = gpiod_direction_output(chg->enable, !chg->inhibit);
 		if (ret)
-			dev_err(chg->dev, "cannot set the charge current: %d\n",
-				ret);
+			dev_err(chg->dev, "cannot set the charging: %d\n", ret);
 		chg->charging_set = !ret;
 	}
 
@@ -509,13 +516,14 @@ static void sm5705_chg_external_power_changed(struct power_supply *psy)
 	sm5705_chg_queue_update(power_supply_get_drvdata(psy));
 }
 
-/* Whether the charging is off for the battery's temperature */
+/* Whether the charging is held off, or off for the battery's temperature */
 static bool sm5705_chg_stopped(struct sm5705_chg *chg)
 {
 	guard(mutex)(&chg->lock);
 
-	return chg->charging_set && chg->info &&
-	       (chg->zone == SM5705_ZONE_COLD || chg->zone == SM5705_ZONE_HOT);
+	return chg->inhibit ||
+	       (chg->charging_set && chg->info &&
+		(chg->zone == SM5705_ZONE_COLD || chg->zone == SM5705_ZONE_HOT));
 }
 
 static int sm5705_chg_get_property(struct power_supply *psy,
@@ -588,9 +596,50 @@ static int sm5705_chg_get_property(struct power_supply *psy,
 			return ret;
 		val->intval = sm5705_chg_topoff_from_reg(reg) * 1000;
 		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		scoped_guard(mutex, &chg->lock)
+			val->intval = chg->inhibit ?
+				POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE :
+				POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+		return 0;
 	default:
 		return -EINVAL;
 	}
+}
+
+static int sm5705_chg_set_property(struct power_supply *psy,
+				   enum power_supply_property psp,
+				   const union power_supply_propval *val)
+{
+	struct sm5705_chg *chg = power_supply_get_drvdata(psy);
+	bool inhibit;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		/* The pin is what holds the charging off */
+		if (!chg->enable)
+			return -EOPNOTSUPP;
+
+		inhibit = val->intval ==
+			  POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
+		scoped_guard(mutex, &chg->lock) {
+			if (inhibit == chg->inhibit)
+				return 0;
+			chg->inhibit = inhibit;
+			chg->charging_set = false;
+		}
+		dev_dbg(chg->dev, "charging %s\n", inhibit ? "held off" : "allowed");
+		sm5705_chg_queue_update(chg);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int sm5705_chg_property_is_writeable(struct power_supply *psy,
+					    enum power_supply_property psp)
+{
+	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR;
 }
 
 static const enum power_supply_property sm5705_chg_properties[] = {
@@ -601,6 +650,7 @@ static const enum power_supply_property sm5705_chg_properties[] = {
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
 	POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
 };
 
 /*
@@ -610,9 +660,13 @@ static const enum power_supply_property sm5705_chg_properties[] = {
 static const struct power_supply_desc sm5705_chg_desc = {
 	.name = "sm5705-charger",
 	.type = POWER_SUPPLY_TYPE_UNKNOWN,
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
 	.properties = sm5705_chg_properties,
 	.num_properties = ARRAY_SIZE(sm5705_chg_properties),
 	.get_property = sm5705_chg_get_property,
+	.set_property = sm5705_chg_set_property,
+	.property_is_writeable = sm5705_chg_property_is_writeable,
 	.external_power_changed = sm5705_chg_external_power_changed,
 };
 
@@ -824,10 +878,6 @@ static int sm5705_chg_probe(struct i2c_client *client)
 			chg->charging_set = false;
 		}
 	}
-
-	ret = devm_add_action_or_reset(dev, sm5705_chg_stop, chg);
-	if (ret)
-		return ret;
 
 	rcfg.dev = dev;
 	rcfg.driver_data = chg;

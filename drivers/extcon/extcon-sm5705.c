@@ -240,6 +240,35 @@ static int sm5705_muic_get_usb_type(struct sm5705_muic *muic, int *type)
 	return 0;
 }
 
+/* What the port may supply by its type, as USB Battery Charging 1.2 has it */
+static int sm5705_muic_get_current_max(struct sm5705_muic *muic, int *ua)
+{
+	int online, type, ret;
+
+	ret = sm5705_muic_get_online(muic, &online);
+	if (ret)
+		return ret;
+	if (!online || READ_ONCE(muic->host_session)) {
+		*ua = 0;
+		return 0;
+	}
+
+	ret = sm5705_muic_get_usb_type(muic, &type);
+	if (ret)
+		return ret;
+
+	switch (type) {
+	case POWER_SUPPLY_USB_TYPE_DCP:
+	case POWER_SUPPLY_USB_TYPE_CDP:
+		*ua = 1500000;
+		break;
+	default:
+		*ua = 500000;
+		break;
+	}
+	return 0;
+}
+
 static int sm5705_muic_get_property(struct power_supply *psy,
 				    enum power_supply_property psp,
 				    union power_supply_propval *val)
@@ -257,6 +286,8 @@ static int sm5705_muic_get_property(struct power_supply *psy,
 		return ret;
 	case POWER_SUPPLY_PROP_USB_TYPE:
 		return sm5705_muic_get_usb_type(muic, &val->intval);
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		return sm5705_muic_get_current_max(muic, &val->intval);
 	default:
 		return -EINVAL;
 	}
@@ -265,6 +296,7 @@ static int sm5705_muic_get_property(struct power_supply *psy,
 static const enum power_supply_property sm5705_muic_properties[] = {
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_USB_TYPE,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
 };
 
 static const struct power_supply_desc sm5705_muic_usb_desc = {

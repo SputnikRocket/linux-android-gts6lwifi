@@ -18,8 +18,8 @@
 #include <linux/i2c.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
-#include <linux/of.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <linux/units.h>
 
@@ -944,7 +944,7 @@ static int s5k4ha_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	s5k4ha->dev = &client->dev;
-	s5k4ha->model = of_device_get_match_data(&client->dev);
+	s5k4ha->model = device_get_match_data(&client->dev);
 	if (!s5k4ha->model)
 		return -ENODEV;
 	s5k4ha->link_freq_menu[0] = s5k4ha->model->link_freq;
@@ -1024,7 +1024,7 @@ static int s5k4ha_probe(struct i2c_client *client)
 	ret = v4l2_subdev_init_finalize(&s5k4ha->sd);
 	if (ret < 0) {
 		dev_err_probe(s5k4ha->dev, ret,
-			      "failed to init media entity pads\n");
+			      "failed to initialize the subdevice\n");
 		goto media_entity_cleanup;
 	}
 
@@ -1042,7 +1042,7 @@ static int s5k4ha_probe(struct i2c_client *client)
 	pm_runtime_use_autosuspend(s5k4ha->dev);
 	pm_runtime_idle(s5k4ha->dev);
 
-	dev_info(s5k4ha->dev, "%s found\n", s5k4ha->model->name);
+	dev_dbg(s5k4ha->dev, "%s found\n", s5k4ha->model->name);
 
 	return 0;
 
@@ -1080,9 +1080,8 @@ static void s5k4ha_remove(struct i2c_client *client)
 	}
 }
 
-static const struct dev_pm_ops s5k4ha_pm_ops = {
-	SET_RUNTIME_PM_OPS(s5k4ha_power_off, s5k4ha_power_on, NULL)
-};
+static DEFINE_RUNTIME_DEV_PM_OPS(s5k4ha_pm_ops, s5k4ha_power_off,
+				 s5k4ha_power_on, NULL);
 
 static const struct of_device_id s5k4ha_of_match[] = {
 	{ .compatible = "samsung,s5k4ha", .data = &s5k4ha_model },
@@ -1094,13 +1093,12 @@ MODULE_DEVICE_TABLE(of, s5k4ha_of_match);
 static struct i2c_driver s5k4ha_i2c_driver = {
 	.driver = {
 		.name = "s5k4ha",
-		.pm = &s5k4ha_pm_ops,
+		.pm = pm_ptr(&s5k4ha_pm_ops),
 		.of_match_table = s5k4ha_of_match,
 	},
 	.probe = s5k4ha_probe,
 	.remove = s5k4ha_remove,
 };
-
 module_i2c_driver(s5k4ha_i2c_driver);
 
 MODULE_DESCRIPTION("Samsung S5K4HA and S5K5E9 image sensor driver");

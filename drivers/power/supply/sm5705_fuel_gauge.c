@@ -21,8 +21,8 @@
 
 #include <linux/bits.h>
 #include <linux/i2c.h>
-#include <linux/limits.h>
 #include <linux/iio/consumer.h>
+#include <linux/limits.h>
 #include <linux/math.h>
 #include <linux/math64.h>
 #include <linux/minmax.h>
@@ -144,17 +144,6 @@ static int sm5705_fg_get_current(struct sm5705_fg *fg, int *ua)
 	return 0;
 }
 
-/*
- * From whether a supply is online (the USB port, from the device tree's
- * power-supplies), as long as there is no charger driver to ask: the
- * charger charges whenever there is one. On a weak port, a PC's, the
- * current through the battery goes back and forth around 0 as the tablet
- * draws more than the port gives, but the battery is charging all the
- * same, as stock reports it. Once charged full, the battery stays full
- * until it is unplugged or the charger would charge it again: at full
- * charge, the current goes back and forth around 0 too, as the charger
- * tops it off and the tablet draws from it.
- */
 static int sm5705_fg_get_temp(struct sm5705_fg *fg, int *decidegrees)
 {
 	int ret;
@@ -211,6 +200,16 @@ static int sm5705_fg_get_health(struct sm5705_fg *fg, int *health)
 	return 0;
 }
 
+/*
+ * From whether a supply is online (the USB port, from the device tree's
+ * power-supplies): the charger charges whenever there is one. On a weak
+ * port, a PC's, the current through the battery goes back and forth around
+ * 0 as the tablet draws more than the port gives, but the battery is
+ * charging all the same, as stock reports it. Once charged full, the
+ * battery stays full until it is unplugged or the charger would charge it
+ * again: at full charge, the current goes back and forth around 0 too, as
+ * the charger tops it off and the tablet draws from it.
+ */
 static int sm5705_fg_get_status(struct sm5705_fg *fg, int *status)
 {
 	int ua, percent, supplied, health, ret;
@@ -375,7 +374,7 @@ static int sm5705_fg_probe(struct i2c_client *client)
 		fg->info = NULL;
 
 	if (sm5705_fg_model_loaded(fg))
-		dev_info(dev, "device ID %#x, battery model loaded\n", id);
+		dev_dbg(dev, "device ID %#x, battery model loaded\n", id);
 	else
 		dev_warn(dev, "device ID %#x, no battery model loaded: state of charge unknown\n",
 			 id);

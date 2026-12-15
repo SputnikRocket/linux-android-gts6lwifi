@@ -1,0 +1,95 @@
+# Video codecs
+
+Venus (IRIS1) gets SM8150 support in upstream's driver, with stock's clock
+rates and limits, built as modules that load their firmware from the vendor
+partition. Android's V4L2 codecs look for Venus among /dev/video0 to 9, so the
+camera subsystem is a module loaded after Venus.
+
+See also: the AOSP tree's bringup-notes/video-codecs.md, for the other tree's side, where it has one.
+
+## Changelog
+
+Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+
+- 2026-12-08 `2d6ac348c` **media: venus: hfi_cmds: Pack the work route for HFI 4XX too**
+  The work route property (the number of video pipes a session uses) was only
+  packed for HFI 6XX, though HFI 4XX firmware takes it too: Qualcomm's
+  downstream driver sets it on SM8150, whose firmware speaks HFI 4XX.
+
+- 2026-12-08 `8942a8fd0` **dt-bindings: media: Add Qualcomm SM8150 Venus**
+  SM8150's video encoder and decoder is a Venus with an IRIS1 wrapper and one
+  video codec core. It is clocked and powered like SDM845's, with one core's
+  clocks and power domain instead of two (SM8150's second codec power domain
+  and clock are its computer vision processor's), and its performance levels
+  on MMCX.
+
+- 2026-12-08 `288b5075b` **media: venus: Add SM8150 support**
+  SM8150's Venus has an IRIS1 wrapper, which the driver knows of but no
+  platform uses. Its firmware speaks HFI 4XX and its registers are laid out as
+  SDM845's (AR50), so it takes the HFI 4XX paths, with what Qualcomm's
+  downstream driver for SM8150 does differently for IRIS1: unmask the watchdog
+  and CPU interrupts, as IRIS2 does, rather than set the codec's alone;; set
+  the CPU's clock gating and clock configuration back to their defaults
+  (WRAPPER_CPU_CGC_DIS, WRAPPER_CPU_CLOCK_CONFIG) once the clocks are on;;
+  decode on both of its video pipes (the work route), as IRIS2 does.
+
+- 2026-12-08 `6b0c76cbb` **arm64: dts: qcom: sm8150: Add the video codec**
+  Add the Venus video encoder and decoder, with the clocks, power domains,
+  interconnect paths and SMMU stream Qualcomm's downstream device tree gives
+  it on SM8150 v2, and the operating points of its core clock (240 to 533 MHz,
+  at low SVS to turbo on MMCX), as downstream's clock driver allows them. Its
+  firmware goes in the reserved venus_mem.
+
+- 2026-12-08 `1e5a35b41` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Enable the video codec**
+  Enable Venus with its Samsung-signed firmware, from the tablet's firmware
+  partition, as the GPU's zap shader.
+
+- 2026-12-08 `e9a9201ca` **ANDROID: gts6lwifi: Build the video codec driver**
+  Build Venus as a module, which Android loads once /vendor, with the firmware
+  partition linked into /vendor/firmware, is mounted: it loads its firmware
+  when it probes.
+
+- 2026-12-08 `1e8276ee9` **dt-bindings: media: qcom,sm8150-venus: Add the bridge resets**
+  Qualcomm's downstream driver resets SM8150's AHB to AXI bridge at each power
+  on: the controller's bus and core clocks, and the codec core's bus. Describe
+  the three resets.
+
+- 2026-12-08 `48fea8bcd` **media: venus: Reset SM8150's AHB to AXI bridge**
+  Qualcomm's downstream driver resets IRIS1's AHB to AXI bridge each time it
+  powers the core on (its VPU5 "prepare_ahb2axi_bridge"): the controller's bus
+  and core clocks and the codec core's bus, asserted and deasserted before the
+  clocks are enabled. The HFI 4XX power path does that for a platform's
+  resets, at power on and off; SM8150 had none.
+
+- 2026-12-08 `5ffd30bcf` **arm64: dts: qcom: sm8150: Give the video codec its bridge resets**
+  The AXIC and core clocks' resets, and AXI0's, as Qualcomm's downstream
+  device tree gives them (it also resets AXI1, the computer vision
+  processor's).
+
+- 2026-12-08 `c1110b0db` **ANDROID: gts6lwifi: Build the video clock controller**
+  The video codec never probed in X9: of its suppliers, the video clock
+  controller (clock-controller@ab00000, qcom,sm8150-videocc) had no driver, as
+  the config fragment had it off, and the codec waited for it for good. Both,
+  unprobed, also held the GCC's and the RPMh power domains' sync_state back.
+
+- 2026-12-08 `0eccfa5bc` **media: venus: venc: Run IRIS1's encoder on both pipes**
+  The decoder sets IRIS1's work route to its two pipes; the encoder set none,
+  and ran with the firmware's default. Samsung's SM8150 driver
+  (msm_vidc_decide_work_route()) runs the encoder on both pipes too, except on
+  one for VP8, for slices of a set size in bytes, and for constant bitrate up
+  to 720p at 30 frames per second, unless at constant quality. Do the same,
+  before setting the work mode, as it does.
+
+- 2026-12-14 `f16c31d45` **media: venus: vdec: allow G_FMT on CAPTURE before the source change event**
+  The stateful decoder interface says that, until the decoder signals
+  V4L2_EVENT_SOURCE_CHANGE, VIDIOC_G_FMT, VIDIOC_S_FMT, VIDIOC_TRY_FMT and
+  VIDIOC_REQBUFS on the CAPTURE queue "will not return the real values for the
+  stream": they still succeed. Venus fails VIDIOC_G_FMT on CAPTURE with
+  -EINVAL in that state, for a client subscribed to the event.
+
+- 2026-12-15 `61d15f216` **ANDROID: gts6lwifi: config: Build in dynamic debug**
+  gki_defconfig has the dynamic debug core only, for modules built with it, so
+  drivers' debug messages can't be switched on at run time. The video codec
+  driver prints its firmware's messages, which say why it refuses a session,
+  as debug messages: X11's decoders failed with "session error 1009" and
+  nothing else.

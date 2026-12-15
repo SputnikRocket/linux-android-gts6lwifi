@@ -1,0 +1,76 @@
+# Bluetooth
+
+The WCN3998's Bluetooth, through hci_qca over the UART, with A2DP working.
+
+See also: the AOSP tree's bringup-notes/bluetooth.md, for the other tree's side, where it has one.
+
+## Changelog
+
+Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+
+- 2026-11-26 `62e7e174a` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Keep the Bluetooth UART pins on the UART**
+  The WCN3998 never answers hci_qca's first command (0xfc00, tx timeout, on
+  every retry). It takes its power-on and power-off commands as pulses on its
+  UART RX line, our TX, and hci_qca closes and reopens the port right after
+  the power-on pulse. With a sleep state, that hands TX to the GPIO block and
+  back in between, and the switch can read as another pulse.
+
+- 2026-11-29 `31d867838` **ANDROID: gts6lwifi: Build the Qualcomm WCN power sequencer**
+  The WCN3998's PMU is now described in the device tree, and hci_qca and
+  ath10k power the chip through its power sequencer.
+
+- 2026-11-30 `3faa460d2` **Bluetooth: hci_qca: Optionally keep the port open after the power-on pulse**
+  After the WCN399x power-on pulse, hci_qca closes and reopens the port "to
+  sync host with device". On the Samsung Galaxy Tab S6 (WCN3998), the circuit
+  that decodes the pulses on the controller's RX line (the host's TX) also
+  turns the controller off while that line is held low, as it is while the
+  port is closed: the reopen undoes the power-on pulse, and the controller
+  never answers the first command (0xfc00, tx timeout). The stock Bluetooth
+  HAL there never closes the port during bring-up.
+
+- 2026-11-30 `ff3356a3c` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Power Bluetooth through the WCN3998 PMU**
+  Bluetooth didn't answer hci_qca. With the UART pins handed to the GPIO block
+  and pulled up while the port is closed (before 62e7e174a), a rebind with the
+  modem up worked, but the modem's WLAN firmware mostly failed to start, the
+  modem restarting every 40 s; with Samsung's pin setup the modem is fine, but
+  the reopen after the power-on pulse holds TX low and turns Bluetooth off
+  again. Ask hci_qca to keep the port open (qcom,keep-uart-open).
+
+- 2026-11-30 `4ab753275` **ANDROID: gts6lwifi: Build the Qualcomm WCN power sequencer**
+  Bluetooth powers the WCN3998 through its PMU.
+
+- 2026-11-30 `38aac3f2a` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Put Bluetooth's RX back on the UART on open**
+  Since 62e7e174a the Bluetooth UART has only a default pin state, and the
+  controller never answered (rx 0 on every attempt). RX (GPIO 46) is also the
+  UART's wakeup interrupt, and requesting that interrupt muxes the pin to GPIO
+  behind pinctrl's back; with no other state, pinctrl never applies the
+  default state again, so RX stayed on GPIO.
+
+- 2026-11-30 `c605950da` **Bluetooth: hci_qca: Describe qcom,keep-uart-open by what it avoids**
+  The controller not answering on the Galaxy Tab S6 turned out to be its RX
+  pin left on GPIO, not the reopen. Describe the option by what it avoids, the
+  line changes of closing the port being taken as a power-off pulse, rather
+  than as an established fact about that board.
+
+- 2026-11-30 `d2a1604ae` **Revert the hci_qca qcom,keep-uart-open option**
+  This reverts commits c605950da ("Bluetooth: hci_qca: Describe qcom,keep-
+  uart-open by what it avoids") and 3faa460d2 ("Bluetooth: hci_qca: Optionally
+  keep the port open after the power-on pulse").
+
+- 2026-11-30 `4cfab5c52` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Drop the Bluetooth UART's wakeup interrupt**
+  Bluetooth never answers at boot, but does after a later rebind. RX (GPIO 46)
+  is the UART's wakeup interrupt too, and requesting that interrupt at probe
+  muxes the pin to GPIO behind pinctrl's back; the UART gets RX back only when
+  its default pin state is applied again, on a runtime resume that changes the
+  pin state. hci_qca opens the port while the UART is still runtime active
+  from its probe, and closes and reopens it faster than it suspends, so at
+  boot RX can stay on GPIO for every attempt (rx 0, no byte from the
+  controller).
+
+- 2026-11-30 `ceb2b923a` **ANDROID: gts6lwifi: Build Bluetooth's UART driver as a module**
+  hci_qca's first setup ran at 0.6 s, before /vendor, which holds the
+  WCN3998's Bluetooth firmware (qca/crbtfw21.tlv, crnv21.bin), was mounted,
+  and on a UART still runtime active from its own probe. Build hci_uart (with
+  btqca) as a module, as GKI does, for Android to load with the Wi-Fi stack
+  from /vendor/lib/modules; without the Broadcom protocol, which would pull in
+  btbcm.

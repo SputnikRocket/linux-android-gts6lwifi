@@ -1,0 +1,29 @@
+# Storage
+
+UFS (system, vendor, data) and the microSD slot.
+
+See also: the AOSP tree's bringup-notes/storage.md, for the other tree's side, where it has one.
+
+## Changelog
+
+Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+
+- 2026-11-25 `3fcac0b96` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the Android fstab, drop PM8150B**
+  With storage working, the kernel mounts system and starts Android's init,
+  whose first stage then gives up: "ReadFstabFromDt(): failed to read fstab
+  from dt". With system as root there is no ramdisk to hold an fstab, so stock
+  describes vendor and product in the device tree, in its dtbo. Do the same,
+  with the /dev/block/by-name paths that first stage init creates from
+  androidboot.boot_devices, and without AVB, as this kernel needs a vbmeta
+  with verification disabled anyway.
+
+- 2026-11-25 `6f91f40f6` **ANDROID: gts6lwifi: Build zram in**
+  gki_defconfig has zram as a module, and nothing on this device loads
+  modules: the boot image's ramdisk is AOSP's first stage init alone.
+  Android's fstab sets up zram0 as swap, so build zram in.
+
+- 2026-11-30 `c80ab6a49` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Drop the Android fstab**
+  The fstab under /firmware/android was for Samsung's stock Android, which
+  mounted vendor and product from the device tree. AOSP's first stage init no
+  longer reads one (it reads the fstab in its ramdisk), and there is no
+  binding for it, so dtbs_check flagged every node.

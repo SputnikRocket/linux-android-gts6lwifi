@@ -1,0 +1,131 @@
+# Audio
+
+Four CS35L41 amplifiers on a TDM bus, running stock's speaker protection
+firmware with each speaker's calibration, their brownout protection, and the
+CS48L33 codec (upstream's CS48L32 driver) for the two microphones, through the
+audio DSP (APR) with upstream's SM8250 machine driver.
+
+See also: the AOSP tree's bringup-notes/audio.md, for the other tree's side, where it has one.
+
+## Changelog
+
+Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+
+- 2026-12-01 `4cd6cb624` **arm64: dts: qcom: sm8150: Add the ADSP's audio services**
+  The ADSP serves audio over APR, as on SDM845: describe its core, AFE, ASM
+  and ADM services, under the audio protection domain, with the SMMU stream of
+  the audio buffers (0x1b21, which Qualcomm's downstream tree gives its audio
+  ION device).
+
+- 2026-12-01 `f75c825c8` **ASoC: dt-bindings: qcom,sm8250: Add the SM8150 sound card**
+  SM8150's audio DSP takes the same machine driver as SM8250's.
+
+- 2026-12-01 `b647407d8` **ASoC: qcom: sm8250: Support TDM ports, and SM8150**
+  Set TDM back ends up the way SM8150 boards use them, with a codec per slot:
+  8 slots of 32 bits, one for each codec of the link in the order it lists
+  them, carrying 32-bit samples (a codec such as the CS35L41 takes its slot
+  width from the sample width) at 48 kHz, with the frame sync one bit clock
+  before the slot (DSP_A). The back end then has a channel for each codec, the
+  DSP maps them to the first slots, and each codec gets the bit clock and its
+  slot.
+
+- 2026-12-01 `431d8b248` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the speakers**
+  The tablet has four speakers, two at each end, each with a CS35L41
+  amplifier: 0x40 to 0x43 on QUP SE1 (GPIO 114/115) at 1 MHz, sharing an
+  interrupt (GPIO 133) and a reset line (GPIO 148), named RR, RL, FR and FL as
+  in Samsung's tree. They take audio over the secondary TDM interface (GPIO
+  126 to 129, which Qualcomm's reference board reserves, but this one doesn't:
+  stock muxes them to sec_mi2s), one slot each, in stock's order: FL, FR, RL,
+  RR. The TDM port's settings are stock's: an internal frame sync, short, the
+  data one bit after it.
+
+- 2026-12-01 `5ce125db7` **ANDROID: gts6lwifi: Build the fuel gauge and the speakers' drivers**
+  Build in the SM5705 fuel gauge's driver, and audio: APR and the Q6 drivers,
+  the SM8250 machine driver (which depends on the SoundWire core, unused here)
+  and the CS35L41 amplifiers' I2C driver. None of them loads firmware when it
+  probes: the amplifiers' DSP firmware, which is optional, loads when a stream
+  starts.
+
+- 2026-12-01 `6b93cdb6f` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Fix the amplifiers' reset polarity**
+  The CS35L41 driver requests its reset line low, then sets it to take the
+  amplifier out of reset: the line has to be described active high, as
+  Samsung's tree does. Described active low, it held all four amplifiers in
+  reset, and their probes failed on the first register read: cs35l41 0-0040:
+  error -ENXIO: Failed waiting for OTP_BOOT_DONE
+
+- 2026-12-01 `766634b87` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Name the amplifiers' DSP firmware**
+  Give the speaker amplifiers a subsystem ID, so that wm_adsp looks for their
+  DSP firmware and tuning under the tablet's name in cirrus/
+  (cs35l41-dsp1-spk-prot-samsung-gts6lwifi.wmfw and .bin) rather than in the
+  legacy location, whose names are any system's. Stock has one tuning for all
+  four.
+
+- 2026-12-01 `6d8deacbe` **ANDROID: gts6lwifi: README: The speaker protection**
+  Android's audio HAL loads stock's speaker protection on the amplifiers'
+  DSPs, routes the speakers through it and writes their calibration.
+
+- 2026-12-06 `c9f155604` **ASoC: cs35l41: Support TDM slots wider than the samples**
+  The serial port's slot width followed the samples' width: 16-bit samples in
+  32-bit TDM slots put every other slot of the amplifier between two of the
+  host's. Take the slots' width from set_tdm_slot(), as Samsung's driver takes
+  it from its fixed width, and keep the samples' width from hw_params as the
+  word length.
+
+- 2026-12-06 `5914880e1` **ASoC: qcom: sm8250: Tell the TDM codecs their slots' width**
+  The TDM ports send 16-bit samples, each at the start of a 32-bit slot:
+  setting S32_LE in the hw_params fixup kept the front end's S16_LE as well,
+  and the lower format is the one used. The codecs, set to the samples' width,
+  took the slots as 16-bit ones: on the Galaxy Tab S6, the amplifiers on slots
+  1 and 3 read the padding of slots 0 and 1, and the one on slot 2 the samples
+  of slot 1, so two speakers stayed silent.
+
+- 2026-12-07 `29d67c6b3` **ASoC: cs35l41: Add the VP brownout controls**
+  The amp can turn its volume down, in steps, while its supply (VP) is below a
+  threshold, so that the boost doesn't pull a weak battery down further and
+  brown the system out. The driver leaves this off, with no way to turn it on.
+
+- 2026-12-08 `bbec89d10` **ASoC: dt-bindings: cirrus,cs48l32: Add the CS48L33**
+  The CS48L33 is a variant of the CS48L32 with the same programming interface,
+  found in Samsung's Galaxy Tab S6 (SM-T860), whose vendor driver treats the
+  two alike. Add its compatible.
+
+- 2026-12-08 `a533f6b30` **ASoC: cs48l32: Support the CS48L33**
+  The CS48L33 has the CS48L32's programming interface, and its own silicon ID,
+  0x48a33. Samsung's driver for the Galaxy Tab S6 (SM-T860) drives it as a
+  CS48L32: the same register patch, the same functions. Accept its ID and
+  compatible.
+
+- 2026-12-08 `33eea8147` **ASoC: dt-bindings: cirrus,cs48l32: Add the microphone supply voltages**
+  The voltages of VOUT_MIC, which LDO2 regulates for the microphone bias
+  generator, and of MICBIAS1 depend on the board's microphones: Samsung's
+  Galaxy Tab S6 (SM-T860) runs them at 2.0 V and 1.8 V, where the hardware's
+  defaults are 2.5 V and 2.2 V. Add optional properties for both.
+
+- 2026-12-08 `93d22f832` **ASoC: cs48l32: Set the microphone supply voltages from the properties**
+  Program LDO2's output (VOUT_MIC) and MICBIAS1's level from the optional
+  cirrus,micvdd-microvolt and cirrus,micbias1-microvolt properties, as
+  Samsung's driver for the Galaxy Tab S6 (SM-T860) does from its own device
+  tree, leaving the hardware's defaults when they're absent.
+
+- 2026-12-08 `66e253b4c` **ASoC: cs48l32: Make <sound/cs48l32.h> self-contained**
+  The header gives machine drivers the codec's clock and FLL IDs, but struct
+  cs48l32 in it embeds an array of struct regulator_bulk_data, whose
+  definition it doesn't include: a machine driver including it alone fails to
+  build. Include <linux/regulator/consumer.h>.
+
+- 2026-12-08 `8e41f89d3` **ASoC: qcom: sm8250: Support Quinary MI2S capture, and a CS48L32 on it**
+  Quinary MI2S was set up for playback only, and its bit clock, once started,
+  was never stopped. Set capture up as playback, and run the bit clock, which
+  both directions share, from the first stream's start to the last one's end.
+
+- 2026-12-08 `f21e7ebbe` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the codec and microphones**
+  The tablet's two microphones are on a CS48L33 codec, on QUP SE3's SPI bus,
+  which sends them to the ADSP on Quinary MI2S. Describe it as stock does: its
+  interrupt on GPIO 12, its reset on PM8150L's GPIO 2, its 1.2 V core supply
+  switched by GPIO 60, its other supplies on the always-on 1.8 V rail,
+  differential inputs, and the microphone supply and bias at 2.0 V and 1.8 V.
+  The main microphone is on IN1L, biased by MICBIAS1A, the sub microphone on
+  IN1R, by MICBIAS1B; the codec's ASP1 sends them on the interface's second
+  data line.
+
+- 2026-12-08 `266d8cd96` **ANDROID: gts6lwifi: Build the CS48L33 codec driver**

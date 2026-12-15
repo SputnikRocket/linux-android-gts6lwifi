@@ -69,6 +69,9 @@
 
 /* The function state */
 #define S2MM005_FUNC_PD_STATE		GENMASK(7, 0)
+/* Each CC line's plug state: in the normal orientation CC1 2, CC2 4 */
+#define S2MM005_FUNC_CC1_STATE		GENMASK(10, 8)
+#define S2MM005_FUNC_CC2_STATE		GENMASK(14, 12)
 #define S2MM005_FUNC_IS_SOURCE		BIT(25)
 #define S2MM005_FUNC_IS_DFP		BIT(26)
 #define S2MM005_FUNC_RP_LEVEL		GENMASK(28, 27)
@@ -267,9 +270,21 @@ static void s2mm005_start_alt_mode(struct s2mm005 *s)
 		dev_err(s->dev, "cannot start the alternate mode: %d\n", ret);
 }
 
+/*
+ * The orientation, from the CC lines' plug states, as Samsung's driver
+ * takes it: the orientation GPIO reads normal in both orientations while
+ * the port is a source. The GPIO is only the fallback.
+ */
 static enum typec_orientation s2mm005_orientation(struct s2mm005 *s)
 {
+	u32 cc1 = FIELD_GET(S2MM005_FUNC_CC1_STATE, s->func_state);
+	u32 cc2 = FIELD_GET(S2MM005_FUNC_CC2_STATE, s->func_state);
 	int val;
+
+	if (cc1 == 2 && cc2 == 4)
+		return TYPEC_ORIENTATION_NORMAL;
+	if (cc1 == 4 && cc2 == 2)
+		return TYPEC_ORIENTATION_REVERSE;
 
 	if (!s->orientation)
 		return TYPEC_ORIENTATION_NONE;

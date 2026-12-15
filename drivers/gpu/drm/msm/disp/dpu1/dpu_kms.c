@@ -1168,9 +1168,8 @@ static bool dpu_kms_boot_autorefresh(struct dpu_kms *dpu_kms, bool stop)
 }
 
 /*
- * gts6lwifi bring-up: log the pipes the bootloader left fetching, to compare
- * with the splash framebuffer simpledrm was given (one half of the panel
- * sometimes shows the console slanted after a frozen boot).
+ * Log the pipes a bootloader left fetching, to compare with the splash
+ * framebuffer the firmware described (register offsets as dpu_hw_sspp.c's)
  */
 static void dpu_kms_log_boot_pipes(struct dpu_kms *dpu_kms)
 {
@@ -1191,12 +1190,12 @@ static void dpu_kms_log_boot_pipes(struct dpu_kms *dpu_kms)
 		if (!addr)
 			continue;
 
-		drm_info(dpu_kms->dev,
-			 "bootloader's %s: addr %#x src %ux%u+%u+%u out %ux%u+%u+%u stride %u format %#x unpack %#x\n",
-			 cat->sspp[i].name, addr,
-			 src_size & 0xffff, src_size >> 16, src_xy & 0xffff, src_xy >> 16,
-			 out_size & 0xffff, out_size >> 16, out_xy & 0xffff, out_xy >> 16,
-			 stride & 0xffff, format, unpack);
+		drm_dbg_kms(dpu_kms->dev,
+			    "bootloader's %s: addr %#x src %ux%u+%u+%u out %ux%u+%u+%u stride %u format %#x unpack %#x\n",
+			    cat->sspp[i].name, addr,
+			    src_size & 0xffff, src_size >> 16, src_xy & 0xffff, src_xy >> 16,
+			    out_size & 0xffff, out_size >> 16, out_xy & 0xffff, out_xy >> 16,
+			    stride & 0xffff, format, unpack);
 	}
 }
 

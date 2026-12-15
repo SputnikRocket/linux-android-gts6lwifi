@@ -179,9 +179,8 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
   USB-C buses the next ones.
 
 - 2026-12-15 `04f83e391` **power: supply: sm5705: Log routine state at debug level, and tidy**
-  Charger: - Log the state on plug and unplug, and the registers the
-  bootloader left, at debug level. The input current limit, charge current and
-  float voltage stay readable from the power supply's properties. Temperature
-  throttling is still logged. - Name the fast-charge and top-off current
-  steps. - Use str_on_off(), and take the lock with guard() and
-  scoped_guard().
+  Charger: Log the state on plug and unplug, and the registers the bootloader
+  left, at debug level. The input current limit, charge current and float
+  voltage stay readable from the power supply's properties. Temperature
+  throttling is still logged; Name the fast-charge and top-off current steps;
+  Use str_on_off(), and take the lock with guard() and scoped_guard().

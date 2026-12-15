@@ -25,7 +25,10 @@
  *
  * Userspace can hold the charging off while the port powers the system
  * (charge_behaviour inhibit-charge), with the same pin: to keep the battery
- * below a charge limit, for one.
+ * below a charge limit, for one. It can also lower the float voltage
+ * (constant_charge_voltage), as an ageing battery takes less: the charger
+ * then charges to the lower of that and the battery's own for its
+ * temperature.
  *
  * The charger also powers the USB port, for USB OTG: it then runs as a
  * boost converter from the battery. The driver registers this as the
@@ -157,6 +160,7 @@ struct sm5705_chg {
 	enum sm5705_chg_zone zone;	/* the temperature region set for */
 	bool charging_set;	/* the charging was set for usb_type and zone */
 	bool inhibit;		/* charge_behaviour is inhibit-charge */
+	int float_max_uv;	/* userspace's float voltage, 0 for none */
 	bool stopping;		/* no more updates */
 	unsigned int opmode;	/* the operating mode before USB OTG */
 };
@@ -355,6 +359,9 @@ static int sm5705_chg_set_charging(struct sm5705_chg *chg, int usb_type,
 		if (info->alert_high_temp_charge_voltage_uv > 0)
 			uv = info->alert_high_temp_charge_voltage_uv;
 	}
+
+	if (chg->float_max_uv && (uv <= 0 || chg->float_max_uv < uv))
+		uv = chg->float_max_uv;
 
 	ma = sm5705_chg_charge_ma(usb_type);
 	if (ua > 0)
@@ -615,6 +622,23 @@ static int sm5705_chg_set_property(struct power_supply *psy,
 	bool inhibit;
 
 	switch (psp) {
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
+		/* Followed with the battery's temperature, so with its limits */
+		if (!chg->info)
+			return -EOPNOTSUPP;
+		if (val->intval < SM5705_BATREG_MIN_MV * 1000 ||
+		    val->intval > SM5705_BATREG_MAX_MV * 1000)
+			return -EINVAL;
+
+		scoped_guard(mutex, &chg->lock) {
+			if (val->intval == chg->float_max_uv)
+				return 0;
+			chg->float_max_uv = val->intval;
+			chg->charging_set = false;
+		}
+		dev_dbg(chg->dev, "float voltage at most %d uV\n", val->intval);
+		sm5705_chg_queue_update(chg);
+		return 0;
 	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 		/* The pin is what holds the charging off */
 		if (!chg->enable)
@@ -639,7 +663,8 @@ static int sm5705_chg_set_property(struct power_supply *psy,
 static int sm5705_chg_property_is_writeable(struct power_supply *psy,
 					    enum power_supply_property psp)
 {
-	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR;
+	return psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE ||
+	       psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR;
 }
 
 static const enum power_supply_property sm5705_chg_properties[] = {

@@ -35,6 +35,8 @@
 #include <linux/pm_wakeup.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
+#include <linux/string_choices.h>
+#include <linux/sysfs.h>
 
 /* Commands */
 #define FTS_CMD_READ_DEVICE_ID		0x22
@@ -49,6 +51,7 @@
 #define FTS_CMD_SET_SCAN_MODE		0xa0
 #define FTS_CMD_SPONGE_WRITE		0xaa
 #define FTS_CMD_SPONGE_NOTIFY		0xc0
+#define FTS_CMD_SET_FUNCTION		0xc1
 #define FTS_CMD_HW_REG			0xfa
 
 #define FTS_SCAN_MODE_OFF		0x00
@@ -56,6 +59,9 @@
 
 #define FTS_OPMODE_NORMAL		0x00
 #define FTS_OPMODE_LOWPOWER		0x01
+
+/* Samsung's game mode, a function of FTS_CMD_SET_FUNCTION */
+#define FTS_FUNCTION_GAME_MODE		0x11
 
 /* The wakeup gesture Samsung's driver sets with the double tap */
 #define FTS_WAKEUP_GESTURE_DOUBLETAP	0x02
@@ -137,6 +143,8 @@ struct fts1ba90a {
 	bool suspended;
 	/* Its interrupt disabled across a suspend, watching for the gesture */
 	bool irq_held;
+	/* Game mode asked for, set whenever the controller scans */
+	bool game_mode;
 	u8 events[FTS_EVENT_FIFO_MAX * FTS_EVENT_SIZE];
 };
 
@@ -259,6 +267,18 @@ static int fts1ba90a_set_scan_mode(struct fts1ba90a *ts, u8 mode)
 	const u8 cmd[] = { FTS_CMD_SET_SCAN_MODE, 0x00, mode };
 
 	return fts1ba90a_command(ts, cmd, sizeof(cmd));
+}
+
+/*
+ * Samsung's game mode: quicker touch reports, at more power, which its
+ * software turns on while a game is in front
+ */
+static int fts1ba90a_set_game_mode(struct fts1ba90a *ts)
+{
+	const u8 cmd[] = { FTS_CMD_SET_FUNCTION, FTS_FUNCTION_GAME_MODE,
+			   ts->game_mode };
+
+	return fts1ba90a_write(ts, cmd, sizeof(cmd));
 }
 
 static int fts1ba90a_system_reset(struct fts1ba90a *ts)
@@ -493,6 +513,13 @@ static int fts1ba90a_start(struct fts1ba90a *ts)
 		return ret;
 	}
 
+	if (ts->game_mode) {
+		ret = fts1ba90a_set_game_mode(ts);
+		if (ret)
+			dev_warn(&ts->client->dev,
+				 "failed to set game mode: %d\n", ret);
+	}
+
 	ts->running = true;
 	ts->started_panel_off = !ts->panel_on;
 	enable_irq(ts->client->irq);
@@ -589,6 +616,13 @@ static int fts1ba90a_exit_lowpower(struct fts1ba90a *ts)
 
 	ts->lowpower = false;
 	dev_dbg(&ts->client->dev, "normal mode\n");
+
+	if (ts->game_mode) {
+		ret = fts1ba90a_set_game_mode(ts);
+		if (ret)
+			dev_warn(&ts->client->dev,
+				 "failed to set game mode: %d\n", ret);
+	}
 	return 0;
 }
 
@@ -823,6 +857,52 @@ static const struct kernel_param_ops fts1ba90a_diag_ops = {
 };
 module_param_cb(diag, &fts1ba90a_diag_ops, NULL, 0200);
 
+static ssize_t game_mode_show(struct device *dev,
+			      struct device_attribute *attr, char *buf)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+
+	guard(mutex)(&ts->input->mutex);
+
+	return sysfs_emit(buf, "%d\n", ts->game_mode);
+}
+
+static ssize_t game_mode_store(struct device *dev,
+			       struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&ts->input->mutex);
+
+	if (enable == ts->game_mode)
+		return count;
+	ts->game_mode = enable;
+
+	/* Otherwise set when the controller next scans */
+	if (ts->running && !ts->lowpower) {
+		ret = fts1ba90a_set_game_mode(ts);
+		if (ret)
+			return ret;
+	}
+	dev_dbg(dev, "game mode %s\n", str_on_off(enable));
+
+	return count;
+}
+static DEVICE_ATTR_RW(game_mode);
+
+static struct attribute *fts1ba90a_attrs[] = {
+	&dev_attr_game_mode.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(fts1ba90a);
+
 static int fts1ba90a_probe(struct i2c_client *client)
 {
 	static const u8 dev_id_cmd = FTS_CMD_READ_DEVICE_ID;
@@ -1029,6 +1109,7 @@ static struct i2c_driver fts1ba90a_driver = {
 		.name = "fts1ba90a",
 		.of_match_table = fts1ba90a_of_match,
 		.pm = pm_sleep_ptr(&fts1ba90a_pm_ops),
+		.dev_groups = fts1ba90a_groups,
 	},
 	.probe = fts1ba90a_probe,
 	.shutdown = fts1ba90a_shutdown,

@@ -1,0 +1,12 @@
+What:		/sys/bus/i2c/devices/<busnum>-<addr>/game_mode
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	linux-input@vger.kernel.org
+Description:
+		Reading this file returns 1 if the controller's game mode is
+		on, 0 otherwise. Writing a boolean turns it on or off.
+
+		In game mode the controller reports touches more quickly, at
+		the cost of more power, as Samsung's software has it while a
+		game is in the foreground. The setting is kept while the
+		controller is off, and set again whenever it next scans.

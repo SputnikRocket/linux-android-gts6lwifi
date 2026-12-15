@@ -1350,13 +1350,17 @@
 	status = "okay";
 };
 
-/* DisplayPort out over USB-C: two lanes, as on the SM8150 reference boards */
+/*
+ * DisplayPort out over USB-C: four lanes when the display takes the whole
+ * connector (pin assignment C or E), two alongside USB 3 (D); the PHY says
+ * which
+ */
 &mdss_dp {
 	status = "okay";
 };
 
 &mdss_dp_out {
-	data-lanes = <0 1>;
+	data-lanes = <0 1 2 3>;
 };
 
 /*

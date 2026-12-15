@@ -280,6 +280,10 @@ static int msm_dp_display_process_hpd_high(struct msm_dp_display_private *dp)
 	if (rc)
 		goto end;
 
+	dp->panel->link_info.num_lanes =
+		msm_dp_ctrl_get_phy_lanes(dp->ctrl,
+					  dp->panel->link_info.num_lanes);
+
 	drm_edid = drm_edid_read_ddc(connector, &dp->aux->ddc);
 	drm_edid_connector_update(connector, drm_edid);
 

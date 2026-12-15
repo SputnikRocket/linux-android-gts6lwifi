@@ -1955,6 +1955,30 @@ static void msm_dp_ctrl_phy_reset(struct msm_dp_ctrl_private *ctrl)
 	msm_dp_write_ahb(ctrl, REG_DP_PHY_CTRL, 0x0);
 }
 
+/**
+ * msm_dp_ctrl_get_phy_lanes() - the lanes the PHY can drive
+ * @msm_dp_ctrl: the controller
+ * @lanes: the lanes wanted
+ *
+ * A USB-C PHY may give DisplayPort fewer lanes than the controller has,
+ * when it shares the connector with USB 3.
+ *
+ * Return: @lanes, or fewer if the PHY has fewer
+ */
+unsigned int msm_dp_ctrl_get_phy_lanes(struct msm_dp_ctrl *msm_dp_ctrl,
+				       unsigned int lanes)
+{
+	struct msm_dp_ctrl_private *ctrl = container_of(msm_dp_ctrl,
+				struct msm_dp_ctrl_private, msm_dp_ctrl);
+	union phy_configure_opts opts = { .dp = { .lanes = lanes } };
+
+	/* A PHY that doesn't say takes them all */
+	if (phy_validate(ctrl->phy, PHY_MODE_DP, 0, &opts))
+		return lanes;
+
+	return min(lanes, opts.dp.lanes);
+}
+
 void msm_dp_ctrl_phy_init(struct msm_dp_ctrl *msm_dp_ctrl)
 {
 	struct msm_dp_ctrl_private *ctrl;

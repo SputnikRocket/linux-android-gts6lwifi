@@ -745,7 +745,9 @@ static void fts1ba90a_input_close(struct input_dev *dev)
  * /sys/module/fts1ba90a/parameters/diag does one step to a running
  * controller, with the panel left as it is, to find which one revives it:
  * "opmode" (normal mode command), "lowpower" (into the low power mode and
- * back), "scan" (scanning off and on), "calibrate", "restart".
+ * back), "scan" (scanning off and on), "calibrate", "restart". None did
+ * (X12), so "poll" reads the event FIFO for 3 s with the IRQ off, and logs
+ * what the controller queued, to tell a silent controller from a lost IRQ.
  */
 static struct fts1ba90a *fts1ba90a_diag_ts;
 
@@ -789,6 +791,21 @@ static int fts1ba90a_diag_set(const char *val, const struct kernel_param *kp)
 		fts1ba90a_stop(ts);
 		msleep(100);
 		ret = fts1ba90a_update(ts, input_device_enabled(ts->input));
+	} else if (sysfs_streq(val, "poll")) {
+		u8 event[FTS_EVENT_SIZE];
+		int i, logged = 0;
+
+		/* 3 s of the FIFO, read with the IRQ off, while touched */
+		disable_irq(ts->client->irq);
+		for (i = 0, ret = 0; i < 60 && !ret; i++) {
+			ret = fts1ba90a_read_one_event(ts, event);
+			if (!ret && event[0] && logged++ < 20)
+				dev_info(&ts->client->dev, "diag: poll %d: %8ph\n",
+					 i, event);
+			msleep(50);
+		}
+		enable_irq(ts->client->irq);
+		dev_info(&ts->client->dev, "diag: poll: %d events\n", logged);
 	} else {
 		return -EINVAL;
 	}

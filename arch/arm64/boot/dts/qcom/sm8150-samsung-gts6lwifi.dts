@@ -706,11 +706,10 @@
 			regulator-always-on;
 		};
 
-		/* Panel VDDIO and touchscreen DVDD */
 		/*
-		 * The panel's I/O supply and the touchscreen controller's, on
-		 * from the bootloader and off with both, as on stock: always
-		 * on, neither started from off after a restart (X4 to X8)
+		 * The panel's I/O supply and the touchscreen controller's VDD:
+		 * on from the bootloader, and off only once both let it go, as
+		 * on stock
 		 */
 		vreg_l14a_1p8: ldo14 {
 			regulator-min-microvolt = <1800000>;

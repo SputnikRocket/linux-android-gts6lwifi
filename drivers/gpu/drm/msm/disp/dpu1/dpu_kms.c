@@ -1202,6 +1202,9 @@ static void dpu_kms_log_boot_pipes(struct dpu_kms *dpu_kms)
 
 static void dpu_kms_stop_boot_autorefresh(struct dpu_kms *dpu_kms)
 {
+	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
+	unsigned int i;
+
 	dpu_kms_log_boot_pipes(dpu_kms);
 
 	if (!dpu_kms_boot_autorefresh(dpu_kms, false))
@@ -1210,6 +1213,14 @@ static void dpu_kms_stop_boot_autorefresh(struct dpu_kms *dpu_kms)
 	msleep(DPU_BOOT_REFRESH_SETTLE_MS);
 	dpu_kms_boot_autorefresh(dpu_kms, true);
 	msleep(DPU_BOOT_REFRESH_SETTLE_MS);
+
+	/*
+	 * A frame can still start later, and would then fetch the framebuffer
+	 * through the new address space, fault, and send the panel garbage:
+	 * leave nothing staged for it to fetch.
+	 */
+	for (i = 0; i < cat->ctl_count; i++)
+		dpu_hw_ctl_boot_unstage(&cat->ctl[i], cat, dpu_kms->mmio);
 
 	drm_info(dpu_kms->dev, "stopped the bootloader's autorefresh\n");
 }

@@ -244,6 +244,53 @@ static void dpu_hw_ctl_update_pending_flush_sspp(struct dpu_hw_ctl *ctx,
 	}
 }
 
+/**
+ * dpu_hw_ctl_boot_unstage() - Unstage a bootloader's pipes
+ * @cfg:  the control path's catalog entry
+ * @cat:  the catalog, for the layer mixers
+ * @addr: mapped register io address of MDP
+ *
+ * For use before the control path is set up, while a bootloader's pipes may
+ * still be staged on the mixers: with none staged, a frame that starts from
+ * then on fetches nothing, so not from the bootloader's framebuffer once the
+ * IOMMU address space no longer maps it. The mixers then output their
+ * border colour, black.
+ */
+void dpu_hw_ctl_boot_unstage(const struct dpu_ctl_cfg *cfg,
+			     const struct dpu_mdss_cfg *cat,
+			     void __iomem *addr)
+{
+	void __iomem *base = addr + cfg->base;
+	u32 flush = CTL_FLUSH_MASK_CTL;
+	unsigned int i;
+
+	for (i = 0; i < cat->mixer_count; i++) {
+		enum dpu_lm lm = cat->mixer[i].id;
+
+		writel_relaxed(0, base + CTL_LAYER(lm));
+		writel_relaxed(0, base + CTL_LAYER_EXT(lm));
+		writel_relaxed(0, base + CTL_LAYER_EXT2(lm));
+		writel_relaxed(0, base + CTL_LAYER_EXT3(lm));
+
+		switch (lm) {
+		case LM_0:
+		case LM_1:
+		case LM_2:
+		case LM_3:
+		case LM_4:
+			flush |= BIT(6 + lm - LM_0);
+			break;
+		case LM_5:
+			flush |= BIT(20);
+			break;
+		default:
+			break;
+		}
+	}
+
+	writel(flush, base + CTL_FLUSH);
+}
+
 static void dpu_hw_ctl_update_pending_flush_mixer(struct dpu_hw_ctl *ctx,
 	enum dpu_lm lm)
 {

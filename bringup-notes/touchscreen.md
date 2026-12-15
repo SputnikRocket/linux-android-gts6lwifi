@@ -1,0 +1,115 @@
+# Touchscreen
+
+The STM FTS1BA90A, with Samsung's firmware, has its own driver: 10 fingers,
+calibration at each start, power following the panel, and Samsung's double tap
+to wake in low power mode. Right after most boots it still senses nothing
+until the screen has been off and on; the driver has a temporary diag
+parameter to find out why.
+
+See also: the AOSP tree's bringup-notes/touchscreen.md, for the other tree's side, where it has one.
+
+## Changelog
+
+Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+
+- 2026-11-25 `e34828cb6` **dt-bindings: input: touchscreen: Add STMicroelectronics FTS1BA90A**
+  Document the STMicroelectronics FTS1BA90A touchscreen controller with
+  Samsung's firmware, as used in the Samsung Galaxy Tab S6. Its protocol is
+  not compatible with the controllers covered by st,stmfts.
+
+- 2026-11-25 `6c0861043` **Input: add STMicroelectronics FTS1BA90A touchscreen driver**
+  Add a driver for the FTS1BA90A touchscreen controller in the Samsung Galaxy
+  Tab S6 (SM-T860), based on Samsung's downstream fts1ba90a driver.
+
+- 2026-11-25 `1a27159e1` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Enable the panel and touchscreen**
+  Describe the AMOLED panel and the touchscreen, and build their drivers:
+  panel: Samsung AMSA05RB06 on bonded DSI0/DSI1 (DSI0 master, DSI1 on DSI0's
+  PLL). Commands go over DSI0 only, as in the stock kernel, so qcom,sync-dual-
+  dsi is not set. Reset on GPIO 59, TCON_RDY on GPIO 140, TE on GPIO 8
+  (mdp_vsync), VDDIO from L14A, and panel power ("octa-vdd") from a GPIO 113
+  switched supply, which the splash framebuffer now also holds so it stays lit
+  until the MSM driver takes over.; touchscreen: STM FTS1BA90A at 0x49 on
+  i2c17, IRQ on GPIO 87, AVDD from L17A and VDD from L14A, in the controller's
+  portrait coordinates. gpi_dma2 is enabled for i2c17.
+
+- 2026-11-26 `f0cfeb5cc` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Rotate the touchscreen**
+  The touchscreen reports in portrait (1600x2560), the panel scans in
+  landscape (2560x1600). Taps on the corners of the screen gave raw (x, y) of
+  (1573, 34) top left, (1570, 2543) top right and (62, 82) bottom left: the
+  screen's x is the raw y, and its y is 1599 minus the raw x. Invert x, then
+  swap the axes.
+
+- 2026-12-02 `3a22a1e73` **Input: fts1ba90a: Power the controller only while open**
+  At boot Android closes the touchscreen and opens it again when the display's
+  viewport goes inactive and active, and in X4 the touchscreen then stayed
+  silent until the screen was turned off and on again. Opening only started
+  the controller scanning again; resuming reset and set it up too.
+
+- 2026-12-06 `08105b632` **Input: fts1ba90a: Start the controller as Samsung's driver does**
+  After a restart that kept the board powered, the touchscreen stayed silent
+  until the display was turned off and on again, although the controller
+  acknowledged each command when Android opened it. Its VDD rail is always on
+  here, shared with the display's DSI interface, so the controller keeps
+  running from one boot to the next.
+
+- 2026-12-07 `4af0b5506` **Input: fts1ba90a: Power the controller off at shutdown**
+  With the touchscreen open, a restart left the controller powered and
+  scanning into the next boot. Power it off at shutdown, as Samsung's driver
+  does (its shutdown removes the device, which powers it off).
+
+- 2026-12-08 `e3beff645` **Input: fts1ba90a: Calibrate the controller each time it starts**
+  Samsung's driver force-calibrates the controller at probe, once it has
+  powered it on, and keeps it on (fts_init(): touch types, then
+  FTS_CMD_FORCE_CALIBRATION, waiting up to 10 s for its echo, then the event
+  queue cleared and scanning on). This driver dropped that, reading Samsung's
+  as keeping the controller's own calibration.
+
+- 2026-12-08 `ffa64dc30` **dt-bindings: input: touchscreen: st,fts1ba90a: Add wakeup-source**
+  With the panel off, the controller can watch for a double tap in its low
+  power mode, and wake the system with it, as Samsung's driver has it do. It
+  needs the panel, from the common touchscreen properties, to know when the
+  panel is off.
+
+- 2026-12-08 `87ec10727` **Input: fts1ba90a: Follow the panel, and wake on a double tap**
+  Samsung's driver takes the controller to its low power mode while the screen
+  is off, when the double tap may wake the device, and reports the double tap
+  as KEY_WAKEUP: the low power operating mode (0x31 0x01, with its echo), the
+  wakeup gesture (0x39 0x02), and the double tap bit of the mode its gesture
+  library ("sponge") reads (written at sponge offset 0 with 0xaa, then 0xc0 to
+  notify it). A double tap then comes as a gesture event: EID 2, Samsung's
+  feature, type 1, ID 1. Otherwise the controller is powered off with the
+  screen.
+
+- 2026-12-08 `6d5904a83` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Wake on a double tap**
+  Link the touchscreen to its panel, so that it is powered off with it, or
+  watches for a double tap, and make it a wakeup source, as on stock
+  (stm,enable_settings_aot, Samsung's "double tap to wake").
+
+- 2026-12-14 `cc2c7bdd7` **Input: fts1ba90a: Start again after a panel restart it missed**
+  The panel's off and on each queue an update, and the work item may run once
+  for both: it then sees the panel on, as before, and leaves the controller
+  scanning, though the panel restarted under it. After that the controller
+  senses nothing until the panel goes off and on again with an update in
+  between, which matches X10's touch, dead after most boots and brought back
+  by turning the screen off and on.
+
+- 2026-12-15 `77ff89ba6` **ANDROID: gts6lwifi: Input: fts1ba90a: Diagnostics for touch after boot**
+  Touch is still dead after most boots (X11: every boot but those after the
+  charging screen), with no interrupt while touched. Screen off and on revives
+  it: that takes the controller to its low power mode and back, and powers the
+  panel off and on. Restarting the controller with the panel on (the input
+  device inhibited and back) doesn't.
+
+- 2026-12-15 `fb4f8f1fa` **ANDROID: gts6lwifi: Input: fts1ba90a: Poll the event FIFO (temporary)**
+  In X12, none of the diag steps revived touch after boot. So "poll", a new
+  step, reads the controller's event FIFO for 3 s with the IRQ off, and logs
+  up to 20 of the events queued while the screen is touched. That tells a
+  controller which reports nothing from an IRQ which never fires.
+
+- 2026-12-15 `cf4880439` **Input: fts1ba90a: Name the supplies, and log state changes at debug level**
+  - Index the supplies by name rather than by number. - Log the controller's
+  state changes (opened, closed, started, stopped, low power and normal mode,
+  panel prepared and unpreparing) at debug level. Dynamic debug can switch
+  them on. - Describe the calibration and the panel-restart check by what they
+  guard against, not by the test rounds that found them. - Note that the
+  device ID check accepts either byte, as Samsung's driver does.

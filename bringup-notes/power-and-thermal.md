@@ -1,0 +1,55 @@
+# Power and thermal
+
+RPMh regulators as stock sets them (with a build-time check of their
+voltages), RPMh reads skipped on SM8150 where they hang, and the board's
+thermistors as thermal zones. The tablet suspends and resumes.
+
+See also: the AOSP tree's bringup-notes/power-and-thermal.md, for the other tree's side, where it has one.
+
+## Changelog
+
+Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+
+- 2026-11-25 `d6ded74eb` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Fix the LDO17A voltage**
+  LDO17A is a PMIC5 PLDO, which makes 1.504 V + n * 8 mV, so it cannot make
+  the 3.3 V the stock device tree asks for (Samsung's downstream regulator
+  driver passes the value on as it is). The regulator core rejects such a
+  fixed voltage with "unsupportable voltage constraints", and as qcom-rpmh-
+  regulator registers a PMIC's regulators together, the whole PM8150 regulator
+  device failed to probe.
+
+- 2026-11-25 `9defa1125` **ANDROID: gts6lwifi: Check RPMh regulator voltages at build time**
+  A single RPMh regulator voltage that its hardware cannot make fails all of
+  that PMIC's regulators at boot, and with them whatever they supply, with
+  nothing on screen to show for it. Add a check that reads the voltage steps
+  from qcom-rpmh-regulator.c and fails the build when a regulator in a DTB has
+  none in its range, naming the nearest ones. Document it, and the diagnostic
+  workflow inputs.
+
+- 2026-11-25 `5b4c7af30` **ANDROID: soc: qcom: rpmh: Skip reads on SoCs that hang on them**
+  Since 7.3 the RPMh regulator driver reads each regulator's voltage, enable
+  state and mode back from RPMh while probing ("regulator: qcom-rpmh: Support
+  RPMH address reads and use it for rpmh-regulators"). On SM8150, SC8180X and
+  SM7150 some of those reads, VRM voltage and mode, never complete:
+  rpmh_read() times out, but its TCS stays busy for good, and once both active
+  TCSes are gone every later RPMh request waits for one forever. This was
+  reported on the series for SC8180X Primus and SM8150 HDK, and for SM7150,
+  while SDM845 is fine.
+
+- 2026-11-30 `f9e9e9283` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Drop the Bluetooth UART's wakeup interrupt**
+  Bluetooth never answers at boot, but does after a later rebind. RX (GPIO 46)
+  is the UART's wakeup interrupt too, and requesting that interrupt at probe
+  muxes the pin to GPIO behind pinctrl's back; the UART gets RX back only when
+  its default pin state is applied again, on a runtime resume that changes the
+  pin state. hci_qca opens the port while the UART is still runtime active
+  from its probe, and closes and reopens it faster than it suspends, so at
+  boot RX can stay on GPIO for every attempt (rx 0, no byte from the
+  controller).
+
+- 2026-12-01 `f51f44b35` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the battery's temperature limits**
+  Stock (battery,temp_{low,high}_threshold_normal) stops charging below 0
+  degrees and above 50, and reports the battery as cold or overheated there.
+
+- 2026-12-02 `9f0fa5382` **ANDROID: gts6lwifi: Build the regulator haptic driver for the vibrator**
+  In place of the PWM vibrator and the clock PWM: the vibrator is a coin motor
+  on a regulator.

@@ -7,7 +7,7 @@ See also: the AOSP tree's bringup-notes/platform.md, for the other tree's side, 
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-11-25 `4bc5793ae` **dt-bindings: arm: qcom,ids: Add SoC ID for SM8150P**
   SM8150P is the SoC ID 361 variant of SM8150. Some Samsung Galaxy Tab S6 Wi-
@@ -37,5 +37,5 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
 
 - 2026-12-15 `9e9694b7b` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Merge L14A's two comments**
   The supply's two stacked comments become one. It says what the supply feeds,
-  and that it stays on until both users let it go, without the test rounds
-  that found it.
+  and that it stays on until both users let it go. Comments only: the DTBs
+  decompile to the same source as before.

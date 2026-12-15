@@ -9,7 +9,7 @@ See also: the AOSP tree's bringup-notes/boot-and-diagnostics.md, for the other t
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-11-25 `855f18809` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add a dtbo placeholder**
   Samsung's bootloader (Qualcomm ABL) boots through its DTBO path whenever the

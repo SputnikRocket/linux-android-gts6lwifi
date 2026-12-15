@@ -9,7 +9,7 @@ See also: the AOSP tree's bringup-notes/video-codecs.md, for the other tree's si
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-12-08 `2d6ac348c` **media: venus: hfi_cmds: Pack the work route for HFI 4XX too**
   The work route property (the number of video pipes a session uses) was only
@@ -67,10 +67,11 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
   processor's).
 
 - 2026-12-08 `c1110b0db` **ANDROID: gts6lwifi: Build the video clock controller**
-  The video codec never probed in X9: of its suppliers, the video clock
-  controller (clock-controller@ab00000, qcom,sm8150-videocc) had no driver, as
-  the config fragment had it off, and the codec waited for it for good. Both,
-  unprobed, also held the GCC's and the RPMh power domains' sync_state back.
+  The video codec never probed: of its suppliers, the video clock controller
+  (clock-controller@ab00000, qcom,sm8150-videocc) had no driver, as the config
+  fragment had it off, and the codec waited for it for good. Both, unprobed,
+  also held the GCC's and the RPMh power domains' sync_state back. Build it
+  in, as the GPU's and display's are.
 
 - 2026-12-08 `0eccfa5bc` **media: venus: venc: Run IRIS1's encoder on both pipes**
   The decoder sets IRIS1's work route to its two pipes; the encoder set none,
@@ -91,5 +92,5 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
   gki_defconfig has the dynamic debug core only, for modules built with it, so
   drivers' debug messages can't be switched on at run time. The video codec
   driver prints its firmware's messages, which say why it refuses a session,
-  as debug messages: X11's decoders failed with "session error 1009" and
-  nothing else.
+  as debug messages: the decoders failed with "session error 1009" and nothing
+  else.

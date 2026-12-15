@@ -6,7 +6,7 @@ See also: the AOSP tree's bringup-notes/vibrator.md, for the other tree's side, 
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-12-01 `857306ef6` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the vibrator**
   The vibrator is a linear resonant actuator, behind a driver chip that

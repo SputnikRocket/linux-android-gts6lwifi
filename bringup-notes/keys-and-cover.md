@@ -6,7 +6,7 @@ See also: the AOSP tree's bringup-notes/keys-and-cover.md, for the other tree's 
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-11-25 `91533cb16` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the PON restart reasons**
   Describe the restart reasons the bootloader reads from the PON spare

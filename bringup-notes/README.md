@@ -3,7 +3,7 @@
 One file for each hardware feature (and for the boot, diagnostics and build
 tooling around them): its state, then every commit in this tree that adds or
 fixes it, oldest first. A commit that touches several features is listed in
-each. Commits that only edit the README are left out.
+each. Commits that only edit the documentation are left out.
 
 | Feature | Commits |
 | --- | --- |

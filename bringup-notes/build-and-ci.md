@@ -7,7 +7,7 @@ See also: the AOSP tree's bringup-notes/build-and-ci.md, for the other tree's si
 
 ## Changelog
 
-Every commit in this tree that adds or fixes it, oldest first, with what its message says it does.
+Every commit in this tree that adds or fixes it, oldest first, and what it adds or fixes.
 
 - 2026-11-25 `62fb27415` **ANDROID: gts6lwifi: Add kernel + boot.img GitHub Actions workflow**
   Build the gts6lwifi kernel with GitHub Actions, along the lines of the stock
@@ -110,12 +110,14 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
   within one frame.
 
 - 2026-11-25 `91e4de80a` **ANDROID: drm/panel: samsung-amsa05rb06: Keep status reads out of the first modeset**
-  With the status reads, run 34 never finished probing the display (the DSI
-  hosts stayed unbound, and storage and USB, waiting behind it in deferred
-  probe, never came up). The first read went out 20 ms after Display On, from
-  a work item, while the first modeset was still going: that runs inside this
-  driver's probe, from mipi_dsi_attach(), and the MSM DSI host does not keep a
-  read's bus turnaround clear of command mode frames.
+  With the status reads, the display never finished probing (the DSI hosts
+  stayed unbound, and storage and USB, waiting behind it in deferred probe,
+  never came up). The first read went out 20 ms after Display On, from a work
+  item, while the first modeset was still going, and the MSM DSI host does not
+  keep a read's bus turnaround clear of command mode frames. Read once,
+  synchronously, right after Display On, before the first frame is sent, and
+  the rest from 5 s on, well after probe. Make it opt in (status_log), and
+  have the workflow's log-saving builds turn it on.
 
 - 2026-11-26 `ebcef7b8c` **ANDROID: gts6lwifi: workflow: Keep the command line within 511 bytes**
   Samsung's bootloader ignores the boot image's extra_cmdline, where the
@@ -148,6 +150,6 @@ Every commit in this tree that adds or fixes it, oldest first, with what its mes
   and the modules from the same run, so build those: dtbo.img now goes into
   the kernel artifact.
 
-- 2026-12-15 `97369b6d5` **ANDROID: gts6lwifi: config: Drop test-round references from comments**
-  The comments keep their reasons, without the test rounds that found them.
+- 2026-12-15 `97369b6d5` **ANDROID: gts6lwifi: config: Comments give reasons, not their history**
+  The comments keep their reasons, without the history of how they were found.
   The configuration itself is unchanged.

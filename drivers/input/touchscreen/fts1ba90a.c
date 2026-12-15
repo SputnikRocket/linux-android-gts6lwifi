@@ -109,10 +109,16 @@
 #define FTS_EVENT_Z			GENMASK(5, 0)	/* byte 6 */
 #define FTS_EVENT_LEFT			GENMASK(5, 0)	/* byte 7 */
 
+enum fts1ba90a_supply {
+	FTS_SUPPLY_VDD,
+	FTS_SUPPLY_AVDD,
+	FTS_SUPPLY_COUNT,
+};
+
 struct fts1ba90a {
 	struct i2c_client *client;
 	struct input_dev *input;
-	struct regulator_bulk_data supplies[2];
+	struct regulator_bulk_data supplies[FTS_SUPPLY_COUNT];
 	struct touchscreen_properties prop;
 	struct work_struct reset_work;
 	struct work_struct update_work;
@@ -237,10 +243,9 @@ static int fts1ba90a_command(struct fts1ba90a *ts, const u8 *cmd, int len)
 
 /*
  * Calibrate the controller to the panel as it is now, as Samsung's driver
- * does at probe, waiting up to its 10 s for the echo. Without, the
- * controller often sensed nothing after a boot (X4 to X9, and after every
- * boot in X9) until the panel had been powered off and on while it
- * scanned, which, it seems, made it calibrate itself.
+ * does at probe, waiting up to its 10 s for the echo. Uncalibrated, the
+ * controller often senses nothing after a boot until the panel has been
+ * powered off and on while it scans.
  */
 static int fts1ba90a_calibrate(struct fts1ba90a *ts)
 {
@@ -275,15 +280,15 @@ static int fts1ba90a_power_on(struct fts1ba90a *ts)
 	int ret;
 
 	/* AVDD first, then VDD, as the controller wants */
-	ret = regulator_enable(ts->supplies[1].consumer);
+	ret = regulator_enable(ts->supplies[FTS_SUPPLY_AVDD].consumer);
 	if (ret)
 		return ret;
 
 	usleep_range(1000, 1500);
 
-	ret = regulator_enable(ts->supplies[0].consumer);
+	ret = regulator_enable(ts->supplies[FTS_SUPPLY_VDD].consumer);
 	if (ret) {
-		regulator_disable(ts->supplies[1].consumer);
+		regulator_disable(ts->supplies[FTS_SUPPLY_AVDD].consumer);
 		return ret;
 	}
 
@@ -295,8 +300,8 @@ static int fts1ba90a_power_on(struct fts1ba90a *ts)
 
 static void fts1ba90a_power_off(struct fts1ba90a *ts)
 {
-	regulator_disable(ts->supplies[0].consumer);
-	regulator_disable(ts->supplies[1].consumer);
+	regulator_disable(ts->supplies[FTS_SUPPLY_VDD].consumer);
+	regulator_disable(ts->supplies[FTS_SUPPLY_AVDD].consumer);
 }
 
 /*
@@ -491,8 +496,8 @@ static int fts1ba90a_start(struct fts1ba90a *ts)
 	ts->running = true;
 	ts->started_panel_off = !ts->panel_on;
 	enable_irq(ts->client->irq);
-	dev_info(&ts->client->dev, "diag: started, panel %s\n",
-		 ts->panel_on ? "on" : "off");
+	dev_dbg(&ts->client->dev, "started, panel %s\n",
+		ts->panel_on ? "on" : "off");
 
 	return 0;
 }
@@ -512,8 +517,8 @@ static void fts1ba90a_release_contacts(struct fts1ba90a *ts)
 /* Lift the contacts still down and power off, as Samsung's driver does */
 static void fts1ba90a_stop(struct fts1ba90a *ts)
 {
-	dev_info(&ts->client->dev, "diag: stopped, panel %s\n",
-		 ts->panel_on ? "on" : "off");
+	dev_dbg(&ts->client->dev, "stopped, panel %s\n",
+		ts->panel_on ? "on" : "off");
 	disable_irq(ts->client->irq);
 	ts->running = false;
 	ts->lowpower = false;
@@ -565,7 +570,7 @@ static int fts1ba90a_enter_lowpower(struct fts1ba90a *ts)
 	}
 
 	ts->lowpower = true;
-	dev_info(&ts->client->dev, "diag: low power mode\n");
+	dev_dbg(&ts->client->dev, "low power mode\n");
 	return 0;
 }
 
@@ -583,7 +588,7 @@ static int fts1ba90a_exit_lowpower(struct fts1ba90a *ts)
 	}
 
 	ts->lowpower = false;
-	dev_info(&ts->client->dev, "diag: normal mode\n");
+	dev_dbg(&ts->client->dev, "normal mode\n");
 	return 0;
 }
 
@@ -632,9 +637,9 @@ static int fts1ba90a_update(struct fts1ba90a *ts, bool open)
 
 	/*
 	 * The panel went off and on again while the controller scanned, both
-	 * before this update: it then senses nothing (X10, after most boots,
-	 * where the display restarts the panel). Start it again, as it is
-	 * when the update sees the panel off.
+	 * before this update, as the display does once after boot: the
+	 * controller then senses nothing. Start it again, as when the update
+	 * sees the panel off.
 	 */
 	if (ts->running && !ts->lowpower && panel_restarted) {
 		dev_info(&ts->client->dev, "panel restarted: starting again\n");
@@ -696,7 +701,7 @@ static int fts1ba90a_panel_prepared(struct drm_panel_follower *follower)
 
 	scoped_guard(mutex, &ts->input->mutex)
 		ts->panel_on = true;
-	dev_info(&ts->client->dev, "diag: panel prepared\n");
+	dev_dbg(&ts->client->dev, "panel prepared\n");
 	schedule_work(&ts->update_work);
 
 	return 0;
@@ -711,7 +716,7 @@ static int fts1ba90a_panel_unpreparing(struct drm_panel_follower *follower)
 		ts->panel_on = false;
 		ts->panel_was_off = true;
 	}
-	dev_info(&ts->client->dev, "diag: panel unpreparing\n");
+	dev_dbg(&ts->client->dev, "panel unpreparing\n");
 	schedule_work(&ts->update_work);
 
 	return 0;
@@ -726,7 +731,7 @@ static int fts1ba90a_input_open(struct input_dev *dev)
 {
 	struct fts1ba90a *ts = input_get_drvdata(dev);
 
-	dev_info(&ts->client->dev, "diag: opened\n");
+	dev_dbg(&ts->client->dev, "opened\n");
 	return fts1ba90a_update(ts, true);
 }
 
@@ -734,20 +739,18 @@ static void fts1ba90a_input_close(struct input_dev *dev)
 {
 	struct fts1ba90a *ts = input_get_drvdata(dev);
 
-	dev_info(&ts->client->dev, "diag: closed\n");
+	dev_dbg(&ts->client->dev, "closed\n");
 	fts1ba90a_update(ts, false);
 }
 
 /*
- * Bring-up only (X12): touch is dead after most boots, and screen off and
- * on (the low power mode and back, the panel powered off and on) revives
- * it, a restart of the controller doesn't. Each word written to
+ * Temporary, for touch after boot: each word written to
  * /sys/module/fts1ba90a/parameters/diag does one step to a running
- * controller, with the panel left as it is, to find which one revives it:
- * "opmode" (normal mode command), "lowpower" (into the low power mode and
- * back), "scan" (scanning off and on), "calibrate", "restart". None did
- * (X12), so "poll" reads the event FIFO for 3 s with the IRQ off, and logs
- * what the controller queued, to tell a silent controller from a lost IRQ.
+ * controller, with the panel left as it is: "opmode" (normal mode
+ * command), "lowpower" (into the low power mode and back), "scan" (scanning
+ * off and on), "calibrate", "restart", or "poll", which reads the event
+ * FIFO for 3 s with the IRQ off and logs what the controller queued, to
+ * tell a silent controller from a lost interrupt.
  */
 static struct fts1ba90a *fts1ba90a_diag_ts;
 
@@ -840,8 +843,8 @@ static int fts1ba90a_probe(struct i2c_client *client)
 	ts->panel_on = true;
 	i2c_set_clientdata(client, ts);
 
-	ts->supplies[0].supply = "vdd";
-	ts->supplies[1].supply = "avdd";
+	ts->supplies[FTS_SUPPLY_VDD].supply = "vdd";
+	ts->supplies[FTS_SUPPLY_AVDD].supply = "avdd";
 	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ts->supplies),
 				      ts->supplies);
 	if (ret)
@@ -864,6 +867,7 @@ static int fts1ba90a_probe(struct i2c_client *client)
 		goto power_off;
 	}
 
+	/* Either byte will do, as for Samsung's driver */
 	if (id[2] != FTS_DEVICE_ID0 && id[3] != FTS_DEVICE_ID1) {
 		ret = dev_err_probe(dev, -ENODEV, "unknown device ID %5ph\n", id);
 		goto power_off;

@@ -12,7 +12,11 @@
  * (SM-T860), and turns on the charger's input voltage regulation (AICL) as
  * Samsung's does: it lowers the limit while a charger can't supply it.
  * Without the driver the limit stays at its default, which can be less than
- * the system takes.
+ * the system takes. A port that offers more (a USB Type-C or Power Delivery
+ * source's current, or 9 V from a Samsung AFC or Quick Charge charger) gets
+ * as much of it as Samsung's 15 W, up to 3 A, and from 12 W Samsung's fast
+ * charge current for a fast charger. For 9 V, the charger's VBUS
+ * overvoltage protection is at its higher threshold, as Samsung's sets it.
  *
  * The charger has no input for the battery's thermistor. Given one (an IIO
  * channel) and the battery's limits, the driver follows the battery's
@@ -94,6 +98,8 @@
 #define SM5705_REG_CHGCNTL7		0x15
 #define SM5705_CHGCNTL7_AICLTH		GENMASK(7, 6)	/* 4.5 V + 0.1 V steps */
 #define SM5705_CHGCNTL7_AICLEN		BIT(5)
+#define SM5705_CHGCNTL7_OVPSEL		BIT(2)	/* VBUS overvoltage for 9 V */
+#define SM5705_CHGCNTL7_AUTOSET		BIT(1)
 #define SM5705_REG_CHGCNTL8		0x16
 #define SM5705_REG_FLEDCNTL6		0x20
 #define SM5705_FLEDCNTL6_BSTOUT		GENMASK(3, 0)	/* 4.0 V + 0.1 V steps */
@@ -118,6 +124,18 @@
 #define SM5705_CHARGE_SDP_MA		475
 #define SM5705_CHARGE_CDP_MA		1000
 #define SM5705_CHARGE_DCP_MA		2100
+
+/*
+ * For a port that offers more: Samsung's 15 W (pd_charging_charge_power), up
+ * to 3 A (max_input_current), and its fast charge current for a fast
+ * charger, which takes 12 W or more
+ */
+#define SM5705_PORT_MAX_MW		15000
+#define SM5705_PORT_MAX_MA		3000
+#define SM5705_CHARGE_FAST_MA		3000
+#define SM5705_FAST_MIN_MW		12000
+/* Above this, the port gives only what it offers */
+#define SM5705_PORT_5V_MAX_MV		5500
 
 /* How often the battery's temperature is checked while plugged in */
 #define SM5705_CHG_POLL_SEC		30
@@ -157,8 +175,10 @@ struct sm5705_chg {
 	struct alarm alarm;
 	struct mutex lock;	/* the charger's settings */
 	int usb_type;		/* that the charger was set for, or -1 */
+	unsigned int limit_ma;	/* the input current limit for the port */
+	unsigned int charge_ma;	/* the fast charge current for the port */
 	enum sm5705_chg_zone zone;	/* the temperature region set for */
-	bool charging_set;	/* the charging was set for usb_type and zone */
+	bool charging_set;	/* the charging was set for the port and zone */
 	bool inhibit;		/* charge_behaviour is inhibit-charge */
 	int float_max_uv;	/* userspace's float voltage, 0 for none */
 	bool stopping;		/* no more updates */
@@ -337,7 +357,7 @@ static enum sm5705_chg_zone sm5705_chg_zone(struct sm5705_chg *chg, int temp)
  * temperature region, and turns the charging on or off. The battery's
  * values are -EINVAL if it has none.
  */
-static int sm5705_chg_set_charging(struct sm5705_chg *chg, int usb_type,
+static int sm5705_chg_set_charging(struct sm5705_chg *chg,
 				   enum sm5705_chg_zone zone, int temp)
 {
 	const struct power_supply_battery_info *info = chg->info;
@@ -363,7 +383,7 @@ static int sm5705_chg_set_charging(struct sm5705_chg *chg, int usb_type,
 	if (chg->float_max_uv && (uv <= 0 || chg->float_max_uv < uv))
 		uv = chg->float_max_uv;
 
-	ma = sm5705_chg_charge_ma(usb_type);
+	ma = chg->charge_ma;
 	if (ua > 0)
 		ma = min(ma, ua / 1000);
 	/* With no charge enable pin, as little as the charger charges */
@@ -409,7 +429,53 @@ static int sm5705_chg_usb_type(struct sm5705_chg *chg)
 	return val.intval;
 }
 
-static void sm5705_chg_update_charging(struct sm5705_chg *chg, int usb_type)
+struct sm5705_chg_input {
+	int usb_type;		/* -1 with nothing plugged in */
+	unsigned int limit_ma;
+	unsigned int charge_ma;
+};
+
+/*
+ * The input current limit and the fast charge current for the port:
+ * Samsung's for its type, or for a port that offers more, as much as Samsung
+ * takes of it. Above 5 V, only what the port offers.
+ */
+static void sm5705_chg_get_input(struct sm5705_chg *chg,
+				 struct sm5705_chg_input *in)
+{
+	union power_supply_propval val;
+	unsigned int ma = 0, mv = 5000;
+
+	in->usb_type = sm5705_chg_usb_type(chg);
+	if (in->usb_type < 0) {
+		in->limit_ma = 0;
+		in->charge_ma = 0;
+		return;
+	}
+
+	in->limit_ma = sm5705_chg_limit_ma(in->usb_type);
+	in->charge_ma = sm5705_chg_charge_ma(in->usb_type);
+
+	if (!power_supply_get_property_from_supplier(chg->psy,
+						     POWER_SUPPLY_PROP_CURRENT_MAX,
+						     &val) && val.intval > 0)
+		ma = val.intval / 1000;
+	if (!power_supply_get_property_from_supplier(chg->psy,
+						     POWER_SUPPLY_PROP_VOLTAGE_MAX,
+						     &val) && val.intval > 0)
+		mv = val.intval / 1000;
+
+	ma = min3(ma, SM5705_PORT_MAX_MA, SM5705_PORT_MAX_MW * 1000 / mv);
+	if (mv > SM5705_PORT_5V_MAX_MV)
+		in->limit_ma = ma;
+	else
+		in->limit_ma = max(in->limit_ma, ma);
+
+	if (in->limit_ma * mv >= SM5705_FAST_MIN_MW * 1000)
+		in->charge_ma = SM5705_CHARGE_FAST_MA;
+}
+
+static void sm5705_chg_update_charging(struct sm5705_chg *chg)
 {
 	enum sm5705_chg_zone zone;
 	int temp, ret;
@@ -427,7 +493,7 @@ static void sm5705_chg_update_charging(struct sm5705_chg *chg, int usb_type)
 	if (chg->charging_set && zone == chg->zone)
 		return;
 
-	ret = sm5705_chg_set_charging(chg, usb_type, zone, temp);
+	ret = sm5705_chg_set_charging(chg, zone, temp);
 	if (ret) {
 		dev_err(chg->dev, "cannot set the charging: %d\n", ret);
 		chg->charging_set = false;
@@ -440,14 +506,19 @@ static void sm5705_chg_update_charging(struct sm5705_chg *chg, int usb_type)
 /* Sets the charger for the port and the battery's temperature */
 static bool sm5705_chg_update(struct sm5705_chg *chg)
 {
+	struct sm5705_chg_input in;
 	bool changed = false;
 	int usb_type, ret;
 
 	guard(mutex)(&chg->lock);
 
-	usb_type = sm5705_chg_usb_type(chg);
-	if (usb_type != chg->usb_type) {
+	sm5705_chg_get_input(chg, &in);
+	usb_type = in.usb_type;
+	if (usb_type != chg->usb_type || in.limit_ma != chg->limit_ma ||
+	    in.charge_ma != chg->charge_ma) {
 		chg->usb_type = usb_type;
+		chg->limit_ma = in.limit_ma;
+		chg->charge_ma = in.charge_ma;
 		chg->charging_set = false;
 		changed = true;
 
@@ -456,11 +527,14 @@ static bool sm5705_chg_update(struct sm5705_chg *chg)
 		 * type
 		 */
 		if (usb_type >= 0) {
-			ret = sm5705_chg_set_limit(chg,
-						   sm5705_chg_limit_ma(usb_type));
+			ret = sm5705_chg_set_limit(chg, in.limit_ma);
 			if (ret)
 				dev_err(chg->dev,
 					"cannot set the input limit: %d\n", ret);
+			else
+				dev_info(chg->dev,
+					 "input limit %u mA, fast charge %u mA\n",
+					 in.limit_ma, in.charge_ma);
 		}
 	}
 
@@ -468,11 +542,11 @@ static bool sm5705_chg_update(struct sm5705_chg *chg)
 		enum sm5705_chg_zone zone = chg->zone;
 		bool set = chg->charging_set;
 
-		sm5705_chg_update_charging(chg, usb_type);
+		sm5705_chg_update_charging(chg);
 		changed |= !set || zone != chg->zone;
 	} else if (usb_type >= 0 && !chg->temp && !chg->charging_set) {
 		/* With no thermistor, the charge current for the port */
-		ret = sm5705_chg_set_fastchg(chg, sm5705_chg_charge_ma(usb_type));
+		ret = sm5705_chg_set_fastchg(chg, chg->charge_ma);
 		if (!ret && chg->enable)
 			ret = gpiod_direction_output(chg->enable, !chg->inhibit);
 		if (ret)
@@ -862,13 +936,17 @@ static int sm5705_chg_probe(struct i2c_client *client)
 			(int)ARRAY_SIZE(regs), regs);
 	sm5705_chg_log_state(chg, "at boot");
 
-	/* As Samsung's: AICL at 4.5 V */
+	/*
+	 * As Samsung's: AICL at 4.5 V, VBUS overvoltage protection at its
+	 * threshold for 9 V chargers, and no automatic input current setting
+	 */
 	ret = regmap_update_bits(chg->regmap, SM5705_REG_CHGCNTL7,
-				 SM5705_CHGCNTL7_AICLTH | SM5705_CHGCNTL7_AICLEN,
+				 SM5705_CHGCNTL7_AICLTH | SM5705_CHGCNTL7_AICLEN |
+				 SM5705_CHGCNTL7_OVPSEL | SM5705_CHGCNTL7_AUTOSET,
 				 FIELD_PREP(SM5705_CHGCNTL7_AICLTH, 0) |
-				 SM5705_CHGCNTL7_AICLEN);
+				 SM5705_CHGCNTL7_AICLEN | SM5705_CHGCNTL7_OVPSEL);
 	if (ret)
-		return dev_err_probe(dev, ret, "cannot turn AICL on\n");
+		return dev_err_probe(dev, ret, "cannot set up the input\n");
 
 	ret = devm_device_init_wakeup(dev);
 	if (ret)

@@ -26,6 +26,16 @@
  * way from the connector to the USB controller, and passes the role on. As
  * the host, the tablet powers the port: D+/D- go to USB at once, with no
  * port to detect, as stock does for USB OTG, and the port isn't a supply.
+ *
+ * The MUIC also does Samsung's Adaptive Fast Charging (AFC) and Quick
+ * Charge 2.0: on a dedicated charger that answers on D+/D-, it asks for
+ * 9 V, as stock does (stock's muic_afc.c and muic_regmap_sm5705.c). The
+ * port then reports 9 V and the charger's current, and before that, while
+ * the voltage changes, little current, so that the charger draws less
+ * first. As stock, with a Type-C port controller this is only over a legacy
+ * cable (the controller sees the default Rp): a Type-C charger advertises
+ * its current on CC, which the port reports instead, as it does a Power
+ * Delivery contract, where more than USB Battery Charging 1.2's.
  */
 
 #include <linux/bitfield.h>
@@ -33,6 +43,7 @@
 #include <linux/cleanup.h>
 #include <linux/delay.h>
 #include <linux/devm-helpers.h>
+#include <linux/fwnode.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/mod_devicetable.h>
@@ -45,6 +56,7 @@
 #include <linux/workqueue.h>
 
 #define SM5705_REG_DEVICE_ID		0x01
+#define SM5705_DEVICE_ID_QC20		BIT(3)	/* Quick Charge 2.0 */
 #define SM5705_REG_CONTROL		0x02
 /* Set: automatic switching. Clear: MANUAL_SW1 selects the path. */
 #define SM5705_CONTROL_AUTO_SW		BIT(2)
@@ -53,12 +65,21 @@
 #define SM5705_REG_INT1			0x03
 #define SM5705_REG_INT2			0x04
 #define SM5705_REG_INT3			0x05
+#define SM5705_INT3_AFC_TA_ATTACHED	BIT(0)	/* an AFC charger answered */
+#define SM5705_INT3_AFC_ACCEPTED	BIT(1)	/* it took the request */
+#define SM5705_INT3_AFC_VBUS_UPDATE	BIT(2)	/* VBUS measured */
+#define SM5705_INT3_AFC_MULTI_BYTE	BIT(3)	/* it offers several voltages */
+#define SM5705_INT3_AFC_ERROR		BIT(5)
 #define SM5705_REG_INTMASK1		0x06
 /* Unmasked: attach, detach and bit 5, as on stock */
 #define SM5705_INTMASK1_VALUE		0xdc
 #define SM5705_REG_INTMASK2		0x07
+#define SM5705_REG_INTMASK3		0x08
 #define SM5705_REG_DEVICE_TYPE1		0x0a
+#define SM5705_DEVICE_TYPE1_DCP		BIT(6)
 #define SM5705_REG_DEVICE_TYPE3		0x0c
+#define SM5705_DEVICE_TYPE3_QC20_TA	BIT(1)
+#define SM5705_DEVICE_TYPE3_AFC_TA	BIT(7)
 /* The port BC1.2 detection found */
 #define SM5705_REG_CHG_TYPE		0x17
 #define SM5705_CHG_TYPE_MASK		GENMASK(4, 0)
@@ -68,19 +89,44 @@
 #define SM5705_CHG_TYPE_SDP_TIMEOUT	0x08	/* no data contact: a USB port */
 /* From here: dedicated chargers (U200, AFC, LO TA, QC 2.0) */
 #define SM5705_CHG_TYPE_U200		0x10
+#define SM5705_CHG_TYPE_AFC		0x11
 #define SM5705_CHG_TYPE_QC20		0x13
 #define SM5705_REG_MANUAL_SW1		0x13
 #define SM5705_MANUAL_SW1_DM		GENMASK(7, 5)
 #define SM5705_MANUAL_SW1_DP		GENMASK(4, 2)
-#define SM5705_REG_MAX			0x37
 
 #define SM5705_REG_RESERVED_ID1		0x15
 #define SM5705_RESERVED_ID1_VBUS_VALID	BIT(0)
 #define SM5705_REG_RESERVED_ID2		0x16
 /* Stock's value on boards with a Type-C port (reset value: 0x24) */
 #define SM5705_RESERVED_ID2_INIT	0x26
+/* D+ sourced, for an AFC charger to answer */
+#define SM5705_RESERVED_ID2_VDP_SRC_EN	BIT(3)
 /* Set, then cleared: detect the port again */
 #define SM5705_RESERVED_ID2_BCD_RESCAN	BIT(4)
+
+/* AFC */
+#define SM5705_REG_AFC_CNTL		0x18
+#define SM5705_AFC_CNTL_ENAFC		BIT(0)	/* send the request */
+#define SM5705_AFC_CNTL_VBUS_READ	BIT(3)	/* set, then cleared: measure */
+#define SM5705_AFC_CNTL_DIS_AFC		BIT(5)	/* set, then cleared: back to 5 V */
+#define SM5705_AFC_CNTL_ENQC20		BIT(6)	/* Quick Charge 2.0's 9 V */
+/* The request: voltage 5 V + 1 V steps, current 0.75 A + 0.15 A steps */
+#define SM5705_REG_AFC_TXD		0x19
+#define SM5705_AFC_TXD_VOLTAGE		GENMASK(7, 4)
+#define SM5705_AFC_TXD_CURRENT		GENMASK(3, 0)
+#define SM5705_AFC_TXD_9V_1650MA	0x46	/* stock's */
+#define SM5705_REG_AFC_STATUS		0x1a	/* read to clear */
+#define SM5705_REG_VBUS_STATUS		0x1b
+#define SM5705_VBUS_STATUS_VOLTAGE	GENMASK(3, 0)	/* as the request's */
+/* What a charger with several voltages offers, as requests */
+#define SM5705_REG_AFC_RXD1		0x1c
+#define SM5705_AFC_RXD_COUNT		6
+#define SM5705_REG_AFC_CNTL2		0x32
+#define SM5705_AFC_CNTL2_INIT		0x40	/* stock's: sync check */
+#define SM5705_REG_AFC_DMCNTL		0x37
+#define SM5705_AFC_DMCNTL_INIT		0x20	/* stock's: D- hysteresis */
+#define SM5705_REG_MAX			0x37
 
 #define SM5705_SW_OPEN			0x0
 #define SM5705_SW_USB			0x1
@@ -91,6 +137,33 @@
  * IC detect it again, and then connects USB all the same
  */
 #define SM5705_DETECTION_MS		1000
+
+/* What a USB port supplies by default, and by BC1.2 as a charging port */
+#define SM5705_USB_UV			5000000
+#define SM5705_USB_UA			500000
+#define SM5705_BC12_UA			1500000
+
+/*
+ * Stock's AFC timing: D+ reset every 1.7 s, 25 times, while a dedicated
+ * charger doesn't answer; 5 s for the 9 V; 5 tries at each step. Before the
+ * request, the charger draws 500 mA at most.
+ */
+#define SM5705_AFC_DETECT_MS		1700
+#define SM5705_AFC_DETECT_TRIES		25
+#define SM5705_AFC_PREPARE_MS		200
+#define SM5705_AFC_REQUEST_MS		5000
+#define SM5705_AFC_TRIES		5
+#define SM5705_AFC_PREPARE_UA		500000
+#define SM5705_AFC_VOLTAGE_9V		4	/* as requests code it */
+
+enum sm5705_afc_state {
+	SM5705_AFC_IDLE,	/* no dedicated charger, or not yet */
+	SM5705_AFC_DETECT,	/* D+ sourced, for a charger to answer */
+	SM5705_AFC_PREPARE,	/* one did: the charger draws less first */
+	SM5705_AFC_REQUEST,	/* 9 V asked for */
+	SM5705_AFC_HV,		/* at 9 V */
+	SM5705_AFC_DONE,	/* at 5 V, until the next attach */
+};
 
 struct sm5705_muic {
 	struct device *dev;
@@ -111,6 +184,18 @@ struct sm5705_muic {
 	 * VBUS, the tablet's as a rule, is no port to detect or charge from
 	 */
 	bool host_session;
+	/* The port controller, if any: the parent of port@0's connector */
+	struct fwnode_handle *typec;
+	struct notifier_block psy_nb;
+	/* AFC: the state and counts under the lock, the supply also read without */
+	struct work_struct afc_start_work;
+	struct delayed_work afc_work;
+	enum sm5705_afc_state afc;
+	bool dedicated;		/* the port is a dedicated charger */
+	unsigned int afc_tries;
+	unsigned int afc_reads;
+	int afc_uv;
+	int afc_ua;
 };
 
 /* Reading the interrupts clears them */
@@ -240,10 +325,72 @@ static int sm5705_muic_get_usb_type(struct sm5705_muic *muic, int *type)
 	return 0;
 }
 
-/* What the port may supply by its type, as USB Battery Charging 1.2 has it */
-static int sm5705_muic_get_current_max(struct sm5705_muic *muic, int *ua)
+/* What the port controller says of the port: its Rp, or a PD contract */
+struct sm5705_muic_typec {
+	struct fwnode_handle *fwnode;
+	bool online;
+	int usb_type;
+	int ua;
+	int uv;
+};
+
+static bool sm5705_muic_is_typec(struct sm5705_muic *muic,
+				 struct power_supply *psy)
 {
+	return muic->typec && psy->dev.parent &&
+	       dev_fwnode(psy->dev.parent) == muic->typec;
+}
+
+static int sm5705_muic_typec_query(struct power_supply *psy, void *data)
+{
+	struct sm5705_muic_typec *typec = data;
+	union power_supply_propval val;
+
+	if (!psy->dev.parent || dev_fwnode(psy->dev.parent) != typec->fwnode)
+		return 0;
+
+	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val))
+		typec->online = val.intval;
+	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_USB_TYPE, &val))
+		typec->usb_type = val.intval;
+	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &val))
+		typec->ua = val.intval;
+	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_MAX, &val))
+		typec->uv = val.intval;
+	return 1;
+}
+
+/*
+ * The port controller's power supply, looked up each time rather than
+ * linked: the controller takes the USB role from this driver's role switch,
+ * so it comes later. False if there is none, or it isn't a sink.
+ */
+static bool sm5705_muic_get_typec(struct sm5705_muic *muic,
+				  struct sm5705_muic_typec *typec)
+{
+	*typec = (struct sm5705_muic_typec) {
+		.fwnode = muic->typec,
+		.usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN,
+	};
+	if (!muic->typec)
+		return false;
+
+	power_supply_for_each_psy(typec, sm5705_muic_typec_query);
+	return typec->online;
+}
+
+/*
+ * What the port may supply: while AFC asks for 9 V, little; at 9 V, the
+ * charger's current. Else what a Type-C source advertises (its Rp, or a
+ * Power Delivery contract), where that is more than what USB Battery
+ * Charging 1.2 allows the port's type.
+ */
+static int sm5705_muic_get_supply(struct sm5705_muic *muic, int *ua, int *uv)
+{
+	struct sm5705_muic_typec typec;
 	int online, type, ret;
+
+	*uv = SM5705_USB_UV;
 
 	ret = sm5705_muic_get_online(muic, &online);
 	if (ret)
@@ -253,6 +400,17 @@ static int sm5705_muic_get_current_max(struct sm5705_muic *muic, int *ua)
 		return 0;
 	}
 
+	switch (READ_ONCE(muic->afc)) {
+	case SM5705_AFC_PREPARE:
+	case SM5705_AFC_REQUEST:
+	case SM5705_AFC_HV:
+		*ua = READ_ONCE(muic->afc_ua);
+		*uv = READ_ONCE(muic->afc_uv);
+		return 0;
+	default:
+		break;
+	}
+
 	ret = sm5705_muic_get_usb_type(muic, &type);
 	if (ret)
 		return ret;
@@ -260,11 +418,18 @@ static int sm5705_muic_get_current_max(struct sm5705_muic *muic, int *ua)
 	switch (type) {
 	case POWER_SUPPLY_USB_TYPE_DCP:
 	case POWER_SUPPLY_USB_TYPE_CDP:
-		*ua = 1500000;
+		*ua = SM5705_BC12_UA;
 		break;
 	default:
-		*ua = 500000;
+		*ua = SM5705_USB_UA;
 		break;
+	}
+
+	if (sm5705_muic_get_typec(muic, &typec) &&
+	    (typec.ua > *ua || typec.uv > *uv)) {
+		*ua = typec.ua;
+		if (typec.uv > 0)
+			*uv = typec.uv;
 	}
 	return 0;
 }
@@ -274,7 +439,7 @@ static int sm5705_muic_get_property(struct power_supply *psy,
 				    union power_supply_propval *val)
 {
 	struct sm5705_muic *muic = power_supply_get_drvdata(psy);
-	int ret;
+	int ua, uv, ret;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
@@ -286,7 +451,11 @@ static int sm5705_muic_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_USB_TYPE:
 		return sm5705_muic_get_usb_type(muic, &val->intval);
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
-		return sm5705_muic_get_current_max(muic, &val->intval);
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+		ret = sm5705_muic_get_supply(muic, &ua, &uv);
+		if (!ret)
+			val->intval = psp == POWER_SUPPLY_PROP_CURRENT_MAX ? ua : uv;
+		return ret;
 	default:
 		return -EINVAL;
 	}
@@ -296,6 +465,7 @@ static const enum power_supply_property sm5705_muic_properties[] = {
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_USB_TYPE,
 	POWER_SUPPLY_PROP_CURRENT_MAX,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
 };
 
 static const struct power_supply_desc sm5705_muic_usb_desc = {
@@ -309,6 +479,322 @@ static const struct power_supply_desc sm5705_muic_usb_desc = {
 	.num_properties = ARRAY_SIZE(sm5705_muic_properties),
 	.get_property = sm5705_muic_get_property,
 };
+
+/*
+ * AFC and Quick Charge 2.0, as stock does them. The interrupt and the works
+ * take the lock; the supply is also read without it.
+ */
+
+static int sm5705_afc_cntl(struct sm5705_muic *muic, unsigned int bits,
+			   bool set)
+{
+	return regmap_assign_bits(muic->regmap, SM5705_REG_AFC_CNTL, bits, set);
+}
+
+/* A D+ reset: the charger goes back to 5 V, and may be asked again */
+static void sm5705_afc_dp_reset(struct sm5705_muic *muic)
+{
+	sm5705_afc_cntl(muic, SM5705_AFC_CNTL_DIS_AFC, true);
+	msleep(60);
+	sm5705_afc_cntl(muic, SM5705_AFC_CNTL_DIS_AFC, false);
+}
+
+/* Measures VBUS: the VBUS update interrupt says when */
+static void sm5705_afc_read_vbus(struct sm5705_muic *muic)
+{
+	sm5705_afc_cntl(muic, SM5705_AFC_CNTL_VBUS_READ, true);
+	sm5705_afc_cntl(muic, SM5705_AFC_CNTL_VBUS_READ, false);
+}
+
+static void sm5705_afc_set_state(struct sm5705_muic *muic,
+				 enum sm5705_afc_state state)
+{
+	if (state == muic->afc)
+		return;
+
+	WRITE_ONCE(muic->afc, state);
+	power_supply_changed(muic->usb);
+}
+
+/* Done asking: the charger is at 9 V, or (reset) back at 5 V */
+static void sm5705_afc_stop(struct sm5705_muic *muic, bool reset)
+{
+	cancel_delayed_work(&muic->afc_work);
+	regmap_clear_bits(muic->regmap, SM5705_REG_RESERVED_ID2,
+			  SM5705_RESERVED_ID2_VDP_SRC_EN);
+	sm5705_afc_cntl(muic, SM5705_AFC_CNTL_ENAFC | SM5705_AFC_CNTL_ENQC20,
+			false);
+	if (reset)
+		sm5705_afc_dp_reset(muic);
+}
+
+static void sm5705_afc_give_up(struct sm5705_muic *muic, const char *why)
+{
+	dev_info(muic->dev, "fast charger at 5 V: %s\n", why);
+	sm5705_afc_stop(muic, true);
+	sm5705_afc_set_state(muic, SM5705_AFC_DONE);
+}
+
+/* The port is gone, or the tablet is the host */
+static void sm5705_afc_reset(struct sm5705_muic *muic)
+{
+	cancel_delayed_work(&muic->afc_work);
+	muic->dedicated = false;
+	if (muic->afc == SM5705_AFC_IDLE)
+		return;
+
+	sm5705_afc_stop(muic, false);
+	WRITE_ONCE(muic->afc, SM5705_AFC_IDLE);
+}
+
+/*
+ * As stock: with a port controller, only over a legacy cable, where the
+ * controller sees the default Rp. A Type-C charger advertises its current on
+ * CC instead, and a cable that lacks its Rp could take damage from 9 V.
+ */
+static bool sm5705_afc_allowed(struct sm5705_muic *muic)
+{
+	struct sm5705_muic_typec typec;
+	int online;
+
+	if (sm5705_muic_get_online(muic, &online) || !online ||
+	    muic->host_session)
+		return false;
+	if (!muic->typec)
+		return true;
+
+	return sm5705_muic_get_typec(muic, &typec) &&
+	       typec.usb_type == POWER_SUPPLY_USB_TYPE_C &&
+	       typec.ua <= SM5705_USB_UA;
+}
+
+/* A dedicated charger: source D+ for an AFC charger to answer */
+static void sm5705_afc_start_work(struct work_struct *work)
+{
+	struct sm5705_muic *muic = container_of(work, struct sm5705_muic,
+						afc_start_work);
+
+	guard(mutex)(&muic->lock);
+
+	if (muic->afc != SM5705_AFC_IDLE || !muic->dedicated ||
+	    !sm5705_afc_allowed(muic))
+		return;
+
+	muic->afc_tries = 0;
+	regmap_set_bits(muic->regmap, SM5705_REG_RESERVED_ID2,
+			SM5705_RESERVED_ID2_VDP_SRC_EN);
+	WRITE_ONCE(muic->afc, SM5705_AFC_DETECT);
+	queue_delayed_work(system_dfl_wq, &muic->afc_work,
+			   msecs_to_jiffies(SM5705_AFC_DETECT_MS));
+}
+
+/* The steps that wait */
+static void sm5705_afc_work(struct work_struct *work)
+{
+	struct sm5705_muic *muic = container_of(to_delayed_work(work),
+						struct sm5705_muic, afc_work);
+	unsigned int devt1;
+
+	guard(mutex)(&muic->lock);
+
+	switch (muic->afc) {
+	case SM5705_AFC_DETECT:
+		/* No answer yet: a D+ reset for the charger to try again */
+		if (muic->afc_tries++ < SM5705_AFC_DETECT_TRIES &&
+		    !regmap_read(muic->regmap, SM5705_REG_DEVICE_TYPE1, &devt1) &&
+		    devt1 == SM5705_DEVICE_TYPE1_DCP) {
+			sm5705_afc_dp_reset(muic);
+			queue_delayed_work(system_dfl_wq, &muic->afc_work,
+					   msecs_to_jiffies(SM5705_AFC_DETECT_MS));
+		} else {
+			/* A plain dedicated charger */
+			sm5705_afc_stop(muic, false);
+			sm5705_afc_set_state(muic, SM5705_AFC_DONE);
+		}
+		break;
+	case SM5705_AFC_PREPARE:
+		/* The charger draws little by now: ask for 9 V */
+		muic->afc_tries = 0;
+		muic->afc_reads = 0;
+		regmap_write(muic->regmap, SM5705_REG_AFC_TXD,
+			     SM5705_AFC_TXD_9V_1650MA);
+		sm5705_afc_cntl(muic, SM5705_AFC_CNTL_ENAFC, true);
+		WRITE_ONCE(muic->afc, SM5705_AFC_REQUEST);
+		queue_delayed_work(system_dfl_wq, &muic->afc_work,
+				   msecs_to_jiffies(SM5705_AFC_REQUEST_MS));
+		break;
+	case SM5705_AFC_REQUEST:
+		sm5705_afc_give_up(muic, "no 9 V in time");
+		break;
+	default:
+		break;
+	}
+}
+
+/* An AFC charger answered: first the charger draws less, then 9 V */
+static void sm5705_afc_attached(struct sm5705_muic *muic)
+{
+	unsigned int val;
+
+	regmap_read(muic->regmap, SM5705_REG_AFC_STATUS, &val);
+	regmap_clear_bits(muic->regmap, SM5705_REG_RESERVED_ID2,
+			  SM5705_RESERVED_ID2_VDP_SRC_EN);
+	cancel_delayed_work(&muic->afc_work);
+
+	if (muic->afc >= SM5705_AFC_PREPARE)
+		return;
+	if (!sm5705_afc_allowed(muic)) {
+		sm5705_afc_set_state(muic, SM5705_AFC_DONE);
+		return;
+	}
+
+	WRITE_ONCE(muic->afc_uv, SM5705_USB_UV +
+		   SM5705_AFC_VOLTAGE_9V * 1000000);
+	WRITE_ONCE(muic->afc_ua, SM5705_AFC_PREPARE_UA);
+	sm5705_afc_set_state(muic, SM5705_AFC_PREPARE);
+	queue_delayed_work(system_dfl_wq, &muic->afc_work,
+			   msecs_to_jiffies(SM5705_AFC_PREPARE_MS));
+}
+
+static bool sm5705_afc_is_qc20(struct sm5705_muic *muic)
+{
+	unsigned int id, devt3, type;
+
+	return !regmap_read(muic->regmap, SM5705_REG_DEVICE_ID, &id) &&
+	       (id & SM5705_DEVICE_ID_QC20) &&
+	       !regmap_read(muic->regmap, SM5705_REG_DEVICE_TYPE3, &devt3) &&
+	       !sm5705_muic_get_chg_type(muic, &type) &&
+	       ((devt3 & SM5705_DEVICE_TYPE3_QC20_TA) ||
+		type == SM5705_CHG_TYPE_QC20);
+}
+
+/* The charger took the request: measure VBUS */
+static void sm5705_afc_accepted(struct sm5705_muic *muic)
+{
+	unsigned int devt3, type;
+
+	sm5705_afc_cntl(muic, SM5705_AFC_CNTL_ENAFC, false);
+
+	if (!regmap_read(muic->regmap, SM5705_REG_DEVICE_TYPE3, &devt3) &&
+	    !sm5705_muic_get_chg_type(muic, &type) &&
+	    ((devt3 & SM5705_DEVICE_TYPE3_AFC_TA) ||
+	     type == SM5705_CHG_TYPE_AFC || type == SM5705_CHG_TYPE_QC20))
+		sm5705_afc_read_vbus(muic);
+}
+
+/* VBUS measured: within a step of the voltage asked for, it's done */
+static void sm5705_afc_vbus_update(struct sm5705_muic *muic)
+{
+	unsigned int vbus, txd, want;
+
+	if (regmap_read(muic->regmap, SM5705_REG_VBUS_STATUS, &vbus) ||
+	    regmap_read(muic->regmap, SM5705_REG_AFC_TXD, &txd))
+		return;
+	vbus = FIELD_GET(SM5705_VBUS_STATUS_VOLTAGE, vbus);
+	want = FIELD_GET(SM5705_AFC_TXD_VOLTAGE, txd);
+
+	if (vbus + 1 >= want && vbus <= want + 1) {
+		sm5705_afc_cntl(muic, SM5705_AFC_CNTL_ENAFC, false);
+		cancel_delayed_work(&muic->afc_work);
+		WRITE_ONCE(muic->afc_uv, SM5705_USB_UV + want * 1000000);
+		WRITE_ONCE(muic->afc_ua, 750000 + 150000 *
+			   FIELD_GET(SM5705_AFC_TXD_CURRENT, txd));
+		dev_info(muic->dev, "fast charger at %u V\n", 5 + want);
+		sm5705_afc_set_state(muic, SM5705_AFC_HV);
+	} else if (muic->afc_reads++ < SM5705_AFC_TRIES) {
+		sm5705_afc_read_vbus(muic);
+		msleep(100);
+	} else {
+		sm5705_afc_give_up(muic, "VBUS didn't rise");
+	}
+}
+
+/* The charger offers several voltages: take the 9 V one */
+static void sm5705_afc_multi_byte(struct sm5705_muic *muic)
+{
+	u8 rxd[SM5705_AFC_RXD_COUNT];
+	int i, best = -1;
+
+	if (regmap_bulk_read(muic->regmap, SM5705_REG_AFC_RXD1, rxd,
+			     sizeof(rxd)))
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(rxd); i++) {
+		if (FIELD_GET(SM5705_AFC_TXD_VOLTAGE, rxd[i]) !=
+		    SM5705_AFC_VOLTAGE_9V)
+			continue;
+		if (best < 0 || FIELD_GET(SM5705_AFC_TXD_CURRENT, rxd[i]) >
+				FIELD_GET(SM5705_AFC_TXD_CURRENT, rxd[best]))
+			best = i;
+	}
+
+	if (best < 0 || muic->afc_tries++ >= SM5705_AFC_TRIES) {
+		sm5705_afc_give_up(muic, "no 9 V offered");
+		return;
+	}
+
+	regmap_write(muic->regmap, SM5705_REG_AFC_TXD, rxd[best]);
+	sm5705_afc_cntl(muic, SM5705_AFC_CNTL_ENAFC, true);
+}
+
+/* The exchange failed: again, or Quick Charge 2.0's 9 V for its chargers */
+static void sm5705_afc_error(struct sm5705_muic *muic)
+{
+	unsigned int val;
+
+	regmap_read(muic->regmap, SM5705_REG_AFC_STATUS, &val);
+
+	if (muic->afc_tries++ >= SM5705_AFC_TRIES) {
+		sm5705_afc_give_up(muic, "the charger kept failing");
+		return;
+	}
+
+	if (sm5705_afc_is_qc20(muic)) {
+		sm5705_afc_cntl(muic, SM5705_AFC_CNTL_ENAFC, false);
+		sm5705_afc_cntl(muic, SM5705_AFC_CNTL_ENQC20, true);
+		sm5705_afc_read_vbus(muic);
+	} else {
+		msleep(100);
+		sm5705_afc_cntl(muic, SM5705_AFC_CNTL_ENAFC, true);
+	}
+}
+
+static void sm5705_afc_irq(struct sm5705_muic *muic, unsigned int int3)
+{
+	guard(mutex)(&muic->lock);
+
+	if (int3 & SM5705_INT3_AFC_TA_ATTACHED)
+		sm5705_afc_attached(muic);
+
+	/* The rest only answer the request */
+	if (muic->afc != SM5705_AFC_REQUEST)
+		return;
+
+	if (int3 & SM5705_INT3_AFC_MULTI_BYTE)
+		sm5705_afc_multi_byte(muic);
+	if (int3 & SM5705_INT3_AFC_ERROR)
+		sm5705_afc_error(muic);
+	if (int3 & SM5705_INT3_AFC_ACCEPTED)
+		sm5705_afc_accepted(muic);
+	if (int3 & SM5705_INT3_AFC_VBUS_UPDATE)
+		sm5705_afc_vbus_update(muic);
+}
+
+/* The port controller's Rp or contract changed */
+static int sm5705_muic_psy_notifier(struct notifier_block *nb,
+				    unsigned long event, void *data)
+{
+	struct sm5705_muic *muic = container_of(nb, struct sm5705_muic,
+						psy_nb);
+
+	if (event != PSY_EVENT_PROP_CHANGED ||
+	    !sm5705_muic_is_typec(muic, data))
+		return NOTIFY_DONE;
+
+	queue_work(system_dfl_wq, &muic->afc_start_work);
+	power_supply_changed(muic->usb);
+	return NOTIFY_OK;
+}
 
 /*
  * Once the port is detected, or the detection's time is up: if nothing was
@@ -354,6 +840,10 @@ static void sm5705_muic_attach_work(struct work_struct *work)
 		ret = sm5705_muic_set_path(muic->regmap, SM5705_SW_USB);
 		if (ret)
 			dev_err(muic->dev, "cannot connect USB: %d\n", ret);
+	} else if (type == SM5705_CHG_TYPE_DCP) {
+		/* Perhaps an AFC charger */
+		WRITE_ONCE(muic->dedicated, true);
+		queue_work(system_dfl_wq, &muic->afc_start_work);
 	}
 
 	power_supply_changed(muic->usb);
@@ -382,6 +872,7 @@ static void sm5705_muic_update(struct sm5705_muic *muic)
 		cancel_delayed_work_sync(&muic->attach_work);
 		muic->rescanned = false;
 		muic->attached = false;
+		sm5705_afc_reset(muic);
 		ret = sm5705_muic_set_path(muic->regmap, SM5705_SW_USB);
 		if (ret)
 			dev_err(muic->dev, "cannot connect USB: %d\n", ret);
@@ -389,6 +880,7 @@ static void sm5705_muic_update(struct sm5705_muic *muic)
 		cancel_delayed_work_sync(&muic->attach_work);
 		muic->rescanned = false;
 		muic->attached = false;
+		sm5705_afc_reset(muic);
 		WRITE_ONCE(muic->host_session, false);
 		ret = sm5705_muic_set_path(muic->regmap, SM5705_SW_OPEN);
 		if (ret)
@@ -418,6 +910,8 @@ static irqreturn_t sm5705_muic_irq(int irq, void *data)
 	dev_dbg(muic->dev, "interrupts %#04x %#04x %#04x\n", int1, int2, int3);
 
 	sm5705_muic_update(muic);
+	if (int3)
+		sm5705_afc_irq(muic, int3);
 
 	return IRQ_HANDLED;
 }
@@ -444,6 +938,8 @@ static int sm5705_muic_init_irq(struct sm5705_muic *muic, int irq)
 			   SM5705_INTMASK1_VALUE);
 	if (!ret)
 		ret = regmap_write(muic->regmap, SM5705_REG_INTMASK2, 0);
+	if (!ret)
+		ret = regmap_write(muic->regmap, SM5705_REG_INTMASK3, 0);
 	if (ret)
 		return ret;
 
@@ -508,6 +1004,37 @@ static int sm5705_muic_init_role_sw(struct sm5705_muic *muic)
 					sw);
 }
 
+static void sm5705_muic_put_fwnode(void *data)
+{
+	fwnode_handle_put(data);
+}
+
+/* The port controller: the parent of the Type-C connector at port@0 */
+static int sm5705_muic_get_typec_node(struct sm5705_muic *muic)
+{
+	struct fwnode_handle *ep, *connector;
+
+	ep = fwnode_graph_get_endpoint_by_id(dev_fwnode(muic->dev), 0, 0, 0);
+	connector = fwnode_graph_get_remote_port_parent(ep);
+	fwnode_handle_put(ep);
+	if (!connector)
+		return 0;
+
+	if (fwnode_device_is_compatible(connector, "usb-c-connector"))
+		muic->typec = fwnode_get_parent(connector);
+	fwnode_handle_put(connector);
+	if (!muic->typec)
+		return 0;
+
+	return devm_add_action_or_reset(muic->dev, sm5705_muic_put_fwnode,
+					muic->typec);
+}
+
+static void sm5705_muic_unreg_notifier(void *data)
+{
+	power_supply_unreg_notifier(data);
+}
+
 static int sm5705_muic_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
@@ -541,6 +1068,20 @@ static int sm5705_muic_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to set up detection\n");
 
+	/* AFC as stock sets it up */
+	ret = regmap_write(regmap, SM5705_REG_AFC_TXD,
+			   SM5705_AFC_TXD_9V_1650MA) ?:
+	      regmap_write(regmap, SM5705_REG_AFC_CNTL2,
+			   SM5705_AFC_CNTL2_INIT) ?:
+	      regmap_write(regmap, SM5705_REG_AFC_DMCNTL,
+			   SM5705_AFC_DMCNTL_INIT);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to set up AFC\n");
+
+	ret = sm5705_muic_get_typec_node(muic);
+	if (ret)
+		return ret;
+
 	ret = sm5705_muic_take(regmap);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to take the switch\n");
@@ -562,9 +1103,25 @@ static int sm5705_muic_probe(struct i2c_client *client)
 
 	/* Cancelled before the power supply goes, and the switch is released */
 	ret = devm_delayed_work_autocancel(dev, &muic->attach_work,
-					   sm5705_muic_attach_work);
+					   sm5705_muic_attach_work) ?:
+	      devm_work_autocancel(dev, &muic->afc_start_work,
+				   sm5705_afc_start_work) ?:
+	      devm_delayed_work_autocancel(dev, &muic->afc_work,
+					   sm5705_afc_work);
 	if (ret)
 		return ret;
+
+	if (muic->typec) {
+		muic->psy_nb.notifier_call = sm5705_muic_psy_notifier;
+		ret = power_supply_reg_notifier(&muic->psy_nb);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to follow the port controller\n");
+		ret = devm_add_action_or_reset(dev, sm5705_muic_unreg_notifier,
+					       &muic->psy_nb);
+		if (ret)
+			return ret;
+	}
 
 	if (client->irq <= 0) {
 		/* Nothing tells when a cable comes: keep USB connected */
@@ -600,10 +1157,18 @@ static void sm5705_muic_shutdown(struct i2c_client *client)
 	if (!muic)
 		return;
 
-	/* Nothing connects USB again */
+	/* Nothing connects USB again, or asks for 9 V */
 	if (client->irq > 0)
 		disable_irq(client->irq);
 	cancel_delayed_work_sync(&muic->attach_work);
+	cancel_work_sync(&muic->afc_start_work);
+	cancel_delayed_work_sync(&muic->afc_work);
+
+	/* A fast charger back at 5 V, for the bootloader's detection */
+	scoped_guard(mutex, &muic->lock) {
+		if (muic->afc >= SM5705_AFC_PREPARE && muic->afc <= SM5705_AFC_HV)
+			sm5705_afc_stop(muic, true);
+	}
 
 	sm5705_muic_release(muic->regmap);
 }

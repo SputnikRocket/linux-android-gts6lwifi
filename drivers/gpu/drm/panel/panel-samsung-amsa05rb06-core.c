@@ -142,11 +142,17 @@ static const u8 ana38401_gamma_nominal[ANA38401_GAMMA_LEN] = {
  * display calibration instead (Qualcomm's QDCM, in the stock vendor
  * partition), which maps sRGB onto the panel's gamut without darkening the
  * primaries as much, and leaves white and the greys alone.
+ *
+ * The panel device's screen_mode attribute changes it at run time, as
+ * userspace's colour modes do.
  */
 static char *screen_mode = "srgb";
-module_param(screen_mode, charp, 0644);
+module_param(screen_mode, charp, 0444);
 MODULE_PARM_DESC(screen_mode,
-		 "Colour mode: srgb (the stock calibration's sRGB mode; default); Samsung's for the UI, auto (Samsung's default, \"Vivid\"), natural (sRGB), standard, dynamic, movie; natural_cool (natural's gamut, the panel's white); or off (the DDI's own state after reset). Applied each time the panel is switched on");
+		 "Colour mode at boot: srgb (the stock calibration's sRGB mode; default); Samsung's for the UI, auto (Samsung's default, \"Vivid\"), natural (sRGB), standard, dynamic, movie; natural_cool (natural's gamut, the panel's white); or off (the DDI's own state after reset)");
+
+/* The colour mode "off": none written, the DDI's own state after reset */
+#define AMSA05RB06_SCREEN_MODE_OFF	-1
 
 struct amsa05rb06 {
 	struct drm_panel panel;
@@ -178,6 +184,8 @@ struct amsa05rb06 {
 	bool powered;
 	/* Still as the bootloader left it, until the first prepare */
 	bool from_bootloader;
+	/* The colour mode: an ana38401_mdnie_modes index, or ..._OFF */
+	int screen_mode;
 };
 
 static const struct regulator_bulk_data amsa05rb06_supplies[] = {
@@ -438,31 +446,33 @@ static const struct ana38401_mdnie_mode {
 static_assert(ANA38401_MDNIE_SCR + ANA38401_MDNIE_SCR_LEN <=
 	      sizeof(ana38401_mdnie_natural_1));
 
+/* A colour mode by name: an ana38401_mdnie_modes index, ..._OFF, or -EINVAL */
+static int amsa05rb06_find_screen_mode(const char *name)
+{
+	int i;
+
+	if (sysfs_streq(name, "off"))
+		return AMSA05RB06_SCREEN_MODE_OFF;
+
+	for (i = 0; i < ARRAY_SIZE(ana38401_mdnie_modes); i++)
+		if (sysfs_streq(name, ana38401_mdnie_modes[i].name))
+			return i;
+
+	return -EINVAL;
+}
+
 static void amsa05rb06_set_screen_mode(struct amsa05rb06 *ctx,
 				       struct mipi_dsi_multi_context *dsi_ctx)
 {
 	static const u8 sel_scr[] = { ANA38401_GPARA, 0xa8 };
 	static const u8 sel_ctrl[] = { ANA38401_GPARA, 0x42 };
-	const struct ana38401_mdnie_mode *mode = &ana38401_mdnie_modes[0];
+	const struct ana38401_mdnie_mode *mode;
 	u8 scr[sizeof(ana38401_mdnie_natural_1)];
-	char name[16];
 	int i;
 
-	kernel_param_lock(THIS_MODULE);
-	strscpy(name, screen_mode ?: "", sizeof(name));
-	kernel_param_unlock(THIS_MODULE);
-
-	if (sysfs_streq(name, "off"))
+	if (ctx->screen_mode == AMSA05RB06_SCREEN_MODE_OFF)
 		return;
-
-	for (i = 0; i < ARRAY_SIZE(ana38401_mdnie_modes); i++)
-		if (sysfs_streq(name, ana38401_mdnie_modes[i].name))
-			break;
-	if (i < ARRAY_SIZE(ana38401_mdnie_modes))
-		mode = &ana38401_mdnie_modes[i];
-	else
-		dev_warn(&ctx->dsi[0]->dev, "unknown screen_mode %s, using %s\n",
-			 name, mode->name);
+	mode = &ana38401_mdnie_modes[ctx->screen_mode];
 
 	memcpy(scr, mode->scr, min(mode->scr_len, sizeof(scr)));
 	if (mode->scr_override)
@@ -885,6 +895,48 @@ static int amsa05rb06_bl_update_status(struct backlight_device *bl)
 	return dsi_ctx.accum_err;
 }
 
+static ssize_t screen_mode_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct amsa05rb06 *ctx = dev_get_drvdata(dev);
+
+	guard(mutex)(&ctx->cmd_lock);
+
+	if (ctx->screen_mode == AMSA05RB06_SCREEN_MODE_OFF)
+		return sysfs_emit(buf, "off\n");
+	return sysfs_emit(buf, "%s\n", ana38401_mdnie_modes[ctx->screen_mode].name);
+}
+
+/* Applied at once while the panel is on; off takes the next power-on */
+static ssize_t screen_mode_store(struct device *dev,
+				 struct device_attribute *attr,
+				 const char *buf, size_t count)
+{
+	struct amsa05rb06 *ctx = dev_get_drvdata(dev);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
+	int mode = amsa05rb06_find_screen_mode(buf);
+
+	if (mode == -EINVAL)
+		return -EINVAL;
+
+	guard(mutex)(&ctx->cmd_lock);
+
+	if (mode == ctx->screen_mode)
+		return count;
+	ctx->screen_mode = mode;
+	if (ctx->prepared)
+		amsa05rb06_set_screen_mode(ctx, &dsi_ctx);
+
+	return dsi_ctx.accum_err ?: count;
+}
+static DEVICE_ATTR_RW(screen_mode);
+
+static struct attribute *amsa05rb06_attrs[] = {
+	&dev_attr_screen_mode.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(amsa05rb06);
+
 static const struct backlight_ops amsa05rb06_bl_ops = {
 	.update_status = amsa05rb06_bl_update_status,
 };
@@ -977,6 +1029,13 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 		return ret;
 	memcpy(ctx->gamma, ana38401_gamma_nominal, ANA38401_GAMMA_LEN);
 
+	ctx->screen_mode = amsa05rb06_find_screen_mode(screen_mode ?: "");
+	if (ctx->screen_mode == -EINVAL) {
+		dev_warn(dev, "unknown screen_mode %s, using %s\n", screen_mode,
+			 ana38401_mdnie_modes[0].name);
+		ctx->screen_mode = 0;
+	}
+
 	dsi1_node = of_graph_get_remote_node(dev->of_node, 1, -1);
 	if (!dsi1_node)
 		return dev_err_probe(dev, -ENODEV,
@@ -1046,6 +1105,7 @@ static struct mipi_dsi_driver amsa05rb06_driver = {
 	.driver = {
 		.name = "panel-samsung-amsa05rb06",
 		.of_match_table = amsa05rb06_of_match,
+		.dev_groups = amsa05rb06_groups,
 	},
 };
 module_mipi_dsi_driver(amsa05rb06_driver);

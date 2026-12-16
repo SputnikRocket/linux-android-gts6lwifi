@@ -17,6 +17,8 @@
  * as much of it as Samsung's 15 W, up to 3 A, and from 12 W Samsung's fast
  * charge current for a fast charger. For 9 V, the charger's VBUS
  * overvoltage protection is at its higher threshold, as Samsung's sets it.
+ * As a cooling device, the charger takes less for heat, at the levels
+ * userspace's thermal management asks for, after Samsung's limits.
  *
  * The charger has no input for the battery's thermistor. Given one (an IIO
  * channel) and the battery's limits, the driver follows the battery's
@@ -57,6 +59,7 @@
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
 #include <linux/string_choices.h>
+#include <linux/thermal.h>
 #include <linux/workqueue.h>
 
 #define SM5705_REG_STATUS1		0x08
@@ -137,6 +140,22 @@
 /* Above this, the port gives only what it offers */
 #define SM5705_PORT_5V_MAX_MV		5500
 
+/*
+ * Charging for heat, as the cooling device's levels: the most input power
+ * and fast charge current. 1: less than a fast charger's; 2: Samsung's for
+ * the screen's or an app's heat (siop_*_limit_current: 1.2 A at 5 V, 0.7 A
+ * at 9 V, 1 A of charge); 3: next to none.
+ */
+static const struct {
+	unsigned int mw;
+	unsigned int charge_ma;
+} sm5705_chg_cooling[] = {
+	{ UINT_MAX, UINT_MAX },
+	{ 9000, SM5705_CHARGE_DCP_MA },
+	{ 6000, 1000 },
+	{ 2500, 500 },
+};
+
 /* How often the battery's temperature is checked while plugged in */
 #define SM5705_CHG_POLL_SEC		30
 
@@ -181,6 +200,7 @@ struct sm5705_chg {
 	bool charging_set;	/* the charging was set for the port and zone */
 	bool inhibit;		/* charge_behaviour is inhibit-charge */
 	int float_max_uv;	/* userspace's float voltage, 0 for none */
+	unsigned long cooling;	/* the cooling device's level */
 	bool stopping;		/* no more updates */
 	unsigned int opmode;	/* the operating mode before USB OTG */
 };
@@ -473,6 +493,13 @@ static void sm5705_chg_get_input(struct sm5705_chg *chg,
 
 	if (in->limit_ma * mv >= SM5705_FAST_MIN_MW * 1000)
 		in->charge_ma = SM5705_CHARGE_FAST_MA;
+
+	if (chg->cooling) {
+		in->limit_ma = min(in->limit_ma,
+				   sm5705_chg_cooling[chg->cooling].mw * 1000 / mv);
+		in->charge_ma = min(in->charge_ma,
+				    sm5705_chg_cooling[chg->cooling].charge_ma);
+	}
 }
 
 static void sm5705_chg_update_charging(struct sm5705_chg *chg)
@@ -769,6 +796,47 @@ static const struct power_supply_desc sm5705_chg_desc = {
 	.external_power_changed = sm5705_chg_external_power_changed,
 };
 
+static int sm5705_chg_get_max_state(struct thermal_cooling_device *cdev,
+				    unsigned long *state)
+{
+	*state = ARRAY_SIZE(sm5705_chg_cooling) - 1;
+	return 0;
+}
+
+static int sm5705_chg_get_cur_state(struct thermal_cooling_device *cdev,
+				    unsigned long *state)
+{
+	struct sm5705_chg *chg = cdev->devdata;
+
+	guard(mutex)(&chg->lock);
+	*state = chg->cooling;
+	return 0;
+}
+
+static int sm5705_chg_set_cur_state(struct thermal_cooling_device *cdev,
+				    unsigned long state)
+{
+	struct sm5705_chg *chg = cdev->devdata;
+
+	if (state >= ARRAY_SIZE(sm5705_chg_cooling))
+		return -EINVAL;
+
+	scoped_guard(mutex, &chg->lock) {
+		if (state == chg->cooling)
+			return 0;
+		chg->cooling = state;
+	}
+	dev_dbg(chg->dev, "cooling level %lu\n", state);
+	sm5705_chg_queue_update(chg);
+	return 0;
+}
+
+static const struct thermal_cooling_device_ops sm5705_chg_cooling_ops = {
+	.get_max_state = sm5705_chg_get_max_state,
+	.get_cur_state = sm5705_chg_get_cur_state,
+	.set_cur_state = sm5705_chg_set_cur_state,
+};
+
 /* As Samsung's: the boost at 5.1 V and up to 1.5 A, then the charger's mode */
 static int sm5705_otg_enable(struct regulator_dev *rdev)
 {
@@ -884,6 +952,7 @@ static int sm5705_chg_probe(struct i2c_client *client)
 	struct power_supply_config psy_cfg = {};
 	struct regulator_config rcfg = {};
 	struct device *dev = &client->dev;
+	struct thermal_cooling_device *cdev;
 	struct regulator_dev *otg;
 	struct sm5705_chg *chg;
 	u8 regs[SM5705_REG_CHGCNTL8 - SM5705_REG_STATUS1 + 1];
@@ -962,6 +1031,13 @@ static int sm5705_chg_probe(struct i2c_client *client)
 	if (IS_ERR(chg->psy))
 		return dev_err_probe(dev, PTR_ERR(chg->psy),
 				     "cannot register the power supply\n");
+
+	/* Charging still works without it: only throttling for heat goes */
+	cdev = devm_thermal_of_cooling_device_register(dev, 0, "sm5705-charger",
+						       chg,
+						       &sm5705_chg_cooling_ops);
+	if (IS_ERR(cdev))
+		dev_warn(dev, "cannot register the cooling device: %pe\n", cdev);
 
 	/* The battery's limits, which following its temperature takes */
 	if (chg->temp) {

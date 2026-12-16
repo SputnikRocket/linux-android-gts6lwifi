@@ -12,6 +12,11 @@
  * reports the DisplayPort hot plug to the display driver. For DisplayPort it
  * picks the pin assignment, as the chip leaves that to the host.
  *
+ * As a sink, the port is a power supply, with the source's Rp current or the
+ * Power Delivery contract. The chip asks for the source's first PDO, 5 V;
+ * as Samsung's battery driver does, the driver then asks for the fixed PDO
+ * up to 9 V that gives the most power, up to 15 W, if that is another.
+ *
  * The register interface is from Samsung's driver for the Galaxy Tab S6
  * (SM-T860), drivers/ccic/s2mm005*.c and ccic_alternate.c.
  */
@@ -70,6 +75,10 @@
 #define S2MM005_MSG_HEADER		0
 #define S2MM005_MSG_VDM_HEADER		1
 #define S2MM005_MSG_VDO			2
+/* The request the chip sent, and the source's capabilities: data objects */
+#define S2MM005_REG_TX_REQUEST		0x0240
+#define S2MM005_REG_RX_SRC_CAPS		0x0260
+#define S2MM005_MSG_OBJ			1
 
 /* The function state */
 #define S2MM005_FUNC_PD_STATE		GENMASK(7, 0)
@@ -92,6 +101,7 @@
 #define S2MM005_PD_SRC_READY		6
 #define S2MM005_PD_SNK_WAIT_CAP		17
 #define S2MM005_PD_SNK_EVALUATE_CAP	18
+#define S2MM005_PD_SNK_SELECT_CAP	19
 #define S2MM005_PD_SNK_READY		21
 #define S2MM005_PD_ERROR_RECOVERY	29
 /* Power role swap: the source's VBUS off, and the new source's on */
@@ -105,8 +115,10 @@
 
 /* Message interrupts */
 #define S2MM005_MSG_IRQ_REJECT		BIT(4)
+#define S2MM005_MSG_IRQ_PS_RDY		BIT(6)
 #define S2MM005_MSG_IRQ_DR_SWAP		BIT(9)
 #define S2MM005_MSG_IRQ_PR_SWAP		BIT(10)
+#define S2MM005_MSG_IRQ_SRC_CAP		BIT(17)
 
 /* VDM interrupts */
 #define S2MM005_VDM_IRQ_DISCOVER_ID	BIT(1)
@@ -126,6 +138,8 @@
 #define S2MM005_CMD_INT_CLEAR		0x01
 #define S2MM005_CMD_REG_WRITE		0x02
 #define S2MM005_CMD_MODE		0x03
+#define S2MM005_MODE_PD_STATE		0x02	/* then the state to go to */
+#define S2MM005_MODE_SELECT_PDO		0x03	/* then the PDO to ask for */
 #define S2MM005_MODE_PR_SWAP		0x10
 #define S2MM005_MODE_DR_SWAP		0x11
 #define S2MM005_MODE_DETACH		0x12
@@ -147,6 +161,12 @@
 #define S2MM005_SWAP_TIMEOUT_MS		5000
 /* A fixed role: the chip detaches for this long first */
 #define S2MM005_PORT_TYPE_DETACH_MS	1000
+
+/* As a sink, as Samsung's battery driver: up to 9 V, and up to 15 W */
+#define S2MM005_SINK_MAX_MV		9000
+#define S2MM005_SINK_MAX_MW		15000
+/* While the source changes its voltage */
+#define S2MM005_SINK_CHANGE_MA		500
 
 struct s2mm005 {
 	struct device *dev;
@@ -174,6 +194,15 @@ struct s2mm005 {
 	enum typec_role pwr_role;
 	enum typec_data_role data_role;
 	enum typec_pwr_opmode opmode;
+	/*
+	 * As a sink, the contract, 0 without; and a PDO asked for since the
+	 * source's capabilities, with the contract before it
+	 */
+	unsigned int pd_mv;
+	unsigned int pd_ma;
+	bool pdo_asked;
+	unsigned int pd_prev_mv;
+	unsigned int pd_prev_ma;
 	/* A swap asked for, and the roles before it */
 	struct completion swap_done;
 	bool swap_pending;
@@ -412,6 +441,83 @@ static enum typec_pwr_opmode s2mm005_opmode(struct s2mm005 *s)
 	}
 }
 
+/* The power a fixed PDO gives, up to what the tablet takes; 0 for others */
+static unsigned int s2mm005_pdo_mw(u32 pdo)
+{
+	unsigned int mv;
+
+	if (pdo_type(pdo) != PDO_TYPE_FIXED)
+		return 0;
+
+	mv = pdo_fixed_voltage(pdo);
+	if (mv > S2MM005_SINK_MAX_MV)
+		return 0;
+	return min(mv * pdo_max_current(pdo) / 1000, S2MM005_SINK_MAX_MW);
+}
+
+/*
+ * The contract, as a sink: the request the chip sent, against the source's
+ * capabilities. If another fixed PDO gives more power, ask for it, once for
+ * the capabilities; until the new contract, the port supplies little.
+ */
+static void s2mm005_update_contract(struct s2mm005 *s)
+{
+	u32 req[S2MM005_MSG_LEN / 4], caps[S2MM005_MSG_LEN / 4];
+	unsigned int n, i, pos, best;
+	u32 rdo;
+	int ret;
+
+	if (s2mm005_read_msg(s, S2MM005_REG_TX_REQUEST, req) ||
+	    s2mm005_read_msg(s, S2MM005_REG_RX_SRC_CAPS, caps)) {
+		dev_err(s->dev, "cannot read the contract\n");
+		return;
+	}
+
+	rdo = req[S2MM005_MSG_OBJ];
+	pos = rdo_index(rdo);
+	n = min_t(unsigned int, pd_header_cnt(caps[S2MM005_MSG_HEADER]),
+		  ARRAY_SIZE(caps) - S2MM005_MSG_OBJ);
+	if (!pos || pos > n || pdo_type(caps[pos]) != PDO_TYPE_FIXED) {
+		dev_dbg(s->dev, "no fixed contract: request %#010x\n", rdo);
+		return;
+	}
+
+	WRITE_ONCE(s->pd_mv, pdo_fixed_voltage(caps[pos]));
+	WRITE_ONCE(s->pd_ma, rdo_op_current(rdo));
+	dev_dbg(s->dev, "contract: PDO %u of %u, %u mV, %u mA\n", pos, n,
+		s->pd_mv, s->pd_ma);
+
+	if (s->pdo_asked)
+		return;
+
+	best = pos;
+	for (i = 1; i <= n; i++) {
+		if (s2mm005_pdo_mw(caps[i]) > s2mm005_pdo_mw(caps[best]))
+			best = i;
+	}
+	if (best == pos)
+		return;
+
+	s->pdo_asked = true;
+	s->pd_prev_mv = s->pd_mv;
+	s->pd_prev_ma = s->pd_ma;
+	WRITE_ONCE(s->pd_mv, max(s->pd_mv, pdo_fixed_voltage(caps[best])));
+	WRITE_ONCE(s->pd_ma, min(s->pd_ma, S2MM005_SINK_CHANGE_MA));
+	power_supply_changed(s->psy);
+
+	ret = s2mm005_write(s, S2MM005_REG_CMD,
+			    (u8 []){ S2MM005_CMD_MODE, S2MM005_MODE_SELECT_PDO,
+				     best }, 3) ?:
+	      s2mm005_cmd(s, S2MM005_CMD_MODE, S2MM005_MODE_PD_STATE,
+			  S2MM005_PD_SNK_SELECT_CAP);
+	if (ret)
+		dev_err(s->dev, "cannot ask for PDO %u: %d\n", best, ret);
+	else
+		dev_info(s->dev, "asking for %u mV, %u mA\n",
+			 pdo_fixed_voltage(caps[best]),
+			 pdo_max_current(caps[best]));
+}
+
 static void s2mm005_attach(struct s2mm005 *s, enum typec_role pwr_role)
 {
 	struct typec_partner_desc desc = {
@@ -448,6 +554,10 @@ static void s2mm005_attach(struct s2mm005 *s, enum typec_role pwr_role)
 
 	s->opmode = s2mm005_opmode(s);
 	typec_set_pwr_opmode(s->port, s->opmode);
+	if (pwr_role == TYPEC_SINK && s->opmode == TYPEC_PWR_MODE_PD) {
+		s2mm005_update_contract(s);
+		power_supply_changed(s->psy);
+	}
 
 	partner = typec_register_partner(s->port, &desc);
 	if (IS_ERR(partner))
@@ -483,6 +593,9 @@ static void s2mm005_detach(struct s2mm005 *s)
 	s->pwr_role = TYPEC_SINK;
 	s->data_role = TYPEC_DEVICE;
 	s->opmode = TYPEC_PWR_MODE_USB;
+	WRITE_ONCE(s->pd_mv, 0);
+	WRITE_ONCE(s->pd_ma, 0);
+	s->pdo_asked = false;
 	typec_set_pwr_role(s->port, TYPEC_SINK);
 	typec_set_data_role(s->port, TYPEC_DEVICE);
 	typec_set_pwr_opmode(s->port, TYPEC_PWR_MODE_USB);
@@ -587,7 +700,31 @@ static void s2mm005_update_port(struct s2mm005 *s, u32 msg_irq)
 	if (opmode != s->opmode) {
 		s->opmode = opmode;
 		typec_set_pwr_opmode(s->port, opmode);
+		if (opmode != TYPEC_PWR_MODE_PD) {
+			WRITE_ONCE(s->pd_mv, 0);
+			WRITE_ONCE(s->pd_ma, 0);
+		}
 		power_supply_changed(s->psy);
+	}
+
+	/*
+	 * As a sink: a new contract, or new capabilities to choose from; or
+	 * the source refused the PDO asked for, and the contract stays
+	 */
+	if (s->pwr_role == TYPEC_SINK && pd_state == S2MM005_PD_SNK_READY) {
+		if (msg_irq & S2MM005_MSG_IRQ_SRC_CAP)
+			s->pdo_asked = false;
+
+		if (!s->pd_mv ||
+		    msg_irq & (S2MM005_MSG_IRQ_PS_RDY | S2MM005_MSG_IRQ_SRC_CAP)) {
+			s2mm005_update_contract(s);
+			power_supply_changed(s->psy);
+		} else if (s->pdo_asked && msg_irq & S2MM005_MSG_IRQ_REJECT) {
+			dev_info(s->dev, "the source refused the PDO\n");
+			WRITE_ONCE(s->pd_mv, s->pd_prev_mv);
+			WRITE_ONCE(s->pd_ma, s->pd_prev_ma);
+			power_supply_changed(s->psy);
+		}
 	}
 
 	/* A swap asked for is done once a role changed, or the partner refused */
@@ -954,7 +1091,10 @@ static const struct typec_operations s2mm005_typec_ops = {
 	.port_type_set = s2mm005_port_type_set,
 };
 
-/* The port as a power supply: online while a sink, at the source's current */
+/*
+ * The port as a power supply: online while a sink, at the source's Rp
+ * current, or the contract's voltage and current
+ */
 static int s2mm005_psy_get_property(struct power_supply *psy,
 				    enum power_supply_property psp,
 				    union power_supply_propval *val)
@@ -967,6 +1107,7 @@ static int s2mm005_psy_get_property(struct power_supply *psy,
 	bool sink = READ_ONCE(s->attached) &&
 		    READ_ONCE(s->pwr_role) == TYPEC_SINK;
 	enum typec_pwr_opmode opmode = READ_ONCE(s->opmode);
+	unsigned int pd_mv = READ_ONCE(s->pd_mv);
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
@@ -980,12 +1121,22 @@ static int s2mm005_psy_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 		if (!sink)
 			val->intval = 0;
+		else if (opmode == TYPEC_PWR_MODE_PD && pd_mv)
+			val->intval = READ_ONCE(s->pd_ma) * 1000;
 		else if (opmode == TYPEC_PWR_MODE_3_0A)
 			val->intval = 3000000;
 		else if (opmode == TYPEC_PWR_MODE_1_5A)
 			val->intval = 1500000;
 		else
 			val->intval = 500000;
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+		if (!sink)
+			val->intval = 0;
+		else if (opmode == TYPEC_PWR_MODE_PD && pd_mv)
+			val->intval = pd_mv * 1000;
+		else
+			val->intval = 5000000;
 		break;
 	default:
 		return -EINVAL;
@@ -998,6 +1149,7 @@ static const enum power_supply_property s2mm005_psy_props[] = {
 	POWER_SUPPLY_PROP_ONLINE,
 	POWER_SUPPLY_PROP_USB_TYPE,
 	POWER_SUPPLY_PROP_CURRENT_MAX,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
 };
 
 static const struct power_supply_desc s2mm005_psy_desc = {

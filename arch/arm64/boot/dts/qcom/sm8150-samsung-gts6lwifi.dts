@@ -79,14 +79,15 @@
 	};
 
 	/*
-	 * Stock's charging: 2.1 A to 4.35 V, none outside 0 to 50 degrees,
+	 * Stock's charging: to 4.35 V at up to 3 A (with a fast charger; the
+	 * charger takes 2.1 A from a plain one), none outside 0 to 50 degrees,
 	 * 1.2 A below 15 degrees, and 1.8 A to 4.15 V above 41 degrees
 	 */
 	battery: battery {
 		compatible = "simple-battery";
 		device-chemistry = "lithium-ion";
 		charge-full-design-microamp-hours = <7040000>;
-		constant-charge-current-max-microamp = <2100000>;
+		constant-charge-current-max-microamp = <3000000>;
 		constant-charge-voltage-max-microvolt = <4350000>;
 		operating-range-celsius = <0 50>;
 		alert-celsius = <15 41>;

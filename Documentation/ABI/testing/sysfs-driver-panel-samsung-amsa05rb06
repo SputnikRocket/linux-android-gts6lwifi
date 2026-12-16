@@ -1,0 +1,24 @@
+What:		/sys/bus/mipi-dsi/devices/<dev>/screen_mode
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	dri-devel@lists.freedesktop.org
+Description:
+		(RW) The colour mode of the panel's display driver IC
+		(Samsung's mDNIe colour engine):
+
+		============  ================================================
+		srgb          sRGB, as the stock display calibration maps it
+		              onto the panel's gamut (the default)
+		auto          the panel's native wide gamut (Samsung's
+		              "Vivid")
+		natural       Samsung's sRGB mode, with a warmer white
+		natural_cool  Samsung's sRGB gamut, with the panel's white
+		standard      Samsung's standard mode
+		dynamic       Samsung's dynamic mode
+		movie         Samsung's movie mode
+		off           none written: the IC's own state after reset
+		============  ================================================
+
+		A mode takes effect at once while the panel is on, except
+		off, which takes effect when the panel is next switched on.
+		The module parameter screen_mode sets the mode at boot.

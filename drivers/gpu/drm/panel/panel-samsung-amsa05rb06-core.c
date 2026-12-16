@@ -60,9 +60,15 @@
  * Until the system sets a level, the panel takes the top of the normal
  * range, 255: 360 nits, the brightest gamma short of the high brightness
  * mode, from its first power-on in the kernel.
+ *
+ * With the sunlight boost on (the panel device's sunlight_boost attribute),
+ * the top of the normal range, where userspace stays outside bright light,
+ * goes on to the high brightness mode's top, 500 nits, as a manual setting
+ * for the outdoors.
  */
 #define AMSA05RB06_BL_MAX	ANA38401_HBM_PLATFORM_MAX
 #define AMSA05RB06_BL_DEFAULT	255
+#define AMSA05RB06_BL_NORMAL_MAX	255
 
 /*
  * Until the panel's calibration has been read (or if it can't be), the
@@ -186,6 +192,7 @@ struct amsa05rb06 {
 	bool from_bootloader;
 	/* The colour mode: an ana38401_mdnie_modes index, or ..._OFF */
 	int screen_mode;
+	bool sunlight_boost;
 };
 
 static const struct regulator_bulk_data amsa05rb06_supplies[] = {
@@ -513,6 +520,23 @@ static int amsa05rb06_hbm_level(const struct amsa05rb06 *ctx, unsigned int bl)
 	return -1;
 }
 
+/* The level shown for a backlight value: with the sunlight boost, see above */
+static unsigned int amsa05rb06_shown_level(const struct amsa05rb06 *ctx,
+					   unsigned int bl)
+{
+	if (ctx->sunlight_boost && bl >= AMSA05RB06_BL_NORMAL_MAX &&
+	    bl < ana38401_hbm_levels[0].platform)
+		return AMSA05RB06_BL_MAX;
+	return bl;
+}
+
+/* The level shown for the backlight's value now */
+static unsigned int amsa05rb06_level_now(struct amsa05rb06 *ctx)
+{
+	return amsa05rb06_shown_level(ctx,
+				      backlight_get_brightness(ctx->panel.backlight));
+}
+
 /*
  * Gamma, AOR and ELVSS for a backlight value, latched together. They go in
  * the order of Samsung's brightness packets: for HBM, gamma, AOR, ELVSS
@@ -569,8 +593,7 @@ static int amsa05rb06_on(struct amsa05rb06 *ctx)
 	ctx->hbm_on = false;
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_TSP_SYNC, 0x15);
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_GAMMA_IDX, 0x04);
-	amsa05rb06_set_brightness(ctx, &dsi_ctx,
-				  backlight_get_brightness(ctx->panel.backlight));
+	amsa05rb06_set_brightness(ctx, &dsi_ctx, amsa05rb06_level_now(ctx));
 	/* ACL off: 16 frame average, 60% start */
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL_FRAMES, 0x04);
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL_START, 0x99);
@@ -704,8 +727,7 @@ static void amsa05rb06_calib_work(struct work_struct *work)
 			dev_warn(&dsi->dev, "no high brightness mode: %d\n", ret);
 	}
 
-	amsa05rb06_set_brightness(ctx, &dsi_ctx,
-				  backlight_get_brightness(ctx->panel.backlight));
+	amsa05rb06_set_brightness(ctx, &dsi_ctx, amsa05rb06_level_now(ctx));
 }
 
 /*
@@ -890,7 +912,8 @@ static int amsa05rb06_bl_update_status(struct backlight_device *bl)
 	if (!ctx->prepared)
 		return 0;
 
-	amsa05rb06_set_brightness(ctx, &dsi_ctx, backlight_get_brightness(bl));
+	amsa05rb06_set_brightness(ctx, &dsi_ctx,
+				  amsa05rb06_shown_level(ctx, backlight_get_brightness(bl)));
 
 	return dsi_ctx.accum_err;
 }
@@ -931,8 +954,43 @@ static ssize_t screen_mode_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(screen_mode);
 
+static ssize_t sunlight_boost_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	struct amsa05rb06 *ctx = dev_get_drvdata(dev);
+
+	guard(mutex)(&ctx->cmd_lock);
+	return sysfs_emit(buf, "%d\n", ctx->sunlight_boost);
+}
+
+static ssize_t sunlight_boost_store(struct device *dev,
+				    struct device_attribute *attr,
+				    const char *buf, size_t count)
+{
+	struct amsa05rb06 *ctx = dev_get_drvdata(dev);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
+	bool boost;
+	int ret;
+
+	ret = kstrtobool(buf, &boost);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&ctx->cmd_lock);
+
+	if (boost == ctx->sunlight_boost)
+		return count;
+	ctx->sunlight_boost = boost;
+	if (ctx->prepared)
+		amsa05rb06_set_brightness(ctx, &dsi_ctx, amsa05rb06_level_now(ctx));
+
+	return dsi_ctx.accum_err ?: count;
+}
+static DEVICE_ATTR_RW(sunlight_boost);
+
 static struct attribute *amsa05rb06_attrs[] = {
 	&dev_attr_screen_mode.attr,
+	&dev_attr_sunlight_boost.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(amsa05rb06);

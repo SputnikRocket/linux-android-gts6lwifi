@@ -15,7 +15,9 @@ description:
   PHY, a UART or an audio path. It has its own I2C address, separate from
   the charger and fuel gauge blocks of the SM5705. With a USB Type-C port
   controller, the switch is a USB role switch in the way from the connector
-  to the USB controller, and passes the role on to it.
+  to the USB controller, and passes the role on to it. The MUIC also asks
+  Samsung Adaptive Fast Charging and Quick Charge 2.0 chargers for 9 V over
+  D+/D-.
 
 properties:
   compatible:

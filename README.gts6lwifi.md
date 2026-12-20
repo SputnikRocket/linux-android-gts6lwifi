@@ -278,9 +278,10 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
   for the best fixed supply up to 9 V and 15 W, as stock's cable table
   allows, with 500 mA while the voltage changes; on a reject it keeps the
   contract it had.
+* The sink capabilities, as stock rewrites them at boot: the chip's own,
+  but for the last, with the third a variable supply of 5 to 9 V at 2 A.
 * Not done: the chip's moisture detection, Samsung's accessories (VR,
-  DeX), the analog audio accessory mode, and the sink capabilities stock
-  rewrites at boot (5 to 9 V at 2 A).
+  DeX) and the analog audio accessory mode.
 
 ### Display
 

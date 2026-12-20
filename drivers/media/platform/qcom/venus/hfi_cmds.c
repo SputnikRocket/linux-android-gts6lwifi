@@ -459,7 +459,8 @@ static int pkt_session_set_property_1x(struct hfi_session_set_property_pkt *pkt,
 		break;
 	}
 	case HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL: {
-		struct hfi_buffer_count_actual *in = pdata, *count = prop_data;
+		struct hfi_buffer_count_actual_4xx *in = pdata;
+		struct hfi_buffer_count_actual *count = prop_data;
 
 		count->count_actual = in->count_actual;
 		count->type = in->type;
@@ -1209,12 +1210,11 @@ pkt_session_set_property_4xx(struct hfi_session_set_property_pkt *pkt,
 	 */
 	switch (ptype) {
 	case HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL: {
-		struct hfi_buffer_count_actual *in = pdata;
-		struct hfi_buffer_count_actual_4xx *count = prop_data;
+		struct hfi_buffer_count_actual_4xx *in = pdata, *count = prop_data;
 
 		count->count_actual = in->count_actual;
 		count->type = in->type;
-		count->count_min_host = in->count_actual;
+		count->count_min_host = in->count_min_host;
 		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*count);
 		break;
 	}

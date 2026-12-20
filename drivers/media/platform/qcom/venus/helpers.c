@@ -247,6 +247,9 @@ static int intbufs_set_buffer(struct venus_inst *inst, u32 type)
 	if (!bufreq.size)
 		return 0;
 
+	dev_dbg(dev, VDBGL "internal buffer type %#x: %u of %u bytes\n",
+		type, bufreq.count_actual, bufreq.size);
+
 	for (i = 0; i < bufreq.count_actual; i++) {
 		buf = kzalloc_obj(*buf);
 		if (!buf) {
@@ -1214,34 +1217,52 @@ int venus_helper_set_format_constraints(struct venus_inst *inst)
 }
 EXPORT_SYMBOL_GPL(venus_helper_set_format_constraints);
 
+/*
+ * HFI 4XX also takes the number of buffers the host keeps with the firmware
+ * at least. IRIS1's firmware gets the minimum it asks for, as Qualcomm's
+ * driver gives it, rather than all the buffers there may be.
+ */
+static int set_buf_count(struct venus_inst *inst, u32 type, u32 count)
+{
+	struct hfi_buffer_count_actual_4xx buf_count = {
+		.type = type,
+		.count_actual = count,
+		.count_min_host = count,
+	};
+	struct hfi_buffer_requirements bufreq;
+	u32 min;
+
+	if (IS_IRIS1(inst->core) &&
+	    !venus_helper_get_bufreq(inst, type, &bufreq)) {
+		min = hfi_bufreq_get_count_min(&bufreq, HFI_VERSION_4XX);
+		if (min)
+			buf_count.count_min_host = min(count, min);
+	}
+
+	dev_dbg(inst->core->dev, VDBGL "buffer type %#x: %u, at least %u\n",
+		type, buf_count.count_actual, buf_count.count_min_host);
+
+	return hfi_session_set_property(inst,
+					HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL,
+					&buf_count);
+}
+
 int venus_helper_set_num_bufs(struct venus_inst *inst, unsigned int input_bufs,
 			      unsigned int output_bufs,
 			      unsigned int output2_bufs)
 {
-	u32 ptype = HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL;
-	struct hfi_buffer_count_actual buf_count;
 	int ret;
 
-	buf_count.type = HFI_BUFFER_INPUT;
-	buf_count.count_actual = input_bufs;
-
-	ret = hfi_session_set_property(inst, ptype, &buf_count);
+	ret = set_buf_count(inst, HFI_BUFFER_INPUT, input_bufs);
 	if (ret)
 		return ret;
 
-	buf_count.type = HFI_BUFFER_OUTPUT;
-	buf_count.count_actual = output_bufs;
-
-	ret = hfi_session_set_property(inst, ptype, &buf_count);
+	ret = set_buf_count(inst, HFI_BUFFER_OUTPUT, output_bufs);
 	if (ret)
 		return ret;
 
-	if (output2_bufs) {
-		buf_count.type = HFI_BUFFER_OUTPUT2;
-		buf_count.count_actual = output2_bufs;
-
-		ret = hfi_session_set_property(inst, ptype, &buf_count);
-	}
+	if (output2_bufs)
+		ret = set_buf_count(inst, HFI_BUFFER_OUTPUT2, output2_bufs);
 
 	return ret;
 }

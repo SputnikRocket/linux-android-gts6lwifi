@@ -1037,6 +1037,36 @@ static int vdec_verify_conf(struct venus_inst *inst)
 	return 0;
 }
 
+/*
+ * The input buffers the client has, and any of up to VB2_MAX_FRAME output
+ * buffers, as the client queues them. On IRIS1, the decoded picture buffers,
+ * which the driver allocates itself, are the firmware's minimum, as
+ * venus_helper_alloc_dpb_bufs() allocates and Qualcomm's driver declares
+ * them.
+ */
+static int vdec_set_num_bufs(struct venus_inst *inst)
+{
+	enum hfi_version ver = inst->core->res->hfi_version;
+	unsigned int out = VB2_MAX_FRAME, out2 = VB2_MAX_FRAME;
+	struct hfi_buffer_requirements bufreq;
+	unsigned int dpb;
+	int ret;
+
+	if (IS_IRIS1(inst->core) && inst->dpb_fmt) {
+		ret = venus_helper_get_bufreq(inst, inst->dpb_buftype, &bufreq);
+		if (ret)
+			return ret;
+
+		dpb = hfi_bufreq_get_count_min(&bufreq, ver) ?: VB2_MAX_FRAME;
+		if (inst->dpb_buftype == HFI_BUFFER_OUTPUT)
+			out = dpb;
+		else
+			out2 = dpb;
+	}
+
+	return venus_helper_set_num_bufs(inst, inst->num_input_bufs, out, out2);
+}
+
 static int vdec_start_capture(struct venus_inst *inst)
 {
 	int ret;
@@ -1062,8 +1092,7 @@ reconfigure:
 	if (ret)
 		return ret;
 
-	ret = venus_helper_set_num_bufs(inst, inst->num_input_bufs,
-					VB2_MAX_FRAME, VB2_MAX_FRAME);
+	ret = vdec_set_num_bufs(inst);
 	if (ret)
 		return ret;
 
@@ -1162,8 +1191,7 @@ static int vdec_start_output(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
-	ret = venus_helper_set_num_bufs(inst, inst->num_input_bufs,
-					VB2_MAX_FRAME, VB2_MAX_FRAME);
+	ret = vdec_set_num_bufs(inst);
 	if (ret)
 		return ret;
 

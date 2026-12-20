@@ -266,15 +266,21 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
   picks the pin assignment as stock does (D, B, F for a partner that
   prefers USB as well; else C, E, A, D, B, F), sets the redriver and the
   PHY once configured, and reports the hot plug to the display driver.
-  The DisplayPort controller drives two lanes, as on the SM8150 reference
-  boards, so a display whose native mode needs four gets a smaller one.
+  The DisplayPort controller has four lanes; the QMP PHY tells it when the
+  pin assignment routes two (D, alongside USB 3), so it trains only those.
   The AUX switch (GPIO 66, enable, active low; GPIO 67, select) stays
   straight through and on: the redriver crosses AUX over itself.
 * The display driver waits for the DisplayPort output's bridges, so the
   S2MM005 and PTN36502 drivers are built in.
-* Not done: a PD contract as a sink, the chip's moisture detection,
-  Samsung's accessories (VR, DeX), the analog audio accessory mode, and the
-  sink capabilities stock rewrites at boot (5 to 9 V at 2 A).
+* The PD contract as a sink: the driver reads the source's capabilities
+  and the request the chip sent, and reports the contract's voltage and
+  current in its power supply. Once for each capabilities message, it asks
+  for the best fixed supply up to 9 V and 15 W, as stock's cable table
+  allows, with 500 mA while the voltage changes; on a reject it keeps the
+  contract it had.
+* Not done: the chip's moisture detection, Samsung's accessories (VR,
+  DeX), the analog audio accessory mode, and the sink capabilities stock
+  rewrites at boot (5 to 9 V at 2 A).
 
 ### Display
 
@@ -324,8 +330,15 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
   the normal one (D2) while in it. Android goes above 255 only in bright
   light (see the AOSP tree's `display/`).
 * **Colour**: the DDI's colour engine (mDNIe) gets the stock calibration's
-  sRGB mode; the `screen_mode` parameter picks another of Samsung's. ACL
-  and Samsung's per-panel white point correction aren't implemented.
+  sRGB mode at boot, or the one the `screen_mode` module parameter names.
+  The panel device's `screen_mode` attribute switches it at run time
+  (`srgb`, Samsung's `auto`, `natural`, `standard`, `dynamic`, `movie`,
+  `natural_cool`, or `off`), for Android's colour modes. ACL and Samsung's
+  per-panel white point correction aren't implemented.
+* **Sunlight boost**: with the panel device's `sunlight_boost` attribute
+  at 1, the top of the normal range (where Android stays outside bright
+  light) goes on to the high brightness mode's top, 500 nits, as a manual
+  setting for the outdoors.
 * simpledrm keeps DRM minor 0, so the MSM driver is `card1`.
 
 ### Touchscreen
@@ -453,6 +466,21 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
   1800 mA to 4.15 V above 41 degrees; otherwise 2100 mA to 4.35 V, with
   stock's hysteresis. It checks every 30 seconds while plugged in, with an
   alarm that wakes the system from suspend for it.
+* Fast charging: the MUIC runs Samsung's Adaptive Fast Charging and Quick
+  Charge 2.0 handshakes with a wall charger that offers them (with the
+  Type-C controller's default Rp, as stock), for 9 V at 1.65 A, and the
+  S2MM005 asks a PD charger for up to 9 V and 15 W. The MUIC's power supply
+  reports what the port offers: the AFC or QC contract, or the Type-C Rp
+  current or PD contract when it is more. The charger takes, above 5.5 V,
+  as much of an offer as Samsung's 15 W and 3 A allow, and from 12 W
+  charges at 3 A (the battery's `constant-charge-current-max-microamp`);
+  its VBUS overvoltage protection goes to its higher threshold, as stock.
+* The charger is a thermal cooling device (`sm5705-charger`) with three
+  levels: 9 W and 2.1 A of charge, 6 W and 1 A (Samsung's limits for the
+  screen's or an app's heat), and 2.5 W and 500 mA.
+* Userspace can hold the charging off while the port powers the system
+  (`charge_behaviour` `inhibit-charge`), for a charge limit, and lower the
+  float voltage (`constant_charge_voltage`), for an ageing battery.
 * Still to do: an SM5705 MFD driver with its flash LED (the camera's) and
   haptics; loading the battery model when it is missing.
 
@@ -472,6 +500,14 @@ Four speakers, two at each end, each with a Cirrus Logic CS35L41 amplifier
   TDM port, and `qcom,sm8150-sndcard`.
 * The audio DSP services (APR: q6core, q6afe, q6asm, q6adm) are the ADSP's,
   as on SDM845; their buffers use SMMU stream `0x1b21`.
+* The sound card has four of the DSP's streams (front ends), in PCM device
+  order: MultiMedia1, the speakers' fast stream; MultiMedia2, the
+  microphones; MultiMedia3, DisplayPort; MultiMedia4, the speakers' deep
+  buffer stream. The DSP's router mixes either speaker stream into the TDM
+  port, as the audio HAL picks.
+* DisplayPort audio: the DSP's DISPLAY_PORT_RX port into the DisplayPort
+  controller, as on other Qualcomm boards. The display driver reports a
+  line out jack while the display it drives takes audio.
 * The amplifiers run Cirrus's speaker protection on their DSPs, as on
   stock, with stock's firmware and tuning, which wm_adsp looks for under
   the amplifiers' subsystem ID:

@@ -75,7 +75,11 @@
 #define S2MM005_MSG_HEADER		0
 #define S2MM005_MSG_VDM_HEADER		1
 #define S2MM005_MSG_VDO			2
-/* The request the chip sent, and the source's capabilities: data objects */
+/*
+ * The sink capabilities the chip gives a source, the request it sent, and
+ * the source's capabilities: data objects
+ */
+#define S2MM005_REG_TX_SINK_CAPS	0x0220
 #define S2MM005_REG_TX_REQUEST		0x0240
 #define S2MM005_REG_RX_SRC_CAPS		0x0260
 #define S2MM005_MSG_OBJ			1
@@ -291,6 +295,52 @@ static int s2mm005_read_msg(struct s2mm005 *s, u16 reg,
 	for (i = 0; i < ARRAY_SIZE(raw); i++)
 		words[i] = le32_to_cpu(raw[i]);
 	return 0;
+}
+
+/*
+ * The sink capabilities, as Samsung's driver sets them at each boot for this
+ * tablet: the chip's own, but for the last data object, with the third a
+ * variable supply of 5 to 9 V at up to 2 A
+ */
+static void s2mm005_set_sink_caps(struct s2mm005 *s)
+{
+	u32 msg[S2MM005_MSG_LEN / 4];
+	__le32 raw[S2MM005_MSG_LEN / 4];
+	unsigned int n;
+	int ret, i;
+
+	ret = s2mm005_read_msg(s, S2MM005_REG_TX_SINK_CAPS, msg);
+	if (ret)
+		goto err;
+
+	n = pd_header_cnt(msg[S2MM005_MSG_HEADER]);
+	if (n < 3) {
+		dev_info(s->dev, "sink capabilities left as they are: %u PDOs\n", n);
+		return;
+	}
+
+	msg[S2MM005_MSG_HEADER] &= ~(PD_HEADER_CNT_MASK << PD_HEADER_CNT_SHIFT);
+	msg[S2MM005_MSG_HEADER] |= (n - 1) << PD_HEADER_CNT_SHIFT;
+	msg[S2MM005_MSG_OBJ + 2] = PDO_VAR(5000, 9000, 2000);
+
+	for (i = 0; i < ARRAY_SIZE(raw); i++)
+		raw[i] = cpu_to_le32(msg[i]);
+
+	/* 16 bytes at a time */
+	ret = s2mm005_write(s, S2MM005_REG_TX_SINK_CAPS, (u8 *)raw,
+			    S2MM005_MAX_WRITE);
+	if (!ret)
+		ret = s2mm005_write(s, S2MM005_REG_TX_SINK_CAPS + S2MM005_MAX_WRITE,
+				    (u8 *)raw + S2MM005_MAX_WRITE,
+				    sizeof(raw) - S2MM005_MAX_WRITE);
+	if (ret)
+		goto err;
+
+	dev_info(s->dev, "sink capabilities: %*ph\n", (int)(n * sizeof(u32)),
+		 &raw[S2MM005_MSG_OBJ]);
+	return;
+err:
+	dev_err(s->dev, "cannot set the sink capabilities: %d\n", ret);
 }
 
 /* Has the chip do the DisplayPort alternate mode, and the power negotiation */
@@ -1268,6 +1318,8 @@ static int s2mm005_probe(struct i2c_client *client)
 		return dev_err_probe(dev, ret, "cannot read the versions\n");
 	dev_info(dev, "hardware %02x.%02x.%02x, firmware %02x.%02x.%02x, boot %02x\n",
 		 hw[2], hw[1], hw[0], sw[2], sw[1], sw[0], sw[3]);
+
+	s2mm005_set_sink_caps(s);
 
 	s->orientation = devm_gpiod_get_optional(dev, "orientation", GPIOD_IN);
 	if (IS_ERR(s->orientation))

@@ -3,7 +3,8 @@
 Four CS35L41 amplifiers on a TDM bus, running stock's speaker protection
 firmware with each speaker's calibration, their brownout protection, and the
 CS48L33 codec (upstream's CS48L32 driver) for the two microphones, through the
-audio DSP (APR) with upstream's SM8250 machine driver.
+audio DSP (APR) with upstream's SM8250 machine driver: a fast and a deep
+buffer stream for the speakers, and audio over DisplayPort.
 
 See also: the AOSP tree's bringup-notes/audio.md, for the other tree's side, where it has one.
 
@@ -129,3 +130,19 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   data line.
 
 - 2026-12-08 `e9378edde` **ANDROID: gts6lwifi: Build the CS48L33 codec driver**
+
+- 2026-12-15 `a726bdaa3` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: List what is still undescribed**
+  The header still named the S2MM005, the SM5705's charger and fuel gauge and
+  the Cirrus Logic audio path as undescribed, though the board now has all
+  three. It lists what is left: the Wacom digitizer, the pogo-pin keyboard's
+  controller and the grip sensors, which have no mainline drivers, and the
+  PMIC's flash LED; the fingerprint sensor's bus belongs to the secure world.
+
+- 2026-12-20 `c6d9531cf` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Audio over DisplayPort**
+  An external display on the USB-C port played no sound: the sound card had no
+  link to the DisplayPort controller's audio.
+
+- 2026-12-20 `1000ae404` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: A second stream for the speakers**
+  Android plays low-latency tracks and media on separate outputs: the first
+  with short periods, the second with long ones, which wake the processor
+  less. Both play the speakers.

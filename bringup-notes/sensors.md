@@ -28,3 +28,10 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   SLPI's sensor process, whose reverse calls hexagonrpcd serves, then crashed
   on nearly every resume ("EX:sensor_process:0x1: frpc_dsp:0x6e" or "0x70",
   right as tasks were thawed), and the SLPI restarted.
+
+- 2026-12-15 `a726bdaa3` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: List what is still undescribed**
+  The header still named the S2MM005, the SM5705's charger and fuel gauge and
+  the Cirrus Logic audio path as undescribed, though the board now has all
+  three. It lists what is left: the Wacom digitizer, the pogo-pin keyboard's
+  controller and the grip sensors, which have no mainline drivers, and the
+  PMIC's flash LED; the fingerprint sensor's bus belongs to the secure world.

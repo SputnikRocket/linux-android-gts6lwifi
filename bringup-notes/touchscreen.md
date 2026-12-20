@@ -1,10 +1,10 @@
 # Touchscreen
 
 The STM FTS1BA90A, with Samsung's firmware, has its own driver: 10 fingers,
-calibration at each start, power following the panel, and Samsung's double tap
-to wake in low power mode. Right after most boots it still senses nothing
-until the screen has been off and on; the driver has a temporary diag
-parameter to find out why.
+calibration at each start, power following the panel, Samsung's double tap to
+wake in low power mode, and Samsung's game mode for a higher report rate.
+Right after most boots it still senses nothing until the screen has been off
+and on; the driver has a temporary diag parameter to find out why.
 
 See also: the AOSP tree's bringup-notes/touchscreen.md, for the other tree's side, where it has one.
 
@@ -119,3 +119,9 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   calibration and the panel-restart check by what they guard against; note
   that the device ID check accepts either byte, as Samsung's driver does. With
   the logging change undone, the object code is identical to before.
+
+- 2026-12-15 `48fe04bf6` **Input: fts1ba90a: Add Samsung's game mode**
+  The controller has a game mode, in which it reports touches more quickly at
+  the cost of more power: Samsung's driver sets it (function 0x11 of command
+  0xc1) when its software asks, while a game is in front, and LineageOS's
+  touch HAL uses the same command for its high touch polling rate.

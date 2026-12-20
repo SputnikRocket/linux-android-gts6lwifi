@@ -4,12 +4,13 @@ The AMSA05RB06 AMOLED (an Anapass ANA38401 DDI), 2560x1600 over two DSI links
 in command mode, with its own panel driver: Samsung's power sequence and
 register writes, Samsung's 256 brightness levels with its smart dimming
 computed from the panel's calibration, the high brightness mode up to 500
-nits, and the DDI's colour engine (an sRGB mode by default). The DPU takes
-over from the bootloader's splash: the display clock is left running at
-registration, and the bootloader's refresh is stopped and its pipes unstaged
-before the IOMMU attaches. The white bars at boot are gone. The SMMU faults
-and rainbow stripes that came with that handover have a fix waiting to be
-tested. DisplayPort out is under USB-C.
+nits, the DDI's colour engine (an sRGB mode by default, Samsung's other modes
+at run time), and a manual sunlight boost. The DPU takes over from the
+bootloader's splash: the display clock is left running at registration, and
+the bootloader's refresh is stopped and its pipes unstaged before the IOMMU
+attaches. The white bars at boot are gone. The SMMU faults and rainbow stripes
+that came with that handover have a fix waiting to be tested. DisplayPort out
+is under USB-C.
 
 See also: the AOSP tree's bringup-notes/display.md, for the other tree's side, where it has one.
 
@@ -442,3 +443,21 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   dpu_hw_pingpong_init(), which it had split from its function. That fixes the
   W=1 kernel-doc warnings; The dump of the pipes a bootloader left fetching is
   logged at KMS debug level, and its comment says what it is for.
+
+- 2026-12-15 `12c23152a` **drm/msm/dp: Take no more lanes than the PHY has**
+  A USB-C PHY gives DisplayPort fewer lanes than the controller has while it
+  shares the connector with USB 3. Ask the PHY, through phy_validate(), when
+  the sink's capabilities are read, so that the modes are checked and the link
+  trained for the lanes there are. A PHY without a validate operation is taken
+  to have them all, as before.
+
+- 2026-12-16 `b441b7a1d` **drm/panel: samsung-amsa05rb06: Switch the colour mode at run time**
+  The colour mode of the display driver IC (Samsung's mDNIe) was a module
+  parameter, applied each time the panel was switched on, so userspace
+  couldn't offer a choice of colour modes.
+
+- 2026-12-16 `c02567df3` **drm/panel: samsung-amsa05rb06: Add a manual sunlight boost**
+  The panel's high brightness mode, up to 500 nits, is reached only from the
+  levels above 255, which Android's display manager uses in bright light with
+  automatic brightness on. With it off, outdoors, the panel stayed at 360
+  nits.

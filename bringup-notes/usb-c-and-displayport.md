@@ -3,9 +3,10 @@
 The SM5705's MUIC connects USB's data lines and detects the port type; the
 S2MM005 runs Type-C and PD, and its driver sets the roles, the orientation,
 the PTN36502 redriver and the QMP PHY, turns VBUS on as a source, and handles
-DisplayPort alternate mode on two lanes. Tested: sink, host and USB 3 both
-ways, DisplayPort with the plug one way; the other way has a fix waiting to be
-tested. No PD contract yet.
+DisplayPort alternate mode, on four lanes where the pin assignment has no USB
+3. Tested: sink, host and USB 3 both ways, DisplayPort with the plug one way;
+the other way has a fix waiting to be tested. It reports the PD contract, and
+asks a PD charger for up to 9 V and 15 W.
 
 See also: the AOSP tree's bringup-notes/usb-c-and-displayport.md, for the other tree's side, where it has one.
 
@@ -184,3 +185,42 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   - Log the port's detection result at debug level. Dynamic debug can switch
   it on; Take the lock with scoped_guard() when the role is set; Drop a stray
   blank line among the declarations.
+
+- 2026-12-15 `a726bdaa3` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: List what is still undescribed**
+  The header still named the S2MM005, the SM5705's charger and fuel gauge and
+  the Cirrus Logic audio path as undescribed, though the board now has all
+  three. It lists what is left: the Wacom digitizer, the pogo-pin keyboard's
+  controller and the grip sensors, which have no mainline drivers, and the
+  PMIC's flash LED; the fingerprint sensor's bus belongs to the secure world.
+
+- 2026-12-15 `17732ab00` **phy: qcom: qmp-combo: Tell DisplayPort how many lanes it has**
+  Over USB-C, DisplayPort has the whole connector, all four lanes, only in the
+  pin assignments for a display alone (C and E); alongside USB 3 (D), it has
+  two. The PHY knows which from the USB-C mux, but the DisplayPort controller
+  doesn't: configured for four lanes, it trains them all on a connector with
+  two, and only falls back to two lanes after it has lowered the link rate as
+  far as it goes.
+
+- 2026-12-15 `fa47f6585` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Four DisplayPort lanes**
+  The S2MM005 driver picks pin assignment C, all four lanes for the display,
+  when the display doesn't prefer USB alongside, as stock does, and the
+  redriver and the PHY follow it, but the controller had two lanes only: a
+  display whose native mode needs four got a smaller one. Give it four; the
+  PHY now tells it when there are two.
+
+- 2026-12-16 `1a0ccbc69` **usb: typec: s2mm005: Report the Power Delivery contract**
+  As a sink, the port's power supply reported 500 mA for a Power Delivery
+  contract, whatever it was, and no voltage.
+
+- 2026-12-16 `21aa95528` **dt-bindings: extcon: siliconmitus,sm5705-muic: Mention fast charging**
+  The MUIC also asks Samsung Adaptive Fast Charging and Quick Charge 2.0
+  chargers for 9 V. No property changes.
+
+- 2026-12-16 `b8cc9927e` **extcon: sm5705: Add Samsung's Adaptive Fast Charging and Quick Charge 2.0**
+  On a dedicated charger, stock asks for 9 V over D+/D-: Samsung's Adaptive
+  Fast Charging (AFC), or Quick Charge 2.0 for its chargers. The driver left
+  those chargers at 5 V.
+
+- 2026-12-20 `c6d9531cf` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Audio over DisplayPort**
+  An external display on the USB-C port played no sound: the sound card had no
+  link to the DisplayPort controller's audio.

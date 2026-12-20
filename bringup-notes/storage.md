@@ -1,6 +1,7 @@
 # Storage
 
-UFS (system, vendor, data) and the microSD slot.
+UFS (system, vendor, data), with its inline crypto engine (ICE) for file
+encryption, and the microSD slot.
 
 See also: the AOSP tree's bringup-notes/storage.md, for the other tree's side, where it has one.
 

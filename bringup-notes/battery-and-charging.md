@@ -3,7 +3,11 @@
 The SM5705's fuel gauge and charger have their own drivers: level, voltage,
 current and charge left, stock's input limits and charge currents by port
 type, the battery's temperature limits as stock, and the charger's boost for
-USB OTG. The port's supply reports the current a charger may give.
+USB OTG. The port's supply reports what a charger offers, and the charger
+takes up to 15 W and 3 A of it: Samsung's Adaptive Fast Charging and Quick
+Charge 2.0 at 9 V, and a USB PD contract up to 9 V. The charger is a thermal
+cooling device, and userspace can hold the charging off or lower the float
+voltage, for a charge limit and an ageing battery.
 
 See also: the AOSP tree's bringup-notes/battery-and-charging.md, for the other tree's side, where it has one.
 
@@ -194,3 +198,38 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   voltage stay readable from the power supply's properties. Temperature
   throttling is still logged; Name the fast-charge and top-off current steps;
   Use str_on_off(), and take the lock with guard() and scoped_guard().
+
+- 2026-12-15 `a726bdaa3` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: List what is still undescribed**
+  The header still named the S2MM005, the SM5705's charger and fuel gauge and
+  the Cirrus Logic audio path as undescribed, though the board now has all
+  three. It lists what is left: the Wacom digitizer, the pogo-pin keyboard's
+  controller and the grip sensors, which have no mainline drivers, and the
+  PMIC's flash LED; the fingerprint sensor's bus belongs to the secure world.
+
+- 2026-12-15 `2d6924f55` **power: supply: sm5705-charger: Let userspace hold the charging off**
+  Report and accept charge_behaviour, auto or inhibit-charge. Inhibited, the
+  charge enable pin holds the charging off, as for the battery's temperature,
+  while the port still powers the system, and the status reads not charging.
+  Userspace keeps the battery below a charge limit with it. Without the pin,
+  the charging can't be held off, and the write fails.
+
+- 2026-12-15 `2739ac37b` **power: supply: sm5705-charger: Let userspace lower the float voltage**
+  Accept constant_charge_voltage as a cap on the float voltage: the charger
+  then charges to the lower of it and the battery's own for its temperature
+  region. An ageing battery takes a lower float voltage, by its charge cycles,
+  which the charger doesn't count: userspace does. Values outside the
+  charger's range are refused; without the battery's temperature limits, which
+  the float voltage follows, so is any.
+
+- 2026-12-16 `b03fbcc35` **power: supply: sm5705-charger: Take what a fast charger offers**
+  The charger took Samsung's input limit and fast charge current for the
+  port's type, at most 1.8 A and 2.1 A, whatever the port offered.
+
+- 2026-12-16 `4696676dc` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Charge at up to 3 A**
+  Stock charges at up to 3 A from a fast charger (max_charging_current); the
+  charger takes its 2.1 A from a plain one.
+
+- 2026-12-16 `ddf88f9d0` **power: supply: sm5705-charger: Charge less for heat, as a cooling device**
+  Faster charging heats the tablet more, and stock limits it for heat: for the
+  screen's or an app's (siop_*_limit_current), and for the charger's own
+  temperature.

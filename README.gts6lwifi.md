@@ -20,16 +20,16 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Feature | State | Notes |
 |---|---|---|
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works | [platform](bringup-notes/platform.md), [power and thermal](bringup-notes/power-and-thermal.md) |
-| Storage: UFS, microSD | Works | [storage](bringup-notes/storage.md) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits, the stock calibration's sRGB colour. No white bars at boot. A fix for faults and stripes in the handover from the bootloader is to be tested | [display](bringup-notes/display.md) |
-| Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake. After most boots it senses nothing until the screen has been off and on: under investigation | [touchscreen](bringup-notes/touchscreen.md) |
+| Storage: UFS, microSD | Works, with the UFS controller's inline crypto engine (ICE) for Android's file encryption | [storage](bringup-notes/storage.md) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). No white bars at boot. A fix for faults and stripes in the handover from the bootloader is to be tested | [display](bringup-notes/display.md) |
+| Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it senses nothing until the screen has been off and on: under investigation | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), with occasional hangchecks | [GPU](bringup-notes/gpu.md) |
 | Video encoder and decoder: Venus (IRIS1) | Probes; Android's use of it is to be tested | [video codecs](bringup-notes/video-codecs.md) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; no Android camera HAL yet | [cameras](bringup-notes/cameras.md) |
-| Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection | [audio](bringup-notes/audio.md) |
+| Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from two of the ADSP's streams (fast and deep buffer). A display's speakers over DisplayPort, as a jack while the display has audio | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
-| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug one way; a fix for the other way is to be tested. No PD contract yet | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
-| Battery: SM5705 fuel gauge and charger | Works: level, voltage, current, charge left, stock's charge currents and temperature limits | [battery and charging](bringup-notes/battery-and-charging.md) |
+| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug one way; a fix for the other way is to be tested. Four DisplayPort lanes where the adapter carries no USB 3 (untested). The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
+| Battery: SM5705 fuel gauge and charger | Works: level, voltage, current, charge left, stock's charge currents and temperature limits. Untested: fast charging to 15 W (3 A of charge), the charger as a cooling device, and userspace holding the charging off (`charge_behaviour`) or lowering the float voltage, for the AOSP tree's charge limit and ageing compensation | [battery and charging](bringup-notes/battery-and-charging.md) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot (2.4 and 5 GHz), Wi-Fi Direct. The firmware still crashes on leaving one particular access point | [Wi-Fi](bringup-notes/wifi.md) |
 | Bluetooth: WCN3998 (hci_qca) | Works, A2DP included | [Bluetooth](bringup-notes/bluetooth.md) |
 | ADSP, CDSP, SLPI, modem | Start | [remote processors](bringup-notes/remote-processors.md) |
@@ -55,12 +55,12 @@ board's configuration, documentation and temporary debugging aids.
 | `arch/arm64/boot/dts/qcom/sm8150-samsung-gts6lwifi-dtbo.dtso` | The overlay for the dtbo partition, which the bootloader requires (see [Boot](#boot)) |
 | `arch/arm64/boot/dts/qcom/sm8150.dtsi` | SM8150's camera subsystem and CCI, Venus, and the audio DSP services (APR) |
 | `arch/arm64/configs/gts6lwifi.config` | The config, on top of `gki_defconfig` |
-| `drivers/gpu/drm/panel/panel-samsung-amsa05rb06-*` | The panel driver, and Samsung's smart dimming |
-| `drivers/gpu/drm/msm/`, `drivers/clk/qcom/dispcc-sm8250.c` | The DSI host's deferred continuous clock (`qcom,defer-continuous-clock`); the handover from the bootloader's display (autorefresh stopped and pipes unstaged before the IOMMU attaches, on every interface of a bonded panel; the display clock left running at registration) |
-| `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver |
-| `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, and the USB role on its way to the controller |
-| `drivers/usb/typec/s2mm005.c` | The S2MM005 USB Type-C and PD controller, with DisplayPort alternate mode |
-| `drivers/power/supply/sm5705_fuel_gauge.c`, `sm5705_charger.c`, `power_supply_core.c` | The SM5705's fuel gauge and charger (whose boost powers the USB port for OTG), and the battery's charging past its alert temperatures |
+| `drivers/gpu/drm/panel/panel-samsung-amsa05rb06-*` | The panel driver, and Samsung's smart dimming; its colour mode and sunlight boost attributes |
+| `drivers/gpu/drm/msm/`, `drivers/phy/qualcomm/phy-qcom-qmp-combo.c`, `drivers/clk/qcom/dispcc-sm8250.c` | DisplayPort's lanes as the PHY has them; the DSI host's deferred continuous clock (`qcom,defer-continuous-clock`); the handover from the bootloader's display (autorefresh stopped and pipes unstaged before the IOMMU attaches, on every interface of a bonded panel; the display clock left running at registration) |
+| `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode |
+| `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, the USB role on its way to the controller, Samsung AFC and Quick Charge 2.0, and the port's supply with the Type-C controller's Rp or PD contract |
+| `drivers/usb/typec/s2mm005.c` | The S2MM005 USB Type-C and PD controller, with DisplayPort alternate mode and the PD contract |
+| `drivers/power/supply/sm5705_fuel_gauge.c`, `sm5705_charger.c`, `power_supply_core.c` | The SM5705's fuel gauge and charger (whose boost powers the USB port for OTG; fast charging; a cooling device; userspace's charge behaviour and float voltage), and the battery's charging past its alert temperatures |
 | `drivers/media/platform/qcom/venus/` | SM8150's video encoder and decoder (IRIS1) |
 | `drivers/media/platform/qcom/camss/`, `drivers/media/i2c/s5k4ha.c` | SM8150's camera subsystem (Titan 175), and the S5K4HA and S5K5E9 sensors |
 | `sound/soc/qcom/sm8250.c`, `sound/soc/codecs/cs35l41*`, `cs48l32*` | TDM speakers and Quinary MI2S capture on the SM8250 machine driver (which now takes SM8150); the amplifiers' slot width and brownout controls; the CS48L33 and its microphone supply and bias |

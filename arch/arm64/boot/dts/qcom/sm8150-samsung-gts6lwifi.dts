@@ -425,6 +425,14 @@
 			};
 		};
 
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
+
 		/*
 		 * The four speakers, two at each end, on one TDM slot each in
 		 * the order of their amplifiers here, as on stock: front
@@ -467,6 +475,27 @@
 
 			codec {
 				sound-dai = <&audio_codec 0>;
+			};
+		};
+
+		/*
+		 * An external display's speakers, over DisplayPort on the
+		 * USB-C port: the DisplayPort controller reports them as a
+		 * jack while the display has audio
+		 */
+		dp-dai-link {
+			link-name = "DisplayPort";
+
+			cpu {
+				sound-dai = <&q6afedai DISPLAY_PORT_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&mdss_dp>;
 			};
 		};
 	};

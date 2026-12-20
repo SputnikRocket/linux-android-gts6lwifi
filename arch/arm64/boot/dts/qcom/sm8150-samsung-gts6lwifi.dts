@@ -433,6 +433,14 @@
 			};
 		};
 
+		mm4-dai-link {
+			link-name = "MultiMedia4";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA4>;
+			};
+		};
+
 		/*
 		 * The four speakers, two at each end, on one TDM slot each in
 		 * the order of their amplifiers here, as on stock: front

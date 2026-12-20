@@ -136,6 +136,14 @@ static const u8 ana38401_gamma_nominal[ANA38401_GAMMA_LEN] = {
 #define AMSA05RB06_FIRST_FRAME_MS	50
 
 /*
+ * Once powered off, the panel stays off this long. The touchscreen
+ * controller senses through the panel: after a power cycle of the panel of
+ * 0.4 s or less, as when Android starts its display, it senses nothing;
+ * after 0.75 s or more, as after a screen off and on, it does again.
+ */
+#define AMSA05RB06_MIN_OFF_MS		1000
+
+/*
  * The DDI's colour engine (Samsung's mDNIe), with Samsung's modes. auto is
  * Samsung's default ("Vivid"): the panel's native wide gamut, which shows
  * sRGB content too saturated, and on this tablet the same as the DDI's
@@ -185,6 +193,7 @@ struct amsa05rb06 {
 	/* The DDI is in HBM: the ELVSS setting must go back when leaving it */
 	bool hbm_on;
 	ktime_t reset_released;
+	ktime_t powered_off;
 	bool prepared;
 	/* The supplies are taken: from probe, or prepare, until unprepare */
 	bool powered;
@@ -765,6 +774,7 @@ static void amsa05rb06_power_off(struct amsa05rb06 *ctx)
 	usleep_range(5000, 6000);
 	regulator_bulk_disable(ARRAY_SIZE(amsa05rb06_supplies), ctx->supplies);
 	ctx->powered = false;
+	ctx->powered_off = ktime_get();
 }
 
 static int amsa05rb06_prepare(struct drm_panel *panel)
@@ -779,6 +789,11 @@ static int amsa05rb06_prepare(struct drm_panel *panel)
 	}
 
 	if (!ctx->powered) {
+		s64 off = ktime_ms_delta(ktime_get(), ctx->powered_off);
+
+		if (off < AMSA05RB06_MIN_OFF_MS)
+			msleep(AMSA05RB06_MIN_OFF_MS - off);
+
 		ret = regulator_bulk_enable(ARRAY_SIZE(amsa05rb06_supplies),
 					    ctx->supplies);
 		if (ret < 0)

@@ -5,12 +5,13 @@ in command mode, with its own panel driver: Samsung's power sequence and
 register writes, Samsung's 256 brightness levels with its smart dimming
 computed from the panel's calibration, the high brightness mode up to 500
 nits, the DDI's colour engine (an sRGB mode by default, Samsung's other modes
-at run time), and a manual sunlight boost. A driver of the
-board's own takes over from the bootloader's splash: it switches the panel off
-and sets the PHYs, the DSI links, the DPU and the panel up again from the
-start, for simpledrm and the console, which come up with no bars or stripes.
-The MSM driver is a module, which finds the display switched off (to be
-tested). DisplayPort out
+at run time), and a manual sunlight boost. The DPU takes over from the
+bootloader's splash: the display clock is left running at registration, and
+the bootloader's refresh is stopped and its pipes unstaged before the IOMMU
+attaches. The white bars at boot are gone. The SMMU faults and rainbow stripes
+that came with that handover remain: mapping the splash buffer one to one in
+the display's IOMMU, as stock maps it, stopped the display from starting, and
+is reverted. DisplayPort out
 is under USB-C.
 
 See also: the AOSP tree's bringup-notes/display.md, for the other tree's side, where it has one.

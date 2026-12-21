@@ -21,7 +21,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 |---|---|---|
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works | [platform](bringup-notes/platform.md), [power and thermal](bringup-notes/power-and-thermal.md) |
 | Storage: UFS, microSD | Works, with the UFS controller's inline crypto engine (ICE) for Android's file encryption | [storage](bringup-notes/storage.md) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). No white bars at boot. A driver of the board's own sets the display up again early in the boot, for the kernel's console, with no bars or stripes, and hands it to the MSM driver, a module, switched off (the hand over is to be tested) | [display](bringup-notes/display.md) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). No white bars at boot. The handover still shows SMMU faults and coloured stripes | [display](bringup-notes/display.md) |
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on, which a long enough panel power cycle fixes: the panel now stays off at least a second (to be tested) | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), with occasional hangchecks | [GPU](bringup-notes/gpu.md) |
 | Video encoder and decoder: Venus (IRIS1) | Probes. The firmware refused every decoding session ("insufficient resources"); the driver now declares its buffer counts as stock does (to be tested) | [video codecs](bringup-notes/video-codecs.md) |
@@ -306,32 +306,24 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
   has gone out and at least 220 ms after reset. Global parameter writes
   are a short 0xb0 (offset) then a long 0xb2 (value), the packet types of
   Samsung's tables.
-* **From the bootloader to the MSM driver.** The bootloader leaves the panel
+* **The handover from the bootloader.** The bootloader leaves the panel
   lit, refreshed from its splash framebuffer (0x9c400000) by the DPU's
-  autorefresh, on both interfaces. The MSM driver, a module, only loads once
-  Android runs. In between, the display is a driver of the board's own
-  (`drivers/misc/gts6lwifi-display-init.c`), in place of a
-  `simple-framebuffer` in the DT:
+  autorefresh, on both interfaces. simpledrm draws the console into that
+  framebuffer until the MSM driver, a module which Android's init loads,
+  takes over. Then:
   * the display clock controller leaves the display engine's clock as the
     bootloader set it when it registers (parked on the crystal, the engine
     sends the panel garbage: white bars);
-  * once its clocks, supplies and power domains are there, the driver stops
-    the bootloader's refresh and switches the panel off, then sets up the
-    DSI PHYs and PLL, the DSI controllers, the DPU and the panel from the
-    start, with the MSM driver's sequences, refreshing the same framebuffer
-    by autorefresh. The panel is dark for about half a second;
-  * only then does it register the framebuffer, for simpledrm and the
-    kernel's console;
-  * as the MSM driver binds, it removes the framebuffer, switches the panel
-    off, stops the DPU, the links and the PLL, and releases them all. The
-    MSM driver then does the same full start as after a screen off, a second
-    later, for the touchscreen's sake.
-
-  It logs the DPU's state as the bootloader left it, and as it runs.
-  `gts6lwifi_display_init.keep=1` on the command line leaves the
-  bootloader's display as it is, with simpledrm on it. The console comes up
-  cleanly this way, with no bars or stripes; the hand over to the MSM driver
-  is to be tested.
+  * the DPU driver, before attaching its IOMMU address space, lets the
+    framebuffer's last frame reach the panel, stops autorefresh on every
+    interface (disconnecting the panel's TE first), and unstages the
+    bootloader's pipes from every mixer;
+  * a fetch that still comes later faults in the display's IOMMU, which
+    doesn't map the framebuffer (stock maps it one to one until its first
+    frame): the faults and coloured stripes that remain;
+  * the panel driver's first prepare goes from the bootloader's panel
+    straight into the power sequence, supplies on, after Display Off: held
+    in reset while lit, the panel shows white bars.
 * **Brightness**: Samsung's 256 levels, as stock: the backlight device
   counts 0 (2 nits) to 255 (360 nits), and each level has the gamma and
   ELVSS of one of 65 smart dimming levels and an AOR of its own. Until
@@ -702,11 +694,12 @@ unknown), the camera modules' EEPROMs, and the flash LED (on the SM5705).
   port ("Gadget Serial", 0525:a4a7) with the kernel console, buffered from
   the start of the boot until the host opens it (`/dev/ttyACM0` on Linux).
   adb doesn't work in such a build.
-* **Kernel log on the screen**: `console=tty0` shows the log on simpledrm's
-  framebuffer once the early display setup has run, which waits for the
-  PMICs' regulators, with all the messages so far, then on the MSM driver's
-  framebuffer once that module loads, until Android's display starts. A boot
-  that fails before the setup leaves the bootloader's splash.
+* **Kernel log on the screen**: `console=tty0` shows the log on the splash
+  from early in the boot (simpledrm's first probe, before the I2C devices
+  probe), then on the
+  MSM driver's framebuffer once it takes over, until Android's display
+  starts. With `extra_config` set to
+  `CONFIG_DRM_MSM=n CONFIG_SM_DISPCC_8250=n`, nothing replaces the splash.
 * **Panics**: until the MSM driver takes over, a panic (an oops included)
   draws the last kernel messages on the screen, which fbcon can't then,
   and the tablet restarts 10 s later. pstore doesn't keep its log over

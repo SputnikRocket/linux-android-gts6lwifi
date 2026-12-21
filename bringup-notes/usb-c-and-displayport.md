@@ -250,3 +250,17 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   hpd_notify() runs the whole plug handling again, rereading the EDID and
   signalling a hot plug, rather than checking the sink's requests and the
   link, as an IRQ_HPD asks, and as Qualcomm's driver does with the Attention.
+
+- 2026-12-21 `909aa2040` **usb: typec: s2mm005: Set the sink capabilities once**
+  The probe defers until the USB role switch, the redriver and VBUS are there,
+  two or three times a boot, and rewrote the sink capabilities each time. Each
+  rewrite drops another data object, so a source was offered one or two fewer
+  than Samsung's driver leaves. The chip also keeps them over a restart that
+  skips shutdown, such as a panic's, after which the next boot dropped more.
+
+- 2026-12-21 `b82454239` **extcon: sm5705: Wait for the USB controller before touching the chip**
+  The probe defers until the USB controller's role switch is there, two or
+  three times a boot, after taking the switch, enabling the interrupt and
+  queueing the port's detection. Its teardown then cancelled AFC's works
+  before the attach work, which can start AFC: with a dedicated charger
+  attached, AFC's start could run after the driver's data was freed.

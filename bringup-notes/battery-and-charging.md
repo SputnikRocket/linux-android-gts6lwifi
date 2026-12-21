@@ -233,3 +233,10 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   Faster charging heats the tablet more, and stock limits it for heat: for the
   screen's or an app's (siop_*_limit_current), and for the charger's own
   temperature.
+
+- 2026-12-21 `909aa2040` **usb: typec: s2mm005: Set the sink capabilities once**
+  The probe defers until the USB role switch, the redriver and VBUS are there,
+  two or three times a boot, and rewrote the sink capabilities each time. Each
+  rewrite drops another data object, so a source was offered one or two fewer
+  than Samsung's driver leaves. The chip also keeps them over a restart that
+  skips shutdown, such as a panic's, after which the next boot dropped more.

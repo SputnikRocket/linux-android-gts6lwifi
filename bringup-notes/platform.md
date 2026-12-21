@@ -39,3 +39,15 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   The supply's two stacked comments become one. It says what the supply feeds,
   and that it stays on until both users let it go. Comments only: the DTBs
   decompile to the same source as before.
+
+- 2026-12-21 `f2f5ded3b` **ANDROID: gts6lwifi: Leave out drivers for hardware the tablet can't have**
+  gki_defconfig builds in drivers for every SoC and board GKI covers. Leave
+  out those for hardware this tablet never has and can't have plugged in:
+  other SoC families (Allwinner, HiSilicon, Tegra), and the timers, reset
+  controllers and pin controllers they or GKI's hidden options for out-of-tree
+  vendor modules pull in;; PCI, as the board leaves both PCIe controllers
+  unconnected and Wi-Fi is the SoC's own, and with it USB4 and PCIe modems;;
+  firmware interfaces SM8150's firmware lacks (SCMI, SCPI, SDEI, a Realm
+  guest's RSI) and newer CPUs' trace and branch record buffers;; other SoCs'
+  UARTs, PL0xx parts, RNG, PMIC, reboot, GPIO, EHCI, DWC3 and UFS glue, I3C,
+  and other Type-C port controllers;; ...

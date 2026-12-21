@@ -493,3 +493,16 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   hpd_notify() runs the whole plug handling again, rereading the EDID and
   signalling a hot plug, rather than checking the sink's requests and the
   link, as an IRQ_HPD asks, and as Qualcomm's driver does with the Attention.
+
+- 2026-12-21 `9b53787fe` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Show the console from early in the boot**
+  The splash framebuffer lists the panel's I/O supply, an LDO of the PM8150,
+  whose regulators register only after the I2C peripherals have probed:
+  simpledrm, and the kernel's console with it, waited until then, 1.3 s into
+  the boot. A boot that fails before then leaves only the bootloader's splash,
+  with nothing to read.
+
+- 2026-12-21 `e51fc8ef7` **ANDROID: gts6lwifi: Show a panic's kernel messages on the screen**
+  An oops restarts the tablet at once (panic on oops, with no panic timeout),
+  and fbcon can't draw while the kernel panics. A crash early in the boot
+  shows as the screen going black and the bootloader's splash coming back, and
+  pstore doesn't keep the log over the restart.

@@ -75,3 +75,15 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   pm_runtime_force_suspend(); Take the model from device_get_match_data();
   Give subdevice finalisation an error message of its own. It repeated the
   media pads' message; Log the sensor's detection at debug level.
+
+- 2026-12-21 `2ac857e54` **media: i2c: s5k3m5: Report the pixel array and each mode's crop**
+  The crop rectangle reported the mode's width as its height, and the pixel
+  array's size, default crop and crop bounds were not reported at all, which
+  userspace needs to place a mode's field of view in the array (libcamera
+  warns that the sensor driver needs to be fixed).
+
+- 2026-12-21 `1aa00d4ee` **media: i2c: s5k3m5: Set the analogue gain in steps of 1/32**
+  The analogue gain control took whole steps from 1x to 16x, and the driver
+  shifted them into the gain register, whose code is the gain times 32. An
+  exposure algorithm can only move the gain in steps of up to 2x that way,
+  which shows as jumps in brightness.

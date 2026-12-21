@@ -2,8 +2,19 @@
 
 The Adreno 640, on upstream's msm driver, with stock's clocks, speed bins and
 DDR bandwidth votes, and Mesa in userspace. It works, with occasional
-hangchecks (a few per boot) that are not solved yet. Its hang detection
-threshold and clock gating are now stock's (to be tested).
+hangchecks (a few per boot) and many more page faults: the CCU (colour cache)
+reads 64 KiB aligned addresses that aren't mapped, from the first drawing on,
+with either Mesa build, and with UBWC off as well.
+
+A hang follows a fault only while the SMMU stalls the GPU on faults, for the
+driver to save its state. That takes 90 to 180 ms, more than the hang
+detection allowed (50 ms at 675 MHz, 130 ms at 257 MHz), so the GPU counted as
+hung and was reset. The stall is on again only once the saved state is gone,
+which devcoredump drops after 5 minutes: hangs on a long uptime are 302 s or
+more apart, and closer when the state was read and cleared. The hang detection
+threshold is now stock's, 0.32 s at 675 MHz, which should stop the hangs (to be
+tested), but not the faults. Their cause is open: it takes a whole GPU state
+dump, with its list of buffers, to see what lies next to the addresses.
 
 See also: the AOSP tree's bringup-notes/gpu.md, for the other tree's side, where it has one.
 

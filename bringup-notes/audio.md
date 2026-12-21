@@ -4,7 +4,9 @@ Four CS35L41 amplifiers on a TDM bus, running stock's speaker protection
 firmware with each speaker's calibration, their brownout protection, and the
 CS48L33 codec (upstream's CS48L32 driver) for the two microphones, through the
 audio DSP (APR) with upstream's SM8250 machine driver: a fast and a deep
-buffer stream for the speakers, and audio over DisplayPort.
+buffer stream for the speakers, and audio over DisplayPort, with compressed
+playback for music the DSP decodes, at a volume of its own and gapless
+(untested).
 
 See also: the AOSP tree's bringup-notes/audio.md, for the other tree's side, where it has one.
 
@@ -152,3 +154,32 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   MultiMedia3 and MultiMedia4 front ends, but the ASM DAIs only register the
   front ends the device tree declares: without them, the card would wait for
   those DAIs and never come up. Declare them.
+
+- 2026-12-21 `d4a6ae8f4` **ASoC: qcom: q6asm: Add a compressed stream's volume and session time**
+  Compressed playback can't be scaled before it reaches the DSP, but streams
+  open with no post processing topology, which has no volume control; and
+  nothing asks the DSP how much a session has played.
+
+- 2026-12-21 `f47b239b7` **ASoC: qcom: q6asm-dai: Add a volume to compressed playback, and its position**
+  A compressed playback stream had no volume, so a player's volume did
+  nothing, and its timestamp had no frames played, so a player could not tell
+  its position.
+
+- 2026-12-21 `0f335f645` **ASoC: qcom: q6asm-dai: Pause and end a compressed stream as it drains**
+  A drain waits for the DSP's end of the stream, which the driver sends once
+  the write of the last data completes. With all of the data played already,
+  no write is left to complete, and the drain waits forever: send the end of
+  the stream when the drain starts.
+
+- 2026-12-21 `9a2fb8a8b` **ASoC: qcom: q6asm-dai: Keep a gapless next track's stream in hand once open**
+  Setting the encoder delay after the next track is signalled opens the DSP's
+  stream for it, which then waits for the current one to end, and the driver
+  forgets it: a volume set until then misses it, so that the next track plays
+  at the volume before, and closing the compressed stream before then leaves
+  it open on the DSP.
+
+- 2026-12-21 `2387f1a69` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Compressed playback for DisplayPort**
+  Add the DSP's MultiMedia5 front end as compressed playback (compr device 4),
+  for Android's offloaded playback to an external display: the DSP decodes,
+  and the routing takes it to DISPLAY_PORT_RX. The speakers stay on PCM: their
+  tuning and the rotation's stereo run in the audio HAL.

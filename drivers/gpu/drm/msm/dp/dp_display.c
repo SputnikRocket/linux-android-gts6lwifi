@@ -1565,7 +1565,14 @@ void msm_dp_bridge_hpd_notify(struct drm_bridge *bridge,
 		if (hpd_link_status == ISR_HPD_REPLUG_COUNT) {
 			msm_dp_hpd_unplug_handle(dp);
 			msm_dp_hpd_plug_handle(dp);
-		} else if (hpd_link_status == ISR_IRQ_HPD_PULSE_COUNT) {
+		} else if (hpd_link_status == ISR_IRQ_HPD_PULSE_COUNT ||
+			   dp->plugged) {
+			/*
+			 * Over USB-C, the controller's HPD input may see no
+			 * pulse: the Type-C controller passes on the sink's
+			 * IRQ_HPD (from an Attention) as another "connected"
+			 * while the sink is plugged
+			 */
 			msm_dp_irq_hpd_handle(dp);
 		} else {
 			msm_dp_hpd_plug_handle(dp);

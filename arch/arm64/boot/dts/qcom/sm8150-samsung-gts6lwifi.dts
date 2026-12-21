@@ -97,63 +97,35 @@
 	};
 
 	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
 		stdout-path = "serial0:115200n8";
-	};
 
-	/*
-	 * The display from the bootloader to the MSM display driver, a module:
-	 * a driver of its own sets the panel, the DSI links and the display
-	 * engine up again early in the boot, to show the splash buffer, which
-	 * it then registers for simpledrm. The MSM driver finds the display
-	 * switched off, and takes all of this over.
-	 */
-	display-init {
-		compatible = "samsung,gts6lwifi-display-init";
+		/*
+		 * The bootloader's splash buffer (cont_splash_mem), used until
+		 * the MSM display driver takes over the panel. The panel is a
+		 * command-mode panel, so updates only show if the bootloader
+		 * leaves the display engine in auto-refresh. The panel's VDD
+		 * stays on while it is used. Its I/O supply, an RPMh LDO which
+		 * comes up only late in the boot, isn't waited for: the
+		 * kernel's console then shows from early on. The LDO is on
+		 * from the bootloader, and the panel and the touchscreen take
+		 * it as they probe.
+		 */
+		framebuffer: framebuffer@9c400000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x9c400000 0x0 (2560 * 1600 * 4)>;
+			width = <2560>;
+			height = <1600>;
+			stride = <(2560 * 4)>;
+			format = "a8r8g8b8";
 
-		memory-region = <&cont_splash_mem>;
-		samsung,dsi-phy = <&mdss_dsi0_phy>;
-
-		clocks = <&dispcc DISP_CC_MDSS_AHB_CLK>,
-			 <&gcc GCC_DISP_HF_AXI_CLK>,
-			 <&gcc GCC_DISP_SF_AXI_CLK>,
-			 <&dispcc DISP_CC_MDSS_MDP_CLK>,
-			 <&dispcc DISP_CC_MDSS_VSYNC_CLK>,
-			 <&dispcc DISP_CC_MDSS_ESC0_CLK>,
-			 <&dispcc DISP_CC_MDSS_BYTE0_CLK>,
-			 <&dispcc DISP_CC_MDSS_PCLK0_CLK>,
-			 <&dispcc DISP_CC_MDSS_BYTE0_INTF_CLK>,
-			 <&dispcc DISP_CC_MDSS_ESC1_CLK>,
-			 <&dispcc DISP_CC_MDSS_BYTE1_CLK>,
-			 <&dispcc DISP_CC_MDSS_PCLK1_CLK>,
-			 <&dispcc DISP_CC_MDSS_BYTE1_INTF_CLK>,
-			 <&dispcc DISP_CC_MDSS_BYTE0_CLK_SRC>,
-			 <&dispcc DISP_CC_MDSS_PCLK0_CLK_SRC>,
-			 <&dispcc DISP_CC_MDSS_BYTE1_CLK_SRC>,
-			 <&dispcc DISP_CC_MDSS_PCLK1_CLK_SRC>;
-		clock-names = "iface", "bus", "nrt_bus", "core", "vsync",
-			      "esc0", "byte0", "pixel0", "byte0_intf",
-			      "esc1", "byte1", "pixel1", "byte1_intf",
-			      "byte0_src", "pixel0_src",
-			      "byte1_src", "pixel1_src";
-
-		interconnects = <&mmss_noc MASTER_MDP_PORT0 0 &mc_virt SLAVE_EBI_CH0 0>,
-				<&mmss_noc MASTER_MDP_PORT1 0 &mc_virt SLAVE_EBI_CH0 0>;
-		interconnect-names = "mdp0-mem", "mdp1-mem";
-
-		power-domains = <&rpmhpd SM8150_MMCX>, <&dispcc MDSS_GDSC>;
-		required-opps = <&rpmhpd_opp_nom>;
-
-		vddio-supply = <&vreg_l14a_1p8>;
-		vdd-supply = <&panel_vdd>;
-		vdda-supply = <&vreg_l3c_1p2>;
-		vdds-supply = <&vreg_l5a_0p875>;
-		refgen-supply = <&refgen>;
-
-		reset-gpios = <&tlmm 59 GPIO_ACTIVE_LOW>;
-		tcon-rdy-gpios = <&tlmm 140 GPIO_ACTIVE_HIGH>;
-
-		pinctrl-0 = <&panel_reset_n>, <&panel_tcon_rdy>, <&mdp_vsync_te>;
-		pinctrl-names = "default";
+			clocks = <&gcc GCC_DISP_HF_AXI_CLK>,
+				 <&gcc GCC_DISP_SF_AXI_CLK>;
+			vdd-supply = <&panel_vdd>;
+		};
 	};
 
 	/*

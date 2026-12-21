@@ -54,7 +54,7 @@ board's configuration, documentation and temporary debugging aids.
 | `arch/arm64/boot/dts/qcom/sm8150-samsung-gts6lwifi.dts` | The board, from Samsung's device tree; `sm8150p-samsung-gts6lwifi.dts` for the board revisions with an SM8150P (SoC ID 361) |
 | `arch/arm64/boot/dts/qcom/sm8150-samsung-gts6lwifi-dtbo.dtso` | The overlay for the dtbo partition, which the bootloader requires (see [Boot](#boot)) |
 | `arch/arm64/boot/dts/qcom/sm8150.dtsi` | SM8150's camera subsystem and CCI, Venus, and the audio DSP services (APR) |
-| `arch/arm64/configs/gts6lwifi.config` | The config, on top of `gki_defconfig` |
+| `arch/arm64/configs/gts6lwifi.config` | The config, on top of `gki_defconfig`. It leaves out what the tablet can never have or have plugged in: other SoCs' drivers, PCI, firmware interfaces SM8150's firmware lacks, and virtual machine guests' devices. Anything USB-C, Bluetooth or the microSD slot can bring stays |
 | `drivers/gpu/drm/panel/panel-samsung-amsa05rb06-*` | The panel driver, and Samsung's smart dimming; its colour mode and sunlight boost attributes |
 | `drivers/gpu/drm/msm/`, `drivers/phy/qualcomm/phy-qcom-qmp-combo.c`, `drivers/clk/qcom/dispcc-sm8250.c` | DisplayPort's lanes as the PHY has them; the DSI host's deferred continuous clock (`qcom,defer-continuous-clock`); the handover from the bootloader's display (autorefresh stopped and pipes unstaged before the IOMMU attaches, on every interface of a bonded panel; the display clock left running at registration) |
 | `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode |

@@ -146,3 +146,9 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   Android plays low-latency tracks and media on separate outputs: the first
   with short periods, the second with long ones, which wake the processor
   less. Both play the speakers.
+
+- 2026-12-21 `834370274` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Declare the third and fourth DSP streams**
+  The sound card's DisplayPort and deep buffer speaker links use the DSP's
+  MultiMedia3 and MultiMedia4 front ends, but the ASM DAIs only register the
+  front ends the device tree declares: without them, the card would wait for
+  those DAIs and never come up. Declare them.

@@ -6,7 +6,9 @@ the PTN36502 redriver and the QMP PHY, turns VBUS on as a source, and handles
 DisplayPort alternate mode, on four lanes where the pin assignment has no USB
 3. Tested: sink, host and USB 3 both ways, DisplayPort with the plug both
 ways. It sets the sink capabilities as stock does, reports the PD contract,
-and asks a PD charger for up to 9 V and 15 W.
+and asks a PD charger for up to 9 V and 15 W. As stock, the sink's IRQ_HPD
+reaches the display driver, and on a detach the PHY stays with DisplayPort
+until the next attach.
 
 See also: the AOSP tree's bringup-notes/usb-c-and-displayport.md, for the other tree's side, where it has one.
 
@@ -232,3 +234,19 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   gives a source at each boot for this tablet: one data object fewer, with the
   third a variable supply of 5 to 9 V at up to 2 A. Do the same at probe, and
   log the result.
+
+- 2026-12-21 `6135daff0` **usb: typec: s2mm005: Leave the PHY to DisplayPort until the next attach**
+  On a detach with DisplayPort in use, the driver signalled the hot plug low
+  and at once switched the mux, and so the QMP PHY, to its safe state, while
+  the display engine still drove DisplayPort through it: userspace turns the
+  external display off only once it has seen the hot plug go low. After such
+  an unplug the tablet's own panel showed a jumbled picture, and its next wake
+  took 15 s.
+
+- 2026-12-21 `b69b99530` **drm/msm/dp: Handle a USB-C IRQ_HPD as one**
+  Over USB-C, the sink's IRQ_HPD comes in an Attention message, which the
+  Type-C controller's driver passes on as another "connected" hot plug
+  notification. The controller's own HPD input may see no pulse: then
+  hpd_notify() runs the whole plug handling again, rereading the EDID and
+  signalling a hot plug, rather than checking the sink's requests and the
+  link, as an IRQ_HPD asks, and as Qualcomm's driver does with the Attention.

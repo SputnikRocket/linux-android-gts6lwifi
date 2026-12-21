@@ -485,3 +485,11 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   domain is attached, which then faults and shows coloured stripes. Describe
   the buffer as the display subsystem's memory region, mapped one to one in
   its IOMMU, as stock maps it.
+
+- 2026-12-21 `b69b99530` **drm/msm/dp: Handle a USB-C IRQ_HPD as one**
+  Over USB-C, the sink's IRQ_HPD comes in an Attention message, which the
+  Type-C controller's driver passes on as another "connected" hot plug
+  notification. The controller's own HPD input may see no pulse: then
+  hpd_notify() runs the whole plug handling again, rereading the EDID and
+  signalling a hot plug, rather than checking the sink's requests and the
+  link, as an IRQ_HPD asks, and as Qualcomm's driver does with the Attention.

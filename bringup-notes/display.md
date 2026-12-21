@@ -8,8 +8,9 @@ nits, the DDI's colour engine (an sRGB mode by default, Samsung's other modes
 at run time), and a manual sunlight boost. A driver of the
 board's own takes over from the bootloader's splash: it switches the panel off
 and sets the PHYs, the DSI links, the DPU and the panel up again from the
-start, for simpledrm and the console. The MSM driver is a module, which finds
-the display switched off (to be tested). DisplayPort out
+start, for simpledrm and the console, which come up with no bars or stripes.
+The MSM driver is a module, which finds the display switched off (to be
+tested). DisplayPort out
 is under USB-C.
 
 See also: the AOSP tree's bringup-notes/display.md, for the other tree's side, where it has one.

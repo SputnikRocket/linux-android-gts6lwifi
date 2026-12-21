@@ -21,7 +21,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 |---|---|---|
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works | [platform](bringup-notes/platform.md), [power and thermal](bringup-notes/power-and-thermal.md) |
 | Storage: UFS, microSD | Works, with the UFS controller's inline crypto engine (ICE) for Android's file encryption | [storage](bringup-notes/storage.md) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). No white bars at boot. A driver of the board's own sets the display up again early in the boot, for the kernel's console, and hands it to the MSM driver, a module, switched off (to be tested) | [display](bringup-notes/display.md) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). No white bars at boot. A driver of the board's own sets the display up again early in the boot, for the kernel's console, with no bars or stripes, and hands it to the MSM driver, a module, switched off (the hand over is to be tested) | [display](bringup-notes/display.md) |
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on, which a long enough panel power cycle fixes: the panel now stays off at least a second (to be tested) | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), with occasional hangchecks | [GPU](bringup-notes/gpu.md) |
 | Video encoder and decoder: Venus (IRIS1) | Probes. The firmware refused every decoding session ("insufficient resources"); the driver now declares its buffer counts as stock does (to be tested) | [video codecs](bringup-notes/video-codecs.md) |
@@ -329,8 +329,9 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
 
   It logs the DPU's state as the bootloader left it, and as it runs.
   `gts6lwifi_display_init.keep=1` on the command line leaves the
-  bootloader's display as it is, with simpledrm on it. Not tested on the
-  tablet yet.
+  bootloader's display as it is, with simpledrm on it. The console comes up
+  cleanly this way, with no bars or stripes; the hand over to the MSM driver
+  is to be tested.
 * **Brightness**: Samsung's 256 levels, as stock: the backlight device
   counts 0 (2 nits) to 255 (360 nits), and each level has the gamma and
   ELVSS of one of 65 smart dimming levels and an AOR of its own. Until

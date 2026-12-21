@@ -300,7 +300,10 @@ static int s2mm005_read_msg(struct s2mm005 *s, u16 reg,
 /*
  * The sink capabilities, as Samsung's driver sets them at each boot for this
  * tablet: the chip's own, but for the last data object, with the third a
- * variable supply of 5 to 9 V at up to 2 A
+ * variable supply of 5 to 9 V at up to 2 A. The chip keeps them until it
+ * restarts, which a restart of the tablet that skips shutdown doesn't do:
+ * with the third already set, they are as Samsung's, and dropping another
+ * object would take one the chip gives.
  */
 static void s2mm005_set_sink_caps(struct s2mm005 *s)
 {
@@ -314,6 +317,10 @@ static void s2mm005_set_sink_caps(struct s2mm005 *s)
 		goto err;
 
 	n = pd_header_cnt(msg[S2MM005_MSG_HEADER]);
+	if (msg[S2MM005_MSG_OBJ + 2] == PDO_VAR(5000, 9000, 2000)) {
+		dev_dbg(s->dev, "sink capabilities already set: %u PDOs\n", n);
+		return;
+	}
 	if (n < 3) {
 		dev_info(s->dev, "sink capabilities left as they are: %u PDOs\n", n);
 		return;
@@ -1336,8 +1343,6 @@ static int s2mm005_probe(struct i2c_client *client)
 	dev_info(dev, "hardware %02x.%02x.%02x, firmware %02x.%02x.%02x, boot %02x\n",
 		 hw[2], hw[1], hw[0], sw[2], sw[1], sw[0], sw[3]);
 
-	s2mm005_set_sink_caps(s);
-
 	s->orientation = devm_gpiod_get_optional(dev, "orientation", GPIOD_IN);
 	if (IS_ERR(s->orientation))
 		return dev_err_probe(dev, PTR_ERR(s->orientation),
@@ -1409,6 +1414,9 @@ static int s2mm005_probe(struct i2c_client *client)
 	ret = devm_device_init_wakeup(dev);
 	if (ret)
 		return ret;
+
+	/* Once nothing can defer the probe any more */
+	s2mm005_set_sink_caps(s);
 
 	/* As stock: low power mode while detached, and the alternate mode */
 	ret = s2mm005_cmd(s, S2MM005_CMD_LPM, S2MM005_LPM_AUTO);

@@ -2,7 +2,8 @@
 
 The Adreno 640, on upstream's msm driver, with stock's clocks, speed bins and
 DDR bandwidth votes, and Mesa in userspace. It works, with occasional
-hangchecks (a few per boot) that are not solved yet.
+hangchecks (a few per boot) that are not solved yet. Its hang detection
+threshold and clock gating are now stock's (to be tested).
 
 See also: the AOSP tree's bringup-notes/gpu.md, for the other tree's side, where it has one.
 
@@ -22,3 +23,12 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   The A640's GMU sends no bandwidth votes of its own (its table has only an
   "off" level), so with no interconnect path the GPU ran at whatever DDR rate
   the rest of the system asked for, whatever its own load.
+
+- 2026-12-21 `1a883bf21` **drm/msm/a6xx: Give the A640 family its hang detection threshold**
+  The hang interrupt came after 50 ms without progress at 675 MHz, where
+  Qualcomm's driver waits for 0.32 s: a slow but healthy draw could count as a
+  hang.
+
+- 2026-12-21 `3dff286da` **drm/msm/a6xx: Take Qualcomm's texture cache clock hysteresis for the A640**
+  The clock of the texture units' FCHE block was gated at once after use,
+  where Qualcomm's table keeps it on for a while.

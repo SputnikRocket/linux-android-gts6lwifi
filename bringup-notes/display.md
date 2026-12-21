@@ -9,8 +9,9 @@ at run time), and a manual sunlight boost. The DPU takes over from the
 bootloader's splash: the display clock is left running at registration, and
 the bootloader's refresh is stopped and its pipes unstaged before the IOMMU
 attaches. The white bars at boot are gone. The SMMU faults and rainbow stripes
-that came with that handover remained: the splash buffer is now mapped one to
-one in the display's IOMMU, as stock maps it (to be tested). DisplayPort out
+that came with that handover remain: mapping the splash buffer one to one in
+the display's IOMMU, as stock maps it, stopped the display from starting, and
+is reverted. DisplayPort out
 is under USB-C.
 
 See also: the AOSP tree's bringup-notes/display.md, for the other tree's side, where it has one.
@@ -485,6 +486,15 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   domain is attached, which then faults and shows coloured stripes. Describe
   the buffer as the display subsystem's memory region, mapped one to one in
   its IOMMU, as stock maps it.
+
+- 2026-12-21 `640535959` **Revert "arm64: dts: qcom: sm8150-samsung-gts6lwifi: Map the splash buffer for the display"**
+  With the splash buffer a direct region of the MDSS, the display's IOMMU
+  domain could no longer be set up, and the boot hung about 1.2 s in.
+
+- 2026-12-21 `133020fd4` **Revert "drm/msm: Map the IOMMU's direct regions into the display's address space"**
+  msm_iommu_new() mapped the direct regions before attaching its domain, but
+  an arm-smmu domain has no page tables until attached: the map failed with
+  -ENODEV, and the display's initialisation with it.
 
 - 2026-12-21 `b69b99530` **drm/msm/dp: Handle a USB-C IRQ_HPD as one**
   Over USB-C, the sink's IRQ_HPD comes in an Attention message, which the

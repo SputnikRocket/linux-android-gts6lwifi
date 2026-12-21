@@ -21,7 +21,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 |---|---|---|
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works | [platform](bringup-notes/platform.md), [power and thermal](bringup-notes/power-and-thermal.md) |
 | Storage: UFS, microSD | Works, with the UFS controller's inline crypto engine (ICE) for Android's file encryption | [storage](bringup-notes/storage.md) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). No white bars at boot. The bootloader's splash buffer is mapped one to one in the display's IOMMU, as stock maps it, against the faults and stripes in the handover (to be tested) | [display](bringup-notes/display.md) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). No white bars at boot. The handover still shows SMMU faults and coloured stripes | [display](bringup-notes/display.md) |
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on, which a long enough panel power cycle fixes: the panel now stays off at least a second (to be tested) | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), with occasional hangchecks | [GPU](bringup-notes/gpu.md) |
 | Video encoder and decoder: Venus (IRIS1) | Probes. The firmware refused every decoding session ("insufficient resources"); the driver now declares its buffer counts as stock does (to be tested) | [video codecs](bringup-notes/video-codecs.md) |
@@ -317,11 +317,9 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
     framebuffer's last frame reach the panel, stops autorefresh on every
     interface (disconnecting the panel's TE first), and unstages the
     bootloader's pipes from every mixer;
-  * a fetch that still comes later reads the framebuffer itself: the DT
-    makes it a direct region of the display's IOMMU (`iommu-addresses`),
-    which the MSM driver maps one to one into its address space before
-    attaching it, and keeps its allocations off, as stock maps the splash
-    one to one until its first frame;
+  * a fetch that still comes later faults in the display's IOMMU, which
+    doesn't map the framebuffer (stock maps it one to one until its first
+    frame): the faults and coloured stripes that remain;
   * the panel driver's first prepare goes from the bootloader's panel
     straight into the power sequence, supplies on, after Display Off: held
     in reset while lit, the panel shows white bars.

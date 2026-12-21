@@ -26,7 +26,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | GPU: Adreno 640 | Works (Mesa in userspace), with occasional hangchecks | [GPU](bringup-notes/gpu.md) |
 | Video encoder and decoder: Venus (IRIS1) | Probes. The firmware refused every decoding session ("insufficient resources"); the driver now declares its buffer counts as stock does (to be tested) | [video codecs](bringup-notes/video-codecs.md) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; no Android camera HAL yet | [cameras](bringup-notes/cameras.md) |
-| Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from two of the ADSP's streams (fast and deep buffer). A display's speakers over DisplayPort, as a jack while the display has audio | [audio](bringup-notes/audio.md) |
+| Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from two of the ADSP's streams (fast and deep buffer). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
 | USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug one way; a fix for the other way is to be tested. Four DisplayPort lanes where the adapter carries no USB 3 (untested). The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
 | Battery: SM5705 fuel gauge and charger | Works: level, voltage, current, charge left, stock's charge currents and temperature limits. Untested: fast charging to 15 W (3 A of charge), the charger as a cooling device, and userspace holding the charging off (`charge_behaviour`) or lowering the float voltage, for the AOSP tree's charge limit and ageing compensation | [battery and charging](bringup-notes/battery-and-charging.md) |
@@ -64,6 +64,7 @@ board's configuration, documentation and temporary debugging aids.
 | `drivers/media/platform/qcom/venus/` | SM8150's video encoder and decoder (IRIS1) |
 | `drivers/media/platform/qcom/camss/`, `drivers/media/i2c/s5k4ha.c` | SM8150's camera subsystem (Titan 175), and the S5K4HA and S5K5E9 sensors |
 | `sound/soc/qcom/sm8250.c`, `sound/soc/codecs/cs35l41*`, `cs48l32*` | TDM speakers and Quinary MI2S capture on the SM8250 machine driver (which now takes SM8150); the amplifiers' slot width and brownout controls; the CS48L33 and its microphone supply and bias |
+| `sound/soc/qcom/qdsp6/q6asm.c`, `q6asm-dai.c` | Compressed playback's volume and position, its pause and end while it drains, and the gapless next track's stream |
 | `drivers/net/wireless/ath/ath10k/` | WCN3990-family fixes, posted upstream, and temporary switches to find what crashes the WLAN firmware on a disconnect |
 | `net/qrtr/`, `drivers/soc/qcom/qcom_pd_mapper.c`, `drivers/misc/fastrpc.c` | QRTR announcements, SM8150's sensor protection domain, and FastRPC buffers for SM8150's SLPI |
 | `drivers/soc/qcom/rpmh*.c`, `drivers/regulator/qcom-rpmh-regulator.c` | No RPMh reads on SM8150, where they hang (see [PMICs and regulators](#pmics-and-regulators)) |
@@ -513,11 +514,23 @@ Four speakers, two at each end, each with a Cirrus Logic CS35L41 amplifier
   TDM port, and `qcom,sm8150-sndcard`.
 * The audio DSP services (APR: q6core, q6afe, q6asm, q6adm) are the ADSP's,
   as on SDM845; their buffers use SMMU stream `0x1b21`.
-* The sound card has four of the DSP's streams (front ends), in PCM device
+* The sound card has five of the DSP's streams (front ends), in device
   order: MultiMedia1, the speakers' fast stream; MultiMedia2, the
   microphones; MultiMedia3, DisplayPort; MultiMedia4, the speakers' deep
-  buffer stream. The DSP's router mixes either speaker stream into the TDM
+  buffer stream; MultiMedia5, compressed playback to DisplayPort
+  (`comprC0D4`). The DSP's router mixes either speaker stream into the TDM
   port, as the audio HAL picks.
+* Compressed playback: the DSP decodes MP3, FLAC, WMA, ALAC and APE, as
+  mainline's q6asm-dai has it, for the audio HAL's offload of music to a
+  display. Added here: a volume for each compressed stream
+  (`MultiMediaN Playback Volume`, Q13, 0x2000 for none), which the DSP's
+  default post-processing applies, as Android has no volume to apply to
+  compressed data; the frames played (`pcm_io_frames`), from the DSP's
+  session time; a pause while the stream drains, which lasts as long as
+  the buffered music; the end of a drain with all of the data played
+  already, which no write was left to send; and the gapless next track's
+  stream, open before it plays, which now takes the volume and is closed
+  with the stream.
 * DisplayPort audio: the DSP's DISPLAY_PORT_RX port into the DisplayPort
   controller, as on other Qualcomm boards. The display driver reports a
   line out jack while the display it drives takes audio.

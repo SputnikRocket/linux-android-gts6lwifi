@@ -155,11 +155,66 @@ static inline struct msm_vm_bind_job *to_msm_vm_bind_job(struct drm_sched_job *j
 	return container_of(job, struct msm_vm_bind_job, base);
 }
 
+struct msm_gem_vm_direct {
+	struct list_head link;
+	struct drm_mm_node node;
+};
+
+/*
+ * Keep a kernel managed VM's allocations off the IOMMU's direct regions,
+ * which msm_iommu_new() maps one to one
+ */
+static void msm_gem_vm_reserve_direct(struct msm_gem_vm *vm)
+{
+	struct device *dev = vm->mmu->dev;
+	struct iommu_resv_region *region;
+	struct msm_gem_vm_direct *direct;
+	LIST_HEAD(regions);
+
+	if (!dev || !device_iommu_mapped(dev))
+		return;
+
+	iommu_get_resv_regions(dev, &regions);
+	list_for_each_entry(region, &regions, list) {
+		if (region->type != IOMMU_RESV_DIRECT &&
+		    region->type != IOMMU_RESV_DIRECT_RELAXABLE)
+			continue;
+
+		direct = kzalloc_obj(*direct);
+		if (!direct) {
+			dev_warn(dev, "cannot reserve %pa+%#zx\n", &region->start,
+				 region->length);
+			break;
+		}
+
+		direct->node.start = region->start;
+		direct->node.size = region->length;
+		/* Outside the VM's range, or already reserved: nothing to keep */
+		if (drm_mm_reserve_node(&vm->mm, &direct->node)) {
+			kfree(direct);
+			continue;
+		}
+		list_add(&direct->link, &vm->direct);
+	}
+	iommu_put_resv_regions(dev, &regions);
+}
+
+static void msm_gem_vm_release_direct(struct msm_gem_vm *vm)
+{
+	struct msm_gem_vm_direct *direct, *tmp;
+
+	list_for_each_entry_safe(direct, tmp, &vm->direct, link) {
+		drm_mm_remove_node(&direct->node);
+		kfree(direct);
+	}
+}
+
 static void
 msm_gem_vm_free(struct drm_gpuvm *gpuvm)
 {
 	struct msm_gem_vm *vm = container_of(gpuvm, struct msm_gem_vm, base);
 
+	msm_gem_vm_release_direct(vm);
 	drm_mm_takedown(&vm->mm);
 	if (vm->mmu)
 		vm->mmu->funcs->destroy(vm->mmu);
@@ -866,6 +921,9 @@ msm_gem_vm_create(struct drm_device *drm, struct msm_mmu *mmu, const char *name,
 	vm->managed = managed;
 
 	drm_mm_init(&vm->mm, va_start, va_size);
+	INIT_LIST_HEAD(&vm->direct);
+	if (managed && mmu)
+		msm_gem_vm_reserve_direct(vm);
 
 	/*
 	 * We don't really need vm log for kernel managed VMs, as the kernel

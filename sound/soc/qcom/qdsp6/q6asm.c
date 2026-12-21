@@ -55,6 +55,12 @@
 #define ASM_MEDIA_FMT_APE			0x00012f32
 #define ASM_DATA_CMD_REMOVE_INITIAL_SILENCE	0x00010D67
 #define ASM_DATA_CMD_REMOVE_TRAILING_SILENCE	0x00010D68
+#define ASM_STREAM_POSTPROC_TOPO_ID_DEFAULT	0x00010BE4
+#define ASM_STREAM_CMD_SET_PP_PARAMS_V2		0x00010DA1
+#define ASM_MODULE_ID_VOL_CTRL			0x00010BFE
+#define ASM_PARAM_ID_VOL_CTRL_MASTER_GAIN	0x00010BFF
+#define ASM_SESSION_CMD_GET_SESSIONTIME_V3	0x00010D9D
+#define ASM_SESSION_CMDRSP_GET_SESSIONTIME_V3	0x00010D9E
 
 
 #define ASM_LEGACY_STREAM_SESSION	0
@@ -244,6 +250,34 @@ struct audio_buffer {
 	uint32_t size;		/* size of buffer */
 };
 
+/* A post processing parameter, in band */
+struct asm_stream_cmd_set_pp_params_v2 {
+	u32 data_payload_addr_lsw;
+	u32 data_payload_addr_msw;
+	u32 mem_map_handle;
+	u32 data_payload_size;
+} __packed;
+
+struct asm_stream_param_data_v2 {
+	u32 module_id;
+	u32 param_id;
+	u16 param_size;
+	u16 reserved;
+} __packed;
+
+struct asm_volume_ctrl_master_gain {
+	u16 master_gain;
+	u16 reserved;
+} __packed;
+
+struct asm_session_cmdrsp_get_sessiontime_v3 {
+	u32 status;
+	u32 sessiontime_lsw;
+	u32 sessiontime_msw;
+	u32 absolutetime_lsw;
+	u32 absolutetime_msw;
+} __packed;
+
 struct audio_port_data {
 	struct audio_buffer *buf;
 	uint32_t num_periods;
@@ -277,6 +311,8 @@ struct audio_client {
 	int perf_mode;
 	struct q6asm *q6asm;
 	struct device *dev;
+	/* The last session time the DSP reported, in microseconds */
+	u64 session_time_us;
 };
 
 static inline void q6asm_add_hdr(struct audio_client *ac, struct apr_hdr *hdr,
@@ -642,6 +678,8 @@ static int32_t q6asm_stream_callback(struct apr_device *adev,
 		case ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2:
 		case ASM_DATA_CMD_REMOVE_INITIAL_SILENCE:
 		case ASM_DATA_CMD_REMOVE_TRAILING_SILENCE:
+		case ASM_STREAM_CMD_SET_PP_PARAMS_V2:
+		case ASM_SESSION_CMD_GET_SESSIONTIME_V3:
 			if (result->status != 0) {
 				dev_err(ac->dev,
 					"cmd = 0x%x returned error = 0x%x\n",
@@ -731,6 +769,16 @@ static int32_t q6asm_stream_callback(struct apr_device *adev,
 	case ASM_DATA_EVENT_RENDERED_EOS:
 		client_event = ASM_CLIENT_EVENT_CMD_EOS_DONE;
 		break;
+	case ASM_SESSION_CMDRSP_GET_SESSIONTIME_V3: {
+		const struct asm_session_cmdrsp_get_sessiontime_v3 *time = data->payload;
+
+		ac->session_time_us = (u64)time->sessiontime_msw << 32 |
+				      time->sessiontime_lsw;
+		ac->result.opcode = ASM_SESSION_CMD_GET_SESSIONTIME_V3;
+		ac->result.status = time->status;
+		wake_up(&ac->cmd_wait);
+		goto done;
+	}
 	}
 
 	if (ac->cb)
@@ -946,7 +994,14 @@ int q6asm_open_write(struct audio_client *ac, uint32_t stream_id,
 	/* source endpoint : matrix */
 	open->sink_endpointype = ASM_END_POINT_DEVICE_MATRIX;
 	open->bits_per_sample = bits_per_sample;
-	open->postprocopo_id = ASM_NULL_POPP_TOPOLOGY;
+	/*
+	 * Compressed streams get the default post processing, which has a
+	 * volume control (q6asm_set_volume()): their data can't be scaled
+	 * before it reaches the DSP
+	 */
+	open->postprocopo_id = format == FORMAT_LINEAR_PCM ?
+			       ASM_NULL_POPP_TOPOLOGY :
+			       ASM_STREAM_POSTPROC_TOPO_ID_DEFAULT;
 
 	switch (format) {
 	case SND_AUDIOCODEC_MP3:
@@ -1291,6 +1346,78 @@ int q6asm_stream_media_format_block_ape(struct audio_client *ac,
 	return q6asm_ac_send_cmd_sync(ac, pkt);
 }
 EXPORT_SYMBOL_GPL(q6asm_stream_media_format_block_ape);
+
+/**
+ * q6asm_set_volume() - Set the volume of a compressed playback stream
+ * @ac: audio client pointer
+ * @stream_id: stream id of q6asm session
+ * @gain: linear gain in Q13: 0x2000 is unity
+ *
+ * Sets the master gain of the volume control in the stream's post processing,
+ * which compressed streams have (q6asm_open_write()).
+ *
+ * Return: Will be an negative value on error or zero on success
+ */
+int q6asm_set_volume(struct audio_client *ac, uint32_t stream_id, u16 gain)
+{
+	struct asm_stream_cmd_set_pp_params_v2 *params;
+	struct asm_stream_param_data_v2 *param;
+	struct asm_volume_ctrl_master_gain *vol;
+	struct apr_pkt *pkt;
+	int pkt_size = APR_HDR_SIZE + sizeof(*params) + sizeof(*param) +
+		       sizeof(*vol);
+
+	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+
+	pkt = p;
+	params = p + APR_HDR_SIZE;
+	param = (void *)params + sizeof(*params);
+	vol = (void *)param + sizeof(*param);
+
+	q6asm_add_hdr(ac, &pkt->hdr, pkt_size, true, stream_id);
+	pkt->hdr.opcode = ASM_STREAM_CMD_SET_PP_PARAMS_V2;
+
+	/* In band: no address or memory map */
+	params->data_payload_size = sizeof(*param) + sizeof(*vol);
+	param->module_id = ASM_MODULE_ID_VOL_CTRL;
+	param->param_id = ASM_PARAM_ID_VOL_CTRL_MASTER_GAIN;
+	param->param_size = sizeof(*vol);
+	vol->master_gain = gain;
+
+	return q6asm_ac_send_cmd_sync(ac, pkt);
+}
+EXPORT_SYMBOL_GPL(q6asm_set_volume);
+
+/**
+ * q6asm_get_session_time() - Get how long a session has played
+ * @ac: audio client pointer
+ * @stream_id: stream id of q6asm session
+ * @time_us: the session's time, in microseconds
+ *
+ * The time a playback session has rendered, from its start, its pauses
+ * excluded.
+ *
+ * Return: Will be an negative value on error or zero on success
+ */
+int q6asm_get_session_time(struct audio_client *ac, uint32_t stream_id,
+			   u64 *time_us)
+{
+	struct apr_pkt pkt;
+	int rc;
+
+	q6asm_add_hdr(ac, &pkt.hdr, APR_HDR_SIZE, true, stream_id);
+	pkt.hdr.opcode = ASM_SESSION_CMD_GET_SESSIONTIME_V3;
+
+	rc = q6asm_ac_send_cmd_sync(ac, &pkt);
+	if (rc)
+		return rc;
+
+	*time_us = ac->session_time_us;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(q6asm_get_session_time);
 
 static int q6asm_stream_remove_silence(struct audio_client *ac, uint32_t stream_id,
 				       uint32_t cmd,

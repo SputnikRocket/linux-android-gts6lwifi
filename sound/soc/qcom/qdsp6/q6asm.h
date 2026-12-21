@@ -140,6 +140,9 @@ int q6asm_stream_remove_initial_silence(struct audio_client *ac,
 int q6asm_stream_remove_trailing_silence(struct audio_client *ac,
 					 uint32_t stream_id,
 					 uint32_t trailing_samples);
+int q6asm_set_volume(struct audio_client *ac, uint32_t stream_id, u16 gain);
+int q6asm_get_session_time(struct audio_client *ac, uint32_t stream_id,
+			   u64 *time_us);
 int q6asm_cmd(struct audio_client *ac, uint32_t stream_id,  int cmd);
 int q6asm_cmd_nowait(struct audio_client *ac, uint32_t stream_id,  int cmd);
 int q6asm_get_session_id(struct audio_client *c);

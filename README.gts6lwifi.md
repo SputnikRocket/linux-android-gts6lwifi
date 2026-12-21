@@ -696,8 +696,15 @@ unknown), the camera modules' EEPROMs, and the flash LED (on the SM5705).
   the start of the boot until the host opens it (`/dev/ttyACM0` on Linux).
   adb doesn't work in such a build.
 * **Kernel log on the screen**: `console=tty0` shows the log on the splash
-  until the MSM driver takes over. With `extra_config` set to
+  from early in the boot (simpledrm's first probe, before the I2C devices
+  probe), then on the
+  MSM driver's framebuffer once it takes over, until Android's display
+  starts. With `extra_config` set to
   `CONFIG_DRM_MSM=n CONFIG_SM_DISPCC_8250=n`, nothing replaces the splash.
+* **Panics**: until the MSM driver takes over, a panic (an oops included)
+  draws the last kernel messages on the screen, which fbcon can't then,
+  and the tablet restarts 10 s later. pstore doesn't keep its log over
+  the restart: film the screen while booting a kernel that might crash.
 * **GPU hangs**: the GPU state at a hang is in
   `/sys/class/devcoredump/devcd*/data`.
 * **Serial**: `ttyMSM0` on GPIO 85/86, 115200n8.

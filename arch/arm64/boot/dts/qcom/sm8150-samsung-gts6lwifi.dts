@@ -107,8 +107,12 @@
 		 * The bootloader's splash buffer (cont_splash_mem), used until
 		 * the MSM display driver takes over the panel. The panel is a
 		 * command-mode panel, so updates only show if the bootloader
-		 * leaves the display engine in auto-refresh. The panel's
-		 * supplies stay on while it is used.
+		 * leaves the display engine in auto-refresh. The panel's VDD
+		 * stays on while it is used. Its I/O supply, an RPMh LDO which
+		 * comes up only late in the boot, isn't waited for: the
+		 * kernel's console then shows from early on. The LDO is on
+		 * from the bootloader, and the panel and the touchscreen take
+		 * it as they probe.
 		 */
 		framebuffer: framebuffer@9c400000 {
 			compatible = "simple-framebuffer";
@@ -121,7 +125,6 @@
 			clocks = <&gcc GCC_DISP_HF_AXI_CLK>,
 				 <&gcc GCC_DISP_SF_AXI_CLK>;
 			vdd-supply = <&panel_vdd>;
-			vddio-supply = <&vreg_l14a_1p8>;
 		};
 	};
 

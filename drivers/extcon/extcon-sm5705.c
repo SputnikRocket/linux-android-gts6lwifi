@@ -976,21 +976,29 @@ static void sm5705_muic_unregister_role_sw(void *data)
 }
 
 /* Between a port controller and the USB controller, as the D+/D- lines are */
-static int sm5705_muic_init_role_sw(struct sm5705_muic *muic)
+/*
+ * The USB controller's role switch, which the controller registers as it
+ * probes: before the chip is touched, so that a probe this defers leaves the
+ * chip as it was, with nothing queued
+ */
+static int sm5705_muic_get_usb_sw(struct sm5705_muic *muic)
 {
-	struct usb_role_switch_desc desc = {};
-	struct usb_role_switch *sw;
 	struct device *dev = muic->dev;
-	int ret;
 
 	muic->usb_sw = usb_role_switch_get(dev);
 	if (IS_ERR(muic->usb_sw))
 		return dev_err_probe(dev, PTR_ERR(muic->usb_sw),
 				     "cannot get the USB controller's role switch\n");
-	ret = devm_add_action_or_reset(dev, sm5705_muic_put_usb_sw,
-				       muic->usb_sw);
-	if (ret)
-		return ret;
+
+	return devm_add_action_or_reset(dev, sm5705_muic_put_usb_sw,
+					muic->usb_sw);
+}
+
+static int sm5705_muic_init_role_sw(struct sm5705_muic *muic)
+{
+	struct usb_role_switch_desc desc = {};
+	struct usb_role_switch *sw;
+	struct device *dev = muic->dev;
 
 	desc.fwnode = dev_fwnode(dev);
 	desc.set = sm5705_muic_set_role;
@@ -1059,6 +1067,12 @@ static int sm5705_muic_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
+	if (device_property_present(dev, "usb-role-switch")) {
+		ret = sm5705_muic_get_usb_sw(muic);
+		if (ret)
+			return ret;
+	}
+
 	ret = regmap_read(regmap, SM5705_REG_DEVICE_ID, &id);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to read the device ID\n");
@@ -1101,13 +1115,17 @@ static int sm5705_muic_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(muic->usb),
 				     "failed to register the USB power supply\n");
 
-	/* Cancelled before the power supply goes, and the switch is released */
-	ret = devm_delayed_work_autocancel(dev, &muic->attach_work,
-					   sm5705_muic_attach_work) ?:
+	/*
+	 * Cancelled before the power supply goes, and the switch is released,
+	 * in the order they queue each other: the attach, which may start AFC,
+	 * then the start, which queues AFC's steps
+	 */
+	ret = devm_delayed_work_autocancel(dev, &muic->afc_work,
+					   sm5705_afc_work) ?:
 	      devm_work_autocancel(dev, &muic->afc_start_work,
 				   sm5705_afc_start_work) ?:
-	      devm_delayed_work_autocancel(dev, &muic->afc_work,
-					   sm5705_afc_work);
+	      devm_delayed_work_autocancel(dev, &muic->attach_work,
+					   sm5705_muic_attach_work);
 	if (ret)
 		return ret;
 

@@ -53,6 +53,10 @@
 
 #define S5K3M5_REG_TEST_PATTERN		CCI_REG16(0x0600)
 
+/* The pixel array, as the full resolution mode reads it out */
+#define S5K3M5_PIXEL_ARRAY_WIDTH	4208
+#define S5K3M5_PIXEL_ARRAY_HEIGHT	3120
+
 #define to_s5k3m5(_sd)			container_of(_sd, struct s5k3m5, sd)
 
 static const s64 s5k3m5_link_freq_menu[] = {
@@ -76,6 +80,7 @@ struct s5k3m5_mode {
 	u32 hts;			/* Horizontal timing size */
 	u32 vts;			/* Default vertical timing size */
 	u32 exposure;			/* Default exposure value */
+	struct v4l2_rect crop;		/* Analogue crop in the pixel array */
 
 	const struct s5k3m5_reg_list reg_list;	/* Sensor register setting */
 };
@@ -697,6 +702,12 @@ static const struct s5k3m5_mode s5k3m5_supported_modes[] = {
 		.hts = 4848,
 		.vts = 3314,
 		.exposure = 256,
+		.crop = {
+			.left = 0,
+			.top = 0,
+			.width = 4208,
+			.height = 3120,
+		},
 		.reg_list = {
 			.regs = s5k3m5_4208x3120_30fps_mode,
 			.num_regs = ARRAY_SIZE(s5k3m5_4208x3120_30fps_mode),
@@ -708,6 +719,13 @@ static const struct s5k3m5_mode s5k3m5_supported_modes[] = {
 		.hts = 4928,
 		.vts = 1624,
 		.exposure = 256,
+		/* Rows 384 to 2751, binned 2x2: 376 rows below the full mode's */
+		.crop = {
+			.left = 0,
+			.top = 376,
+			.width = 4208,
+			.height = 2368,
+		},
 		.reg_list = {
 			.regs = s5k3m5_2104x1184_60fps_mode,
 			.num_regs = ARRAY_SIZE(s5k3m5_2104x1184_60fps_mode),
@@ -1048,17 +1066,19 @@ static int s5k3m5_get_selection(struct v4l2_subdev *sd,
 
 	switch (sel->target) {
 	case V4L2_SEL_TGT_CROP:
+		sel->r = s5k3m5->mode->crop;
+		return 0;
+	case V4L2_SEL_TGT_NATIVE_SIZE:
 	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
 		sel->r.left = 0;
 		sel->r.top = 0;
-		sel->r.width = s5k3m5->mode->width;
-		sel->r.height = s5k3m5->mode->width;
+		sel->r.width = S5K3M5_PIXEL_ARRAY_WIDTH;
+		sel->r.height = S5K3M5_PIXEL_ARRAY_HEIGHT;
 		return 0;
 	default:
 		return -EINVAL;
 	}
-
-	return 0;
 }
 
 static int s5k3m5_init_state(struct v4l2_subdev *sd,

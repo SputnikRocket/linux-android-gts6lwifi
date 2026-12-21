@@ -1621,6 +1621,14 @@
 	dai@1 {
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
 	};
+
+	dai@2 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA3>;
+	};
+
+	dai@3 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA4>;
+	};
 };
 
 &qupv3_id_0 {

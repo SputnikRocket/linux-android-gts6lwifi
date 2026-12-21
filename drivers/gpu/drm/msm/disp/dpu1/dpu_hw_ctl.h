@@ -358,8 +358,4 @@ struct dpu_hw_ctl *dpu_hw_ctl_init(struct drm_device *dev,
 				   u32 mixer_count,
 				   const struct dpu_lm_cfg *mixer);
 
-void dpu_hw_ctl_boot_unstage(const struct dpu_ctl_cfg *cfg,
-			     const struct dpu_mdss_cfg *cat,
-			     void __iomem *addr);
-
 #endif /*_DPU_HW_CTL_H */

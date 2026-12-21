@@ -123,7 +123,4 @@ struct dpu_hw_pingpong *dpu_hw_pingpong_init(struct drm_device *dev,
 					     void __iomem *addr,
 					     const struct dpu_mdss_version *mdss_rev);
 
-bool dpu_hw_pingpong_boot_autorefresh(const struct dpu_pingpong_cfg *cfg,
-				      void __iomem *addr, bool stop);
-
 #endif /*_DPU_HW_PINGPONG_H */

@@ -10,7 +10,6 @@
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 
 #include <linux/debugfs.h>
-#include <linux/delay.h>
 #include <linux/dma-buf.h>
 #include <linux/of_irq.h>
 #include <linux/pm_opp.h>
@@ -1136,94 +1135,6 @@ unsigned long dpu_kms_get_clk_rate(struct dpu_kms *dpu_kms, char *clock_name)
 
 #define	DPU_PERF_DEFAULT_MAX_CORE_CLK_RATE	412500000
 
-/* Two frames at 60 Hz */
-#define DPU_BOOT_REFRESH_SETTLE_MS	34
-
-/*
- * A bootloader may leave a command mode panel refreshed from its splash
- * framebuffer (autorefresh), which simpledrm then draws into. Once the
- * DPU's IOMMU address space is attached, those fetches fault, and the panel
- * is sent garbage until the first commit sets the pipes up again. Let the
- * framebuffer's last contents reach the panel, then stop autorefresh and
- * let the transfer in progress end: the panel then holds that frame in its
- * own memory until the driver drives it.
- */
-static bool dpu_kms_boot_autorefresh(struct dpu_kms *dpu_kms, bool stop)
-{
-	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
-	bool on = false;
-	unsigned int i;
-
-	if (cat->mdss_ver->core_major_ver >= 5) {
-		for (i = 0; i < cat->intf_count; i++)
-			on |= dpu_hw_intf_boot_autorefresh(&cat->intf[i],
-							   dpu_kms->mmio, stop);
-	} else {
-		for (i = 0; i < cat->pingpong_count; i++)
-			on |= dpu_hw_pingpong_boot_autorefresh(&cat->pingpong[i],
-							       dpu_kms->mmio, stop);
-	}
-
-	return on;
-}
-
-/*
- * Log the pipes a bootloader left fetching, to compare with the splash
- * framebuffer the firmware described (register offsets as dpu_hw_sspp.c's)
- */
-static void dpu_kms_log_boot_pipes(struct dpu_kms *dpu_kms)
-{
-	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
-	unsigned int i;
-
-	for (i = 0; i < cat->sspp_count; i++) {
-		void __iomem *base = dpu_kms->mmio + cat->sspp[i].base;
-		u32 addr = readl_relaxed(base + 0x14);		/* SSPP_SRC0_ADDR */
-		u32 src_size = readl_relaxed(base + 0x00);	/* SSPP_SRC_SIZE */
-		u32 src_xy = readl_relaxed(base + 0x08);	/* SSPP_SRC_XY */
-		u32 out_size = readl_relaxed(base + 0x0c);	/* SSPP_OUT_SIZE */
-		u32 out_xy = readl_relaxed(base + 0x10);	/* SSPP_OUT_XY */
-		u32 stride = readl_relaxed(base + 0x24);	/* SSPP_SRC_YSTRIDE0 */
-		u32 format = readl_relaxed(base + 0x30);	/* SSPP_SRC_FORMAT */
-		u32 unpack = readl_relaxed(base + 0x34);	/* SSPP_SRC_UNPACK_PATTERN */
-
-		if (!addr)
-			continue;
-
-		drm_dbg_kms(dpu_kms->dev,
-			    "bootloader's %s: addr %#x src %ux%u+%u+%u out %ux%u+%u+%u stride %u format %#x unpack %#x\n",
-			    cat->sspp[i].name, addr,
-			    src_size & 0xffff, src_size >> 16, src_xy & 0xffff, src_xy >> 16,
-			    out_size & 0xffff, out_size >> 16, out_xy & 0xffff, out_xy >> 16,
-			    stride & 0xffff, format, unpack);
-	}
-}
-
-static void dpu_kms_stop_boot_autorefresh(struct dpu_kms *dpu_kms)
-{
-	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
-	unsigned int i;
-
-	dpu_kms_log_boot_pipes(dpu_kms);
-
-	if (!dpu_kms_boot_autorefresh(dpu_kms, false))
-		return;
-
-	msleep(DPU_BOOT_REFRESH_SETTLE_MS);
-	dpu_kms_boot_autorefresh(dpu_kms, true);
-	msleep(DPU_BOOT_REFRESH_SETTLE_MS);
-
-	/*
-	 * A frame can still start later, and would then fetch the framebuffer
-	 * through the new address space, fault, and send the panel garbage:
-	 * leave nothing staged for it to fetch.
-	 */
-	for (i = 0; i < cat->ctl_count; i++)
-		dpu_hw_ctl_boot_unstage(&cat->ctl[i], cat, dpu_kms->mmio);
-
-	drm_info(dpu_kms->dev, "stopped the bootloader's autorefresh\n");
-}
-
 static int dpu_kms_hw_init(struct msm_kms *kms)
 {
 	struct dpu_kms *dpu_kms;
@@ -1262,9 +1173,6 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
 		rc = -EINVAL;
 		goto err_pm_put;
 	}
-
-	/* Before the IOMMU address space replaces the bootloader's */
-	dpu_kms_stop_boot_autorefresh(dpu_kms);
 
 	/*
 	 * Now we need to read the HW catalog and initialize resources such as

@@ -284,31 +284,6 @@ static int dpu_hw_pp_setup_dsc(struct dpu_hw_pingpong *pp)
 }
 
 /**
- * dpu_hw_pingpong_boot_autorefresh() - Check for, or stop, a bootloader's autorefresh
- * @cfg:  the pingpong block's catalog entry
- * @addr: mapped register io address of MDP
- * @stop: stop it if it is on
- *
- * For use before the block is set up, while a bootloader may still be
- * refreshing a command mode panel from its splash framebuffer.
- *
- * Return: true if autorefresh was on.
- */
-bool dpu_hw_pingpong_boot_autorefresh(const struct dpu_pingpong_cfg *cfg,
-				      void __iomem *addr, bool stop)
-{
-	void __iomem *reg = addr + cfg->base + PP_AUTOREFRESH_CONFIG;
-
-	if (!(readl_relaxed(reg) & BIT(31)))
-		return false;
-
-	if (stop)
-		writel_relaxed(0, reg);
-
-	return true;
-}
-
-/**
  * dpu_hw_pingpong_init() - initializes the pingpong driver for the passed
  * pingpong catalog entry.
  * @dev:  Corresponding device for devres management

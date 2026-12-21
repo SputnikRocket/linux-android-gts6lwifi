@@ -21,10 +21,10 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 |---|---|---|
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works | [platform](bringup-notes/platform.md), [power and thermal](bringup-notes/power-and-thermal.md) |
 | Storage: UFS, microSD | Works, with the UFS controller's inline crypto engine (ICE) for Android's file encryption | [storage](bringup-notes/storage.md) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). No white bars at boot. A fix for faults and stripes in the handover from the bootloader is to be tested | [display](bringup-notes/display.md) |
-| Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it senses nothing until the screen has been off and on: under investigation | [touchscreen](bringup-notes/touchscreen.md) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). No white bars at boot. The bootloader's splash buffer is mapped one to one in the display's IOMMU, as stock maps it, against the faults and stripes in the handover (to be tested) | [display](bringup-notes/display.md) |
+| Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on, which a long enough panel power cycle fixes: the panel now stays off at least a second (to be tested) | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), with occasional hangchecks | [GPU](bringup-notes/gpu.md) |
-| Video encoder and decoder: Venus (IRIS1) | Probes; Android's use of it is to be tested | [video codecs](bringup-notes/video-codecs.md) |
+| Video encoder and decoder: Venus (IRIS1) | Probes. The firmware refused every decoding session ("insufficient resources"); the driver now declares its buffer counts as stock does (to be tested) | [video codecs](bringup-notes/video-codecs.md) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; no Android camera HAL yet | [cameras](bringup-notes/cameras.md) |
 | Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from two of the ADSP's streams (fast and deep buffer). A display's speakers over DisplayPort, as a jack while the display has audio | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
@@ -309,8 +309,12 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
   * the DPU driver, before attaching its IOMMU address space, lets the
     framebuffer's last frame reach the panel, stops autorefresh on every
     interface (disconnecting the panel's TE first), and unstages the
-    bootloader's pipes from every mixer, so that no later frame fetches
-    from the framebuffer through the new address space;
+    bootloader's pipes from every mixer;
+  * a fetch that still comes later reads the framebuffer itself: the DT
+    makes it a direct region of the display's IOMMU (`iommu-addresses`),
+    which the MSM driver maps one to one into its address space before
+    attaching it, and keeps its allocations off, as stock maps the splash
+    one to one until its first frame;
   * the panel driver's first prepare goes from the bootloader's panel
     straight into the power sequence, supplies on, after Display Off: held
     in reset while lit, the panel shows white bars.
@@ -360,10 +364,12 @@ driver starts it again, as stock does; it powers it off at shutdown. When
 the panel goes off and on while the controller scans, the driver starts the
 controller again.
 
-Known issue: after most boots, the controller senses nothing until the
-screen has been off and on, though it answers every command and its log is
-the same as on a good boot. A temporary `diag` module parameter runs single
-steps against the running controller to narrow it down (see
+After most boots the controller sensed nothing, though it answered every
+command, until the screen had been off and on: a power cycle of the panel
+of 0.75 s or more brings it back, the 0.4 s one as Android starts its
+display doesn't. The panel driver keeps the panel off at least a second.
+The temporary `diag` module parameter, which runs single steps against the
+running controller, stays until this is confirmed (see
 [Debugging](#debugging)).
 
 ### Remote processors
@@ -568,9 +574,16 @@ Stock's resources, from its `sm8150-vidc.dtsi`: the core clock's rates
 (240 to 533 MHz on MMCX), the SMMU stream (0x2300, mask 0x60), the content
 protected regions, the maximum load (1920x1088 at 480 frames per second).
 The firmware (PAS ID 9) is Samsung-signed, `venus.mdt` from the firmware
-partition, loaded into stock's region. The decoder returns the format set
-for its CAPTURE queue before the stream's header is parsed, as the V4L2
-decoder interface allows (Android's V4L2 Codec2 decoder asks then).
+partition, loaded into stock's region; it names itself
+`VIDEO.IR.1.2-00065`, which the driver now reads. The decoder returns the
+format set for its CAPTURE queue before the stream's header is parsed, as
+the V4L2 decoder interface allows (Android's V4L2 Codec2 decoder asks then).
+
+The firmware answered every decoding session with "insufficient resources"
+right after it started. Stock's driver declares to it, for each buffer
+type, the firmware's own minimum as the buffers the host keeps, and the
+decoded picture buffers at that minimum; the Venus driver declared 32 of
+each. On IRIS1 it now declares them as stock does (to be tested).
 
 While devices still wait for a driver, the clock and power domain
 controllers keep the bootloader's state (`sync_state() pending`), and the

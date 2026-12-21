@@ -732,34 +732,6 @@ static const struct msm_mmu_funcs funcs = {
 		.set_stall = msm_iommu_set_stall,
 };
 
-/*
- * Map the device's direct regions one to one, as the IOMMU core does for a
- * default domain: memory the firmware left the device using, such as a
- * bootloader's framebuffer, which the display may still be fetching from
- * as the domain is attached.
- */
-static int msm_iommu_map_direct(struct iommu_domain *domain, struct device *dev)
-{
-	struct iommu_resv_region *region;
-	LIST_HEAD(regions);
-	int ret = 0;
-
-	iommu_get_resv_regions(dev, &regions);
-	list_for_each_entry(region, &regions, list) {
-		if (region->type != IOMMU_RESV_DIRECT &&
-		    region->type != IOMMU_RESV_DIRECT_RELAXABLE)
-			continue;
-
-		ret = iommu_map(domain, region->start, region->start,
-				region->length, region->prot, GFP_KERNEL);
-		if (ret)
-			break;
-	}
-	iommu_put_resv_regions(dev, &regions);
-
-	return ret;
-}
-
 struct msm_mmu *msm_iommu_new(struct device *dev, unsigned long quirks)
 {
 	struct iommu_domain *domain;
@@ -799,9 +771,7 @@ struct msm_mmu *msm_iommu_new(struct device *dev, unsigned long quirks)
 		}
 	}
 
-	ret = msm_iommu_map_direct(iommu->domain, dev);
-	if (!ret)
-		ret = iommu_attach_device(iommu->domain, dev);
+	ret = iommu_attach_device(iommu->domain, dev);
 	if (ret) {
 		iommu_domain_free(domain);
 		kfree(iommu);

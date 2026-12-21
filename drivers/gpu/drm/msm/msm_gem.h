@@ -107,12 +107,6 @@ struct msm_gem_vm {
 	 */
 	struct drm_mm mm;
 
-	/**
-	 * @direct: The nodes of @mm reserved for the IOMMU's direct regions,
-	 * which msm_iommu_new() maps one to one
-	 */
-	struct list_head direct;
-
 	/** @mmu: The mmu object which manages the pgtables */
 	struct msm_mmu *mmu;
 

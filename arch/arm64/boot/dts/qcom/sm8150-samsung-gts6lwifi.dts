@@ -447,6 +447,14 @@
 			};
 		};
 
+		mm5-dai-link {
+			link-name = "MultiMedia5";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA5>;
+			};
+		};
+
 		/*
 		 * The four speakers, two at each end, on one TDM slot each in
 		 * the order of their amplifiers here, as on stock: front
@@ -1628,6 +1636,13 @@
 
 	dai@3 {
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA4>;
+	};
+
+	/* Compressed playback, decoded by the DSP, for an external display */
+	dai@4 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA5>;
+		direction = <Q6ASM_DAI_RX>;
+		is-compress-dai;
 	};
 };
 

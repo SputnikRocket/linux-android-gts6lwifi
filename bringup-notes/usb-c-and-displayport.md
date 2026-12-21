@@ -4,9 +4,9 @@ The SM5705's MUIC connects USB's data lines and detects the port type; the
 S2MM005 runs Type-C and PD, and its driver sets the roles, the orientation,
 the PTN36502 redriver and the QMP PHY, turns VBUS on as a source, and handles
 DisplayPort alternate mode, on four lanes where the pin assignment has no USB
-3. Tested: sink, host and USB 3 both ways, DisplayPort with the plug one way;
-the other way has a fix waiting to be tested. It reports the PD contract, and
-asks a PD charger for up to 9 V and 15 W.
+3. Tested: sink, host and USB 3 both ways, DisplayPort with the plug both
+ways. It sets the sink capabilities as stock does, reports the PD contract,
+and asks a PD charger for up to 9 V and 15 W.
 
 See also: the AOSP tree's bringup-notes/usb-c-and-displayport.md, for the other tree's side, where it has one.
 
@@ -224,3 +224,11 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-20 `c6d9531cf` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Audio over DisplayPort**
   An external display on the USB-C port played no sound: the sound card had no
   link to the DisplayPort controller's audio.
+
+- 2026-12-20 `76086f543` **usb: typec: s2mm005: Set the sink capabilities as Samsung's driver does**
+  With a USB PD charger, the chip waits for the source's capabilities (PD
+  state 17) and then falls into error recovery (29): no contract, 5 V at the
+  Type-C current. Samsung's driver rewrites the sink capabilities the chip
+  gives a source at each boot for this tablet: one data object fewer, with the
+  third a variable supply of 5 to 9 V at up to 2 A. Do the same at probe, and
+  log the result.

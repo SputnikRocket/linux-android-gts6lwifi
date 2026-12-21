@@ -2,8 +2,11 @@
 
 Venus (IRIS1) gets SM8150 support in upstream's driver, with stock's clock
 rates and limits, built as modules that load their firmware from the vendor
-partition. Android's V4L2 codecs look for Venus among /dev/video0 to 9, so the
-camera subsystem is a module loaded after Venus.
+partition. Its firmware refused every decoding session ("insufficient
+resources"); the driver now declares its buffer counts as stock does, and
+reads the firmware's version (to be tested). Android's V4L2 codecs look for
+Venus among /dev/video0 to 9, so the camera subsystem is a module loaded after
+Venus.
 
 See also: the AOSP tree's bringup-notes/video-codecs.md, for the other tree's side, where it has one.
 
@@ -94,3 +97,14 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   driver prints its firmware's messages, which say why it refuses a session,
   as debug messages: the decoders failed with "session error 1009" and nothing
   else.
+
+- 2026-12-20 `b47cbaccf` **media: venus: Read the version of IRIS firmware**
+  The firmware for SM8150's IRIS1 names itself "14:VIDEO.IR.1.2-00065-PROD-4",
+  which none of the known patterns matches: the driver logs "error reading F/W
+  version" and checks every feature against version 0.0.0. Read it as the
+  others.
+
+- 2026-12-20 `3b06a69e9` **media: venus: Declare buffer counts on IRIS1 as Qualcomm's driver does**
+  On SM8150 (IRIS1, HFI 4XX), the firmware answers every decoding session with
+  a session error, HFI_ERR_SESSION_INSUFFICIENT_RESOURCES, right after the
+  session starts and before any bitstream is queued.

@@ -9,7 +9,8 @@ at run time), and a manual sunlight boost. The DPU takes over from the
 bootloader's splash: the display clock is left running at registration, and
 the bootloader's refresh is stopped and its pipes unstaged before the IOMMU
 attaches. The white bars at boot are gone. The SMMU faults and rainbow stripes
-that came with that handover have a fix waiting to be tested. DisplayPort out
+that came with that handover remained: the splash buffer is now mapped one to
+one in the display's IOMMU, as stock maps it (to be tested). DisplayPort out
 is under USB-C.
 
 See also: the AOSP tree's bringup-notes/display.md, for the other tree's side, where it has one.
@@ -461,3 +462,26 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   levels above 255, which Android's display manager uses in bright light with
   automatic brightness on. With it off, outdoors, the panel stayed at 360
   nits.
+
+- 2026-12-20 `aab151fca` **drm/panel: samsung-amsa05rb06: Stay off at least a second**
+  After most boots the touchscreen senses nothing, interrupts or events, until
+  the screen has been off and on. Android starts its display at about 12 s
+  into the boot, and the panel is then off for 0.4 s or less, which doesn't
+  help; a screen off and on of 0.75 s or more always does, even with the
+  touchscreen controller left in its low power mode meanwhile. The controller
+  senses through the panel, and the panel's power cycle is what it needs.
+
+- 2026-12-21 `4854e744f` **drm/msm: Map the IOMMU's direct regions into the display's address space**
+  A bootloader may leave the display fetching from its splash framebuffer when
+  the DPU's IOMMU domain is attached. The domain doesn't map that memory: the
+  fetches still in flight fault ("Unhandled context fault"), and the panel
+  shows garbage, as on the Galaxy Tab S6 (SM8150), where ten context faults
+  and a screen of coloured stripes follow every boot about 40 ms after the
+  driver stops the bootloader's refresh. Qualcomm's driver maps the splash
+  memory one to one before the domain takes effect.
+
+- 2026-12-21 `68ee19b19` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Map the splash buffer for the display**
+  The display may still fetch from the bootloader's splash buffer as its IOMMU
+  domain is attached, which then faults and shows coloured stripes. Describe
+  the buffer as the display subsystem's memory region, mapped one to one in
+  its IOMMU, as stock maps it.

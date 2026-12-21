@@ -335,14 +335,8 @@
 			no-map;
 		};
 
-		/*
-		 * The bootloader's splash buffer, which the display may still
-		 * fetch from as its IOMMU domain is attached: mapped one to
-		 * one there, as stock maps it
-		 */
 		cont_splash_mem: memory@9c400000 {
 			reg = <0x0 0x9c400000 0x0 0x2000000>;
-			iommu-addresses = <&mdss 0x0 0x9c400000 0x0 0x2000000>;
 			no-map;
 		};
 
@@ -1402,8 +1396,6 @@
 };
 
 &mdss {
-	memory-region = <&cont_splash_mem>;
-
 	status = "okay";
 };
 

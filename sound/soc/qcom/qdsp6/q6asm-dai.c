@@ -70,6 +70,8 @@ struct q6asm_dai_rtd {
 	uint16_t source; /* Encoding source bit mask */
 	struct audio_client *audio_client;
 	uint32_t next_track_stream_id;
+	/* The next track's stream, open and waiting for this one to end */
+	u32 gapless_stream_id;
 	bool next_track;
 	uint32_t stream_id;
 	uint16_t session_id;
@@ -565,6 +567,7 @@ static void compress_event_handler(uint32_t opcode, uint32_t token,
 				 * toggling this between 1 and 2.
 				 */
 				prtd->stream_id = (prtd->stream_id == 1 ? 2 : 1);
+				prtd->gapless_stream_id = 0;
 			}
 
 			snd_compr_drain_notify(prtd->cstream);
@@ -703,6 +706,11 @@ static int q6asm_dai_compr_free(struct snd_soc_component *component,
 			if (prtd->next_track_stream_id) {
 				q6asm_cmd(prtd->audio_client,
 					  prtd->next_track_stream_id,
+					  CMD_CLOSE);
+			}
+			if (prtd->gapless_stream_id) {
+				q6asm_cmd(prtd->audio_client,
+					  prtd->gapless_stream_id,
 					  CMD_CLOSE);
 			}
 
@@ -1025,6 +1033,9 @@ static int q6asm_dai_compr_set_metadata(struct snd_soc_component *component,
 				return ret;
 			}
 
+			scoped_guard(spinlock_irqsave, &prtd->lock)
+				prtd->gapless_stream_id = prtd->next_track_stream_id;
+
 			q6asm_dai_compr_set_volume(component, prtd,
 						   prtd->next_track_stream_id);
 
@@ -1149,8 +1160,9 @@ static int q6asm_dai_volume_put(struct snd_kcontrol *kcontrol,
 	struct q6asm_dai_data *pdata = snd_soc_component_get_drvdata(component);
 	long volume = ucontrol->value.integer.value[0];
 	int id = kcontrol->private_value;
+	u32 stream_ids[2] = {};
 	struct q6asm_dai_rtd *prtd;
-	int ret;
+	int i, ret;
 
 	if (volume < 0 || volume > Q6ASM_DAI_VOLUME_MAX)
 		return -EINVAL;
@@ -1162,8 +1174,17 @@ static int q6asm_dai_volume_put(struct snd_kcontrol *kcontrol,
 	pdata->volume[id] = volume;
 
 	prtd = pdata->compr[id];
-	if (prtd && prtd->state == Q6ASM_STREAM_RUNNING) {
-		ret = q6asm_set_volume(prtd->audio_client, prtd->stream_id, volume);
+	if (!prtd || prtd->state != Q6ASM_STREAM_RUNNING)
+		return 1;
+
+	/* The stream playing, and the next track's, set to play after it */
+	scoped_guard(spinlock_irqsave, &prtd->lock) {
+		stream_ids[0] = prtd->stream_id;
+		stream_ids[1] = prtd->gapless_stream_id;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(stream_ids) && stream_ids[i]; i++) {
+		ret = q6asm_set_volume(prtd->audio_client, stream_ids[i], volume);
 		if (ret)
 			dev_warn(component->dev, "cannot set the volume: %d\n", ret);
 	}

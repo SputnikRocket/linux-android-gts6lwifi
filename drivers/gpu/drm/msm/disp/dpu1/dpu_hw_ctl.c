@@ -787,6 +787,39 @@ static void dpu_hw_ctl_set_active_lms(struct dpu_hw_ctl *ctx,
 }
 
 /**
+ * dpu_hw_ctl_boot_unstage() - Unstage a bootloader's pipes
+ * @cfg:  the control path's catalog entry
+ * @cat:  the catalog, for the layer mixers
+ * @addr: mapped register io address of MDP
+ *
+ * For use before the control path is set up, while a bootloader's pipes may
+ * still be staged on the mixers: with none staged, a frame that starts from
+ * then on fetches nothing, so not from the bootloader's framebuffer once the
+ * IOMMU address space no longer maps it. The mixers then output their
+ * border colour, black.
+ */
+void dpu_hw_ctl_boot_unstage(const struct dpu_ctl_cfg *cfg,
+			     const struct dpu_mdss_cfg *cat,
+			     void __iomem *addr)
+{
+	void __iomem *base = addr + cfg->base;
+	struct dpu_hw_ctl ctx = { .pending_flush_mask = CTL_FLUSH_MASK_CTL };
+	unsigned int i;
+
+	for (i = 0; i < cat->mixer_count; i++) {
+		enum dpu_lm lm = cat->mixer[i].id;
+
+		writel_relaxed(0, base + CTL_LAYER(lm));
+		writel_relaxed(0, base + CTL_LAYER_EXT(lm));
+		writel_relaxed(0, base + CTL_LAYER_EXT2(lm));
+		writel_relaxed(0, base + CTL_LAYER_EXT3(lm));
+		dpu_hw_ctl_update_pending_flush_mixer(&ctx, lm);
+	}
+
+	writel(ctx.pending_flush_mask, base + CTL_FLUSH);
+}
+
+/**
  * dpu_hw_ctl_init() - Initializes the ctl_path hw driver object.
  * Should be called before accessing any ctl_path register.
  * @dev:  Corresponding device for devres management

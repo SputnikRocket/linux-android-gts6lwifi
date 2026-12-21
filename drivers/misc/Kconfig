@@ -405,21 +405,6 @@ config GTS6LWIFI_DIAG
 
 	  The log buffer needs sec_log= on the command line. If unsure, say N.
 
-config GTS6LWIFI_DISPLAY_INIT
-	bool "Samsung Galaxy Tab S6 (gts6lwifi) early display setup"
-	depends on ARM64 && OF && COMMON_CLK && PM_GENERIC_DOMAINS
-	depends on DRM=y && REGULATOR && GPIOLIB && INTERCONNECT
-	select DRM_MIPI_DSI
-	help
-	  Set the display of the Galaxy Tab S6 Wi-Fi (SM-T860) up again early
-	  in the boot, from the state the bootloader leaves it in, and show the
-	  kernel's console on it through simpledrm. For the MSM display driver
-	  as a module: the display is switched off and handed over as that
-	  driver binds.
-
-	  gts6lwifi_display_init.keep=1 on the command line leaves the display
-	  as the bootloader set it up. If unsure, say N.
-
 config SRAM
 	bool "Generic on-chip SRAM driver"
 	depends on HAS_IOMEM

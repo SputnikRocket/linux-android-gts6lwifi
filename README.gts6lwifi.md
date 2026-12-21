@@ -268,6 +268,12 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
   PHY once configured, and reports the hot plug to the display driver.
   The DisplayPort controller has four lanes; the QMP PHY tells it when the
   pin assignment routes two (D, alongside USB 3), so it trains only those.
+  The sink's IRQ_HPD, in an Attention, reaches the display driver as
+  another "connected", which it handles as an IRQ_HPD (the sink's
+  requests, the link's status), as stock does. On a detach the redriver
+  goes off at once, but the PHY keeps its mode until the next attach: the
+  display engine drives it until userspace turns the display off, and
+  stock waits for that before USB takes the PHY back.
   The AUX switch (GPIO 66, enable, active low; GPIO 67, select) stays
   straight through and on: the redriver crosses AUX over itself.
 * The display driver waits for the DisplayPort output's bridges, so the

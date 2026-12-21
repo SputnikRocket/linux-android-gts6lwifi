@@ -666,6 +666,8 @@ static int q6asm_dai_compr_open(struct snd_soc_component *component,
 		prtd->phys = prtd->dma_buffer.addr | (pdata->sid << 32);
 
 	snd_compr_set_runtime_buffer(stream, &prtd->dma_buffer);
+	/* The DSP pauses a stream as it plays its last data too */
+	snd_compr_use_pause_in_draining(stream);
 	spin_lock_init(&prtd->lock);
 	runtime->private_data = prtd;
 
@@ -1071,7 +1073,16 @@ static int q6asm_dai_compr_trigger(struct snd_soc_component *component,
 		break;
 	case SND_COMPR_TRIGGER_DRAIN:
 	case SND_COMPR_TRIGGER_PARTIAL_DRAIN:
-		prtd->notify_on_drain = true;
+		scoped_guard(spinlock_irqsave, &prtd->lock) {
+			prtd->notify_on_drain = true;
+			/*
+			 * A completed write sends the end of the stream: with
+			 * all of the data played already, none is left to.
+			 */
+			if (prtd->copied_total == prtd->bytes_received)
+				ret = q6asm_cmd_nowait(prtd->audio_client,
+						       prtd->stream_id, CMD_EOS);
+		}
 		break;
 	default:
 		ret = -EINVAL;

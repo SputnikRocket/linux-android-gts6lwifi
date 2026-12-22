@@ -498,6 +498,66 @@ void venus_helper_get_ts_metadata(struct venus_inst *inst, u64 timestamp_us,
 }
 EXPORT_SYMBOL_GPL(venus_helper_get_ts_metadata);
 
+/* A buffer larger than this has more than parameter sets */
+#define PARAM_SETS_MAX_SIZE	SZ_4K
+
+/*
+ * Whether a buffer of an H.264 or HEVC stream (Annex B) has parameter sets
+ * only, and no picture.
+ */
+static bool has_only_param_sets(struct venus_inst *inst, struct vb2_buffer *vb)
+{
+	const bool hevc = inst->hfi_codec == HFI_VIDEO_CODEC_HEVC;
+	unsigned int len = vb2_get_plane_payload(vb, 0);
+	unsigned int i = vb->planes[0].data_offset;
+	bool found = false;
+	const u8 *data;
+
+	if (!hevc && inst->hfi_codec != HFI_VIDEO_CODEC_H264)
+		return false;
+
+	if (len > PARAM_SETS_MAX_SIZE || len > vb2_plane_size(vb, 0))
+		return false;
+
+	data = vb2_plane_vaddr(vb, 0);
+	if (!data)
+		return false;
+
+	for (; i + 3 < len; i++) {
+		if (data[i] || data[i + 1] || data[i + 2] != 1)
+			continue;
+
+		i += 3;
+		switch (hevc ? data[i] >> 1 & 0x3f : data[i] & 0x1f) {
+		case 7:		/* H.264: SPS, PPS, SPS extension, subset SPS */
+		case 8:
+		case 13:
+		case 15:
+			if (hevc)
+				return false;
+			found = true;
+			break;
+		case 32:	/* HEVC: VPS, SPS, PPS */
+		case 33:
+		case 34:
+			found = true;
+			break;
+		case 6:		/* H.264: SEI, access unit delimiter */
+		case 9:
+			if (hevc)
+				return false;
+			break;
+		case 35:	/* HEVC: access unit delimiter, SEI */
+		case 39:
+			break;
+		default:
+			return false;
+		}
+	}
+
+	return found;
+}
+
 static int
 session_process_buf(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 {
@@ -522,8 +582,17 @@ session_process_buf(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 		if (vbuf->flags & V4L2_BUF_FLAG_LAST || !fdata.filled_len)
 			fdata.flags |= HFI_BUFFERFLAG_EOS;
 
-		if (inst->session_type == VIDC_SESSION_TYPE_DEC)
+		if (inst->session_type == VIDC_SESSION_TYPE_DEC) {
+			/*
+			 * Else the firmware takes it for a picture without
+			 * slices, and waits for a capture buffer to return
+			 * for it, before it has announced their size.
+			 */
+			if (has_only_param_sets(inst, vb))
+				fdata.flags |= HFI_BUFFERFLAG_CODECCONFIG;
+
 			put_ts_metadata(inst, vbuf);
+		}
 
 		venus_pm_load_scale(inst);
 	} else if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {

@@ -337,12 +337,22 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 
 	q = v4l2_m2m_get_vq(inst->m2m_ctx, f->type);
 
-	if (vb2_is_busy(q))
-		return -EBUSY;
-
 	orig_pixmp = *pixmp;
 
 	fmt = vdec_try_fmt_common(inst, f);
+
+	/*
+	 * After a source change, clients may set the capture format they were
+	 * told, before they free the buffers of the last: there is nothing to
+	 * change, and the crop rectangle is the stream's.
+	 */
+	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE && inst->reconfig &&
+	    fmt == inst->fmt_cap && pixmp->width == inst->width &&
+	    pixmp->height == inst->height)
+		return 0;
+
+	if (vb2_is_busy(q))
+		return -EBUSY;
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		pixfmt_out = pixmp->pixelformat;

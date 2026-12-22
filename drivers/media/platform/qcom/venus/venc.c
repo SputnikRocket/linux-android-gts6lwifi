@@ -526,6 +526,8 @@ static int venc_subscribe_event(struct v4l2_fh *fh,
 	}
 }
 
+static int venc_pm_get_put(struct venus_inst *inst);
+
 static int
 venc_encoder_cmd(struct file *file, void *fh, struct v4l2_encoder_cmd *cmd)
 {
@@ -536,6 +538,8 @@ venc_encoder_cmd(struct file *file, void *fh, struct v4l2_encoder_cmd *cmd)
 	ret = v4l2_m2m_ioctl_try_encoder_cmd(file, fh, cmd);
 	if (ret)
 		return ret;
+
+	venc_pm_get_put(inst);
 
 	mutex_lock(&inst->lock);
 
@@ -1353,6 +1357,24 @@ error:
 	return ret;
 }
 
+static void venc_stop_streaming(struct vb2_queue *q)
+{
+	struct venus_inst *inst = vb2_get_drv_priv(q);
+	int ret;
+
+	/*
+	 * A while after the last frame, the device suspends, and the firmware
+	 * reads the commands to stop only once it is resumed. The buffers it
+	 * works with would be gone by then.
+	 */
+	ret = venc_pm_get(inst);
+
+	venus_helper_vb2_stop_streaming(q);
+
+	if (!ret)
+		venc_pm_put(inst, false);
+}
+
 static void venc_vb2_buf_queue(struct vb2_buffer *vb)
 {
 	struct venus_inst *inst = vb2_get_drv_priv(vb->vb2_queue);
@@ -1382,7 +1404,7 @@ static const struct vb2_ops venc_vb2_ops = {
 	.buf_prepare = venus_helper_vb2_buf_prepare,
 	.buf_finish = venus_helper_vb2_buf_finish,
 	.start_streaming = venc_start_streaming,
-	.stop_streaming = venus_helper_vb2_stop_streaming,
+	.stop_streaming = venc_stop_streaming,
 	.buf_queue = venc_vb2_buf_queue,
 };
 

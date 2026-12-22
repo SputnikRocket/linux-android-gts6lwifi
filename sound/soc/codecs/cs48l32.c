@@ -3883,7 +3883,12 @@ static int cs48l32_runtime_suspend(struct device *dev)
 	return 0;
 }
 
+/*
+ * Without callbacks for the system's sleep, the PM core would take the codec
+ * for active after it, with vdd-d still off
+ */
 static const struct dev_pm_ops cs48l32_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
 	RUNTIME_PM_OPS(cs48l32_runtime_suspend, cs48l32_runtime_resume, NULL)
 };
 

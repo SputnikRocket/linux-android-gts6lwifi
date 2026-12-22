@@ -874,9 +874,22 @@ static int dpu_plane_atomic_check_nosspp(struct drm_plane *plane,
 	return 0;
 }
 
+/* Whether a source is to be split over two SSPPs, though one can fetch it */
+static bool dpu_plane_is_wide(const struct dpu_caps *caps,
+			      const struct msm_format *fmt,
+			      const struct drm_rect *src)
+{
+	if (!caps->split_linewidth || drm_rect_width(src) <= caps->split_linewidth)
+		return false;
+
+	/* The right half of YUV has to start with a whole chroma sample */
+	return !MSM_FORMAT_IS_YUV(fmt) || !(((src->x1 + src->x2) >> 1) & 1);
+}
+
 static int dpu_plane_split(struct drm_plane *plane,
 			   struct drm_plane_state *new_plane_state,
-			   const struct drm_crtc_state *crtc_state)
+			   const struct drm_crtc_state *crtc_state,
+			   bool split_wide)
 {
 	struct dpu_plane *pdpu = to_dpu_plane(plane);
 	struct dpu_kms *kms = _dpu_plane_get_kms(&pdpu->base);
@@ -956,7 +969,11 @@ static int dpu_plane_split(struct drm_plane *plane,
 
 		/* Split wide rect into 2 rect */
 		if ((drm_rect_width(&pipe_cfg->src_rect) > max_linewidth) ||
-		     _dpu_plane_calc_clk(mode, pipe_cfg) > max_mdp_clk_rate) {
+		     _dpu_plane_calc_clk(mode, pipe_cfg) > max_mdp_clk_rate ||
+		     (split_wide &&
+		      dpu_plane_is_wide(pdpu->catalog->caps,
+					msm_framebuffer_format(new_plane_state->fb),
+					&pipe_cfg->src_rect))) {
 
 			if (drm_rect_width(&pipe_cfg->src_rect) > 2 * max_linewidth) {
 				DPU_DEBUG_PLANE(pdpu, "invalid src " DRM_RECT_FMT " line:%u\n",
@@ -1220,10 +1237,12 @@ static int dpu_plane_assign_resource_in_stage(struct dpu_sw_pipe *pipe,
 					      struct drm_plane_state *plane_state,
 					      struct dpu_global_state *global_state,
 					      struct drm_crtc *crtc,
-					      struct dpu_rm_sspp_requirements *reqs)
+					      struct dpu_rm_sspp_requirements *reqs,
+					      bool split_wide)
 {
 	struct drm_plane *plane = plane_state->plane;
 	struct dpu_kms *dpu_kms = _dpu_plane_get_kms(plane);
+	const struct dpu_caps *caps = dpu_kms->catalog->caps;
 	struct dpu_sw_pipe *r_pipe = pipe + 1;
 	struct dpu_sw_pipe_cfg *r_pipe_cfg = pipe_cfg + 1;
 
@@ -1239,11 +1258,22 @@ static int dpu_plane_assign_resource_in_stage(struct dpu_sw_pipe *pipe,
 	if (drm_rect_width(&r_pipe_cfg->src_rect) == 0)
 		return 0;
 
-	if (dpu_plane_try_multirect_parallel(pipe, pipe_cfg, r_pipe, r_pipe_cfg,
-					      pipe->sspp,
-					      msm_framebuffer_format(plane_state->fb),
-					      dpu_kms->catalog->caps->max_linewidth))
+	/*
+	 * Two rectangles of one SSPP would share its buffer, which has to hide
+	 * the memory's latency: a wide source takes two SSPPs. Leave enough of
+	 * them to the other displays, which may be about to be turned on.
+	 */
+	if (split_wide && caps->split_linewidth &&
+	    drm_rect_width(&pipe_cfg->src_rect) +
+	    drm_rect_width(&r_pipe_cfg->src_rect) > caps->split_linewidth) {
+		if (!dpu_rm_has_spare_sspp(&dpu_kms->rm, global_state, crtc))
+			return -ENODEV;
+	} else if (dpu_plane_try_multirect_parallel(pipe, pipe_cfg, r_pipe, r_pipe_cfg,
+						    pipe->sspp,
+						    msm_framebuffer_format(plane_state->fb),
+						    caps->max_linewidth)) {
 		return 0;
+	}
 
 	r_pipe->sspp = dpu_rm_reserve_sspp(&dpu_kms->rm, global_state, crtc, reqs);
 	if (!r_pipe->sspp)
@@ -1259,7 +1289,8 @@ static int dpu_plane_virtual_assign_resources(struct drm_crtc *crtc,
 					      struct drm_atomic_commit *state,
 					      struct drm_plane_state *plane_state,
 					      const struct drm_crtc_state *crtc_state,
-					      struct drm_plane_state **prev_adjacent_plane_state)
+					      struct drm_plane_state **prev_adjacent_plane_state,
+					      bool split_wide)
 {
 	struct drm_plane *plane = plane_state->plane;
 	struct dpu_kms *dpu_kms = _dpu_plane_get_kms(plane);
@@ -1281,7 +1312,7 @@ static int dpu_plane_virtual_assign_resources(struct drm_crtc *crtc,
 	if (!plane_state->fb)
 		return -EINVAL;
 
-	ret = dpu_plane_split(plane, plane_state, crtc_state);
+	ret = dpu_plane_split(plane, plane_state, crtc_state, split_wide);
 	if (ret)
 		return ret;
 
@@ -1307,7 +1338,7 @@ static int dpu_plane_virtual_assign_resources(struct drm_crtc *crtc,
 		ret = dpu_plane_assign_resource_in_stage(pipe, pipe_cfg,
 							 plane_state,
 							 global_state,
-							 crtc, &reqs);
+							 crtc, &reqs, split_wide);
 		if (ret)
 			return ret;
 	}
@@ -1335,7 +1366,7 @@ static int dpu_plane_assign_resources(struct drm_crtc *crtc,
 	if (!pipe->sspp)
 		return -EINVAL;
 
-	ret = dpu_plane_split(plane, plane_state, crtc_state);
+	ret = dpu_plane_split(plane, plane_state, crtc_state, false);
 	if (ret)
 		return ret;
 
@@ -1362,8 +1393,11 @@ int dpu_assign_plane_resources(struct dpu_global_state *global_state,
 {
 	struct drm_plane_state *prev_adjacent_plane_state[STAGES_PER_PLANE] = { NULL };
 	const struct drm_crtc_state *crtc_state = NULL;
-	unsigned int i;
+	unsigned int i, num_visible = 0;
 	int ret;
+
+	for (i = 0; i < num_planes; i++)
+		num_visible += states[i] && states[i]->visible;
 
 	for (i = 0; i < num_planes; i++) {
 		struct drm_plane_state *plane_state = states[i];
@@ -1384,7 +1418,21 @@ int dpu_assign_plane_resources(struct dpu_global_state *global_state,
 			ret = dpu_plane_virtual_assign_resources(crtc, global_state,
 							     state, plane_state,
 							     crtc_state,
-							     prev_adjacent_plane_state);
+							     prev_adjacent_plane_state,
+							     true);
+
+		/*
+		 * Without enough SSPPs for wide planes, userspace has to do
+		 * with fewer planes. The last one has to work in any case.
+		 */
+		if (ret == -ENODEV && dpu_use_virtual_planes && num_visible == 1) {
+			dpu_rm_release_all_sspp(global_state, crtc);
+			ret = dpu_plane_virtual_assign_resources(crtc, global_state,
+								 state, plane_state,
+								 crtc_state,
+								 prev_adjacent_plane_state,
+								 false);
+		}
 		if (ret)
 			return ret;
 	}
@@ -1517,6 +1565,9 @@ static void dpu_plane_sspp_update_pipe(struct drm_plane *plane,
 
 		if (rotation & DRM_MODE_ROTATE_90)
 			src_flags |= DPU_SSPP_ROT_90;
+
+		if ((pipe - pstate->pipe) % PIPES_PER_STAGE)
+			src_flags |= DPU_SSPP_SPLIT_RIGHT;
 
 		/* update format */
 		pipe->sspp->ops.setup_format(pipe, fmt, src_flags);

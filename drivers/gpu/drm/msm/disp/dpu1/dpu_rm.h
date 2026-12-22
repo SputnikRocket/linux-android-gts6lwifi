@@ -85,6 +85,10 @@ struct dpu_hw_sspp *dpu_rm_reserve_sspp(struct dpu_rm *rm,
 					struct drm_crtc *crtc,
 					struct dpu_rm_sspp_requirements *reqs);
 
+bool dpu_rm_has_spare_sspp(struct dpu_rm *rm,
+			   struct dpu_global_state *global_state,
+			   struct drm_crtc *crtc);
+
 void dpu_rm_release_all_sspp(struct dpu_global_state *global_state,
 			     struct drm_crtc *crtc);
 

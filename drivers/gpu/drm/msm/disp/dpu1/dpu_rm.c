@@ -853,6 +853,32 @@ struct dpu_hw_sspp *dpu_rm_reserve_sspp(struct dpu_rm *rm,
 }
 
 /**
+ * dpu_rm_has_spare_sspp - whether a CRTC can have an SSPP it could do without
+ * @rm: DPU Resource Manager handle
+ * @global_state: private global state
+ * @crtc: DRM CRTC handle
+ *
+ * Return: true if @crtc has less than half of the SSPPs
+ */
+bool dpu_rm_has_spare_sspp(struct dpu_rm *rm,
+			   struct dpu_global_state *global_state,
+			   struct drm_crtc *crtc)
+{
+	unsigned int i, total = 0, used = 0;
+
+	for (i = 0; i < ARRAY_SIZE(rm->hw_sspp); i++) {
+		if (!rm->hw_sspp[i])
+			continue;
+
+		total++;
+		if (global_state->sspp_to_crtc_id[i] == crtc->base.id)
+			used++;
+	}
+
+	return used < total / 2;
+}
+
+/**
  * dpu_rm_release_all_sspp - Given the CRTC, release all SSPP
  *	blocks previously reserved for that use case.
  * @global_state: resources shared across multiple kms objects

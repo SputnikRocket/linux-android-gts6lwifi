@@ -276,6 +276,9 @@ struct dpu_rotation_cfg {
  * @has_idle_pc        indicate if idle power collapse feature is supported
  * @has_3d_merge       indicate if 3D merge is supported
  * @max_linewidth      max linewidth for sspp
+ * @split_linewidth    source width above which to use two SSPPs, if not 0: one
+ *                     can fetch wider lines, but its buffer then holds too few
+ *                     of them to hide the memory's latency
  * @pixel_ram_size     size of latency hiding and de-tiling buffer in bytes
  * @max_hdeci_exp      max horizontal decimation supported (max is 2^value)
  * @max_vdeci_exp      max vertical decimation supported (max is 2^value)
@@ -289,6 +292,7 @@ struct dpu_caps {
 	bool has_3d_merge;
 	/* SSPP limits */
 	u32 max_linewidth;
+	u32 split_linewidth;
 	u32 pixel_ram_size;
 	u32 max_hdeci_exp;
 	u32 max_vdeci_exp;

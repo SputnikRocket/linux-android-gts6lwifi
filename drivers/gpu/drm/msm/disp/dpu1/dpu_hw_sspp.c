@@ -84,6 +84,7 @@
 #define MDSS_MDP_OP_IGC_EN                 BIT(16)
 #define MDSS_MDP_OP_FLIP_UD                BIT(14)
 #define MDSS_MDP_OP_FLIP_LR                BIT(13)
+#define MDSS_MDP_OP_SPLIT_ORDER            BIT(4)
 #define MDSS_MDP_OP_BWC_EN                 BIT(0)
 #define MDSS_MDP_OP_PE_OVERRIDE            BIT(31)
 #define MDSS_MDP_OP_BWC_LOSSLESS           (0 << 1)
@@ -279,6 +280,13 @@ void dpu_hw_setup_format_impl(struct dpu_sw_pipe *pipe, const struct msm_format 
 		opmode |= MDSS_MDP_OP_FLIP_LR;
 	if (flags & DPU_SSPP_FLIP_UD)
 		opmode |= MDSS_MDP_OP_FLIP_UD;
+
+	/* Without this, the SSPPs of a stage go from left to right by index */
+	if (ctx->mdss_ver->core_major_ver >= 5) {
+		opmode &= ~MDSS_MDP_OP_SPLIT_ORDER;
+		if (flags & DPU_SSPP_SPLIT_RIGHT)
+			opmode |= MDSS_MDP_OP_SPLIT_ORDER;
+	}
 
 	chroma_samp = fmt->chroma_sample;
 	if (flags & DPU_SSPP_SOURCE_ROTATED_90) {

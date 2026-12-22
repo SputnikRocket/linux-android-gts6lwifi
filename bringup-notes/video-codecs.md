@@ -6,8 +6,10 @@ partition. The driver declares its buffer counts as stock does, which the
 firmware now takes. Decoding still failed at the start of every video: the
 firmware got a buffer of the size Android first sets, long before it knew the
 stream's. The driver now holds such buffers back, and the firmware's error is
-gone. Next, the driver and Android disagreed on the size of the bitstream's
-buffers, in both the decoders and the encoders: fixed (to be tested).
+gone, and the two agree on the size of the bitstream's buffers. The encoder
+works, for screen recordings, in which a damaged frame may be (open). The
+decoders got to the stream's size (VP8, VP9), or stopped at its parameter sets
+(H.264, HEVC): both fixed (to be tested).
 Android's V4L2 codecs look for Venus among /dev/video0 to 9, so the camera
 subsystem is a module loaded after Venus.
 
@@ -123,3 +125,13 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-22 `617c2486f` **media: venus: venc: Return the bitstream buffer size that was set**
   Android allocates what VIDIOC_G_FMT says, which was less than what
   VIDIOC_S_FMT had agreed on: the encoder's first output buffer was refused.
+
+- 2026-12-22 `6c19a13f8` **media: venus: vdec: Accept the current capture format while there are buffers**
+  Once the stream's size is known, Android sets the format it was just told
+  before it frees the old buffers. The driver refused that, which ended VP8
+  and VP9 playback.
+
+- 2026-12-22 `3727db525` **media: venus: Tell the firmware of buffers with parameter sets only**
+  Android sends the parameter sets of H.264 and HEVC streams in buffers of
+  their own, which the firmware took for pictures, and waited: say what they
+  are.

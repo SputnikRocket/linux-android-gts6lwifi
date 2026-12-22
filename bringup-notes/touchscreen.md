@@ -3,16 +3,16 @@
 The STM FTS1BA90A, with Samsung's firmware, has its own driver: 10 fingers,
 calibration at each start, power following the panel, Samsung's double tap to
 wake in low power mode, and Samsung's game mode for a higher report rate.
-After most boots it senses nothing until the screen has been off and on. The
-cause is open. The first power cycle of the panel, when Android starts its
-display, leaves it so; the next one, the same in every step and as long,
-revives it. Neither keeping the panel off for a second nor keeping the
+After most boots it sensed nothing until the screen had been off and on. The
+first power cycle of the panel, when Android starts its display, left it so;
+the next one, the same in every step and as long, revived it. Neither keeping the panel off for a second nor keeping the
 controller on through the cycle changed that. The controller answers all its
 commands meanwhile, queues no events and raises no interrupt, and even a
 restart of it doesn't help while the panel stays on: what it lacks comes from
-the panel. The panel's driver now sends the panel's setting for the
-touchscreen a second time, and logs what it was (to be tested). The
-touchscreen's driver keeps a temporary diag parameter to look into it.
+the panel. That is the panel's setting for the touchscreen, which reads as 0
+once the panel is on, though it is among the commands that turn it on: the
+panel's driver now sends it a second time, and the touchscreen has worked
+after each boot since. The touchscreen's driver keeps a temporary diag parameter to look into it.
 
 See also: the AOSP tree's bringup-notes/touchscreen.md, for the other tree's side, where it has one.
 

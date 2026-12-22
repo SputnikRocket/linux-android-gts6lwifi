@@ -7,13 +7,14 @@ DisplayPort alternate mode, on four lanes where the pin assignment has no USB
 3. Tested: sink, host and USB 3 both ways, DisplayPort with the plug both
 ways and on four lanes. An external display flashes dark blue at times while
 the picture on it changes: the display engine runs out of data, at any clock.
-It takes wide or scaled layers on top of each other, such as the wallpaper,
-scaled to the display, under a desktop of 2560 pixels or more; a mirrored
-picture, a single unscaled layer and 1280x720 are clean. The display now gets
-its priority in the memory system and keeps its address prefetching after a
-suspend, as on stock (to be tested). USB died in the first suspend during or
-after the use of a display, until the next boot: fixed (to be tested). A 5120x1440 display drops the connection after some seconds, also
-without running out of data (open). It sets the sink capabilities as stock does, reports the PD contract,
+It takes a layer wider than 2560 pixels, on its own or among others, and
+something being drawn; narrower ones, as in a mirrored picture, are clean.
+Priority in the memory system and address prefetching, as on stock, didn't
+change that. Such layers are now fetched by two of the display engine's pipes,
+from memory in large pages, as on stock (to be tested). USB died in the first
+suspend during or after the use of a display, until the next boot: fixed (to
+be tested). A 5120x1440 display drops the connection after some seconds, also
+without running out of data (open). The S2MM005's driver sets the sink capabilities as stock does, reports the PD contract,
 and asks a PD charger for up to 9 V and 15 W. As stock, the sink's IRQ_HPD
 reaches the display driver, and on a detach the PHY stays with DisplayPort
 until the next attach.
@@ -299,3 +300,9 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-22 `850687f6f` **drm/msm/dp: Let go of the PHY when unplugged with the display off**
   DisplayPort kept the PHY up after the display was gone.
+
+- 2026-12-22 `275150b33` **drm/msm/dpu: Fetch wide sources with two SSPPs on SM8150**
+  One of the display engine's pipes holds few lines of 3840 pixels, too few to
+  bridge the memory's latency while the GPU draws: use two for a layer whose
+  source is wider than 2560, half each. Layers beyond what the pipes allow
+  are left to Android, which has the GPU compose them.

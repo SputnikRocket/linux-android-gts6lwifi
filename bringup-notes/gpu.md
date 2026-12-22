@@ -51,3 +51,8 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-22 `d83bc8d25` **drm/msm: Give small buffers 64 KiB blocks of the GPU's address space too**
   The faults that were left came from small surfaces, in blocks with an
   unmapped first page.
+
+- 2026-12-22 `9405fc947` **drm/msm: Put buffers in large pages**
+  The GPU's and the display's buffers were made of 4 KiB pages. Take blocks of
+  up to 2 MiB where the memory has them, as stock does, for fewer IOMMU table
+  walks.

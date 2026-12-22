@@ -4,9 +4,9 @@ The STM FTS1BA90A, with Samsung's firmware, has its own driver: 10 fingers,
 calibration at each start, power following the panel, Samsung's double tap to
 wake in low power mode, and Samsung's game mode for a higher report rate.
 After most boots it sensed nothing until the screen had been off and on: the
-panel's power cycle as Android starts its display was too short, and the panel
-now stays off at least a second (to be tested); the driver keeps a temporary
-diag parameter until then.
+controller was off as Android's display start powered the panel on, and now
+stays on (to be tested). That the panel stays off at least a second didn't
+help, and can go if this does, as can the driver's temporary diag parameter.
 
 See also: the AOSP tree's bringup-notes/touchscreen.md, for the other tree's side, where it has one.
 
@@ -135,3 +135,8 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   help; a screen off and on of 0.75 s or more always does, even with the
   touchscreen controller left in its low power mode meanwhile. The controller
   senses through the panel, and the panel's power cycle is what it needs.
+
+- 2026-12-22 `50a13d26f` **Input: fts1ba90a: Keep the controller on while following a panel**
+  A controller that is off as the panel powers on senses nothing once started,
+  and Android starts its display before it opens the input device. Keep it on
+  whether the input device is open or not.

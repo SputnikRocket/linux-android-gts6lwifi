@@ -1,20 +1,21 @@
 # GPU
 
 The Adreno 640, on upstream's msm driver, with stock's clocks, speed bins and
-DDR bandwidth votes, and Mesa in userspace. It works, with occasional
-hangchecks (a few per boot) and many more page faults: the CCU (colour cache)
-reads 64 KiB aligned addresses that aren't mapped, from the first drawing on,
-with either Mesa build, and with UBWC off as well.
+DDR bandwidth votes, and Mesa in userspace. It works, with page faults and
+hangchecks from the first drawing on, with either Mesa build, and with UBWC
+off as well. Both have a cause now, with fixes to be tested:
 
-A hang follows a fault only while the SMMU stalls the GPU on faults, for the
-driver to save its state. That takes 90 to 180 ms, more than the hang
-detection allowed (50 ms at 675 MHz, 130 ms at 257 MHz), so the GPU counted as
-hung and was reset. The stall is on again only once the saved state is gone,
-which devcoredump drops after 5 minutes: hangs on a long uptime are 302 s or
-more apart, and closer when the state was read and cleared. The hang detection
-threshold is now stock's, 0.32 s at 675 MHz, which should stop the hangs (to be
-tested), but not the faults. Their cause is open: it takes a whole GPU state
-dump, with its list of buffers, to see what lies next to the addresses.
+- The faults: the CCU (colour cache) reads from the start of the 64 KiB block
+  that a buffer's address is in, and nothing is mapped there when the buffer
+  starts further on. Large buffers now start on such a block.
+- The hangs: a fault while the SMMU stalls the GPU on faults has the driver
+  save the GPU's state, which halted the command processor for good. The hang
+  detection then reset the GPU. The stall is on again only once the saved
+  state is gone, which devcoredump drops after 5 minutes: hence hangs 302 s
+  or more apart on a long uptime. The CP is now left running.
+
+Buffers whose address userspace picks, as Mesa's Vulkan driver does, keep
+their alignment of a page, and may still fault.
 
 See also: the AOSP tree's bringup-notes/gpu.md, for the other tree's side, where it has one.
 
@@ -43,3 +44,12 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-21 `3dff286da` **drm/msm/a6xx: Take Qualcomm's texture cache clock hysteresis for the A640**
   The clock of the texture units' FCHE block was gated at once after use,
   where Qualcomm's table keeps it on for a while.
+
+- 2026-12-22 `1f8a4c12b` **drm/msm/a6xx: Don't halt the CP for a fault's state dump**
+  Saving the GPU's state after a fault halted the SQE, which nothing started
+  again: each such dump ended in a hangcheck. Leave it running, and its
+  registers out of that dump.
+
+- 2026-12-22 `59e22026e` **drm/msm: Align large buffers to 64 KiB in the GPU's address space**
+  Buffers of 64 KiB and more start on a 64 KiB block, as the CCU reads from
+  the start of one, and as Qualcomm's driver aligns them.

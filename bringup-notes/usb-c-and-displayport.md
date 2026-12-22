@@ -264,3 +264,8 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   queueing the port's detection. Its teardown then cancelled AFC's works
   before the attach work, which can start AFC: with a dedicated charger
   attached, AFC's start could run after the driver's data was freed.
+
+- 2026-12-22 `1569e5866` **drm/msm/dp: Leave the link alone while it is off**
+  Handling an IRQ_HPD as one reset the tablet as a display was plugged in: the
+  first look at the connector counted as an IRQ_HPD, and the link maintenance
+  touched registers whose clock is off before the link is trained.

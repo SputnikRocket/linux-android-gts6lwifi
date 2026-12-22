@@ -516,3 +516,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   and fbcon can't draw while the kernel panics. A crash early in the boot
   shows as the screen going black and the bootloader's splash coming back, and
   pstore doesn't keep the log over the restart.
+
+- 2026-12-22 `b1b75d756` **drm/msm/dpu: Keep the sign of the colour matrix's coefficients**
+  Negative coefficients counted as positive: Android's Boosted colours came
+  out too bright and pinkish whenever the display engine composed the picture.

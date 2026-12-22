@@ -5,9 +5,13 @@ S2MM005 runs Type-C and PD, and its driver sets the roles, the orientation,
 the PTN36502 redriver and the QMP PHY, turns VBUS on as a source, and handles
 DisplayPort alternate mode, on four lanes where the pin assignment has no USB
 3. Tested: sink, host and USB 3 both ways, DisplayPort with the plug both
-ways and on four lanes. Some modes don't last yet: 1280x1024 turned dark blue,
-and 5120x1440 dropped out after some seconds (see display.md for one possible
-cause). It sets the sink capabilities as stock does, reports the PD contract,
+ways and on four lanes. An external display flashes dark blue while the
+picture on it changes, if its layers are 3840 pixels wide: the display engine
+runs out of data, at any clock. A mirrored picture, whose layers are narrower,
+is clean, and so is 1280x720. The display now gets its priority in the memory
+system and keeps its address prefetching after a suspend, as on stock (to be
+tested). A 5120x1440 display drops the connection after some seconds, also
+without running out of data (open). It sets the sink capabilities as stock does, reports the PD contract,
 and asks a PD charger for up to 9 V and 15 W. As stock, the sink's IRQ_HPD
 reaches the display driver, and on a detach the PHY stays with DisplayPort
 until the next attach.
@@ -274,3 +278,14 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-22 `a58d6ddf7` **drm/msm/dpu: Wait for a pipe's last user before taking it over**
   See display.md: the external display could lose its pipes as well.
+
+- 2026-12-22 `a4cc18d6f` **iommu/arm-smmu-qcom: Keep the clients' ACTLR settings across a reset**
+  The first suspend turned off the prefetching of the display's address
+  translations, which stock keeps on.
+
+- 2026-12-22 `3c5fe74ed` **interconnect: qcom: sm8150: Forward the display's urgency**
+  The display asks for priority as its buffers run low; the multimedia NoC
+  didn't pass that on to the memory, as stock sets it to.
+
+- 2026-12-22 `e770a2930` **drm/msm/dpu: Use SM8150's own QoS LUT for pipes with a scaler**
+  Stock has these pipes ask for priority sooner than the others.

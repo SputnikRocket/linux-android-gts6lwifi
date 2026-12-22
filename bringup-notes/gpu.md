@@ -5,12 +5,11 @@ DDR bandwidth votes, and Mesa in userspace. It works. The hangs, one per boot
 and more on a long uptime, are gone: a fault while the SMMU stalls the GPU has
 the driver save the GPU's state, which halted the command processor for good.
 
-Page faults remain, without a visible effect: the CCU (colour cache) reads
-from the start of the 64 KiB block that a buffer's address is in, and nothing
-is mapped there when the buffer starts further on. Large buffers start
-on such blocks; small ones, whose blocks still faulted, now get blocks of
-their own too (to be tested). Buffers whose address userspace picks, as Mesa's Vulkan
-driver does, keep their alignment of a page, and may still fault.
+The page faults are gone too: the CCU (colour cache) reads from the start of
+the 64 KiB block that a buffer's address is in, and nothing was mapped there
+when the buffer started further on. All buffers now start on such blocks,
+except those whose address userspace picks, as Mesa's Vulkan driver does:
+they keep their alignment of a page, and may still fault.
 
 See also: the AOSP tree's bringup-notes/gpu.md, for the other tree's side, where it has one.
 

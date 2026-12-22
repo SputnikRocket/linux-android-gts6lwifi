@@ -538,3 +538,17 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-22 `6fc12804a` **drm/panel: samsung-amsa05rb06: Don't fail to switch off**
   An error there had DRM skip the next switch on.
+
+- 2026-12-22 `a4cc18d6f` **iommu/arm-smmu-qcom: Keep the clients' ACTLR settings across a reset**
+  The first suspend turned off the prefetching of the display's address
+  translations, which stock keeps on.
+
+- 2026-12-22 `3c5fe74ed` **interconnect: qcom: sm8150: Forward the display's urgency**
+  The display asks for priority as its buffers run low; the multimedia NoC
+  didn't pass that on to the memory, as stock sets it to.
+
+- 2026-12-22 `e770a2930` **drm/msm/dpu: Use SM8150's own QoS LUT for pipes with a scaler**
+  Stock has these pipes ask for priority sooner than the others.
+
+- 2026-12-22 `5db798727` **drm/panel: samsung-amsa05rb06: Repeat the touchscreen's sync setting**
+  See touchscreen.md.

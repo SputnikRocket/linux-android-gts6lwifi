@@ -23,12 +23,12 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Storage: UFS, microSD | Works, with the UFS controller's inline crypto engine (ICE) for Android's file encryption | [storage](bringup-notes/storage.md) |
 | Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). No white bars at boot. The handover still shows SMMU faults and coloured stripes | [display](bringup-notes/display.md) |
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it senses nothing until the screen has been off and on (cause open) | [touchscreen](bringup-notes/touchscreen.md) |
-| GPU: Adreno 640 | Works (Mesa in userspace), without hangs. Page faults remain, without a visible effect; a fix for more of them is to be tested | [GPU](bringup-notes/gpu.md) |
-| Video encoder and decoder: Venus (IRIS1) | Probes. The firmware takes the driver's sessions, but refused the first buffer of every video: fixed (to be tested) | [video codecs](bringup-notes/video-codecs.md) |
+| GPU: Adreno 640 | Works (Mesa in userspace), without hangs or page faults | [GPU](bringup-notes/gpu.md) |
+| Video encoder and decoder: Venus (IRIS1) | Probes. The firmware takes the driver's sessions and buffers. Android allocated smaller bitstream buffers than the driver wanted: fixed (to be tested) | [video codecs](bringup-notes/video-codecs.md) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; no Android camera HAL yet | [cameras](bringup-notes/cameras.md) |
 | Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from two of the ADSP's streams (fast and deep buffer). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
-| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. With an external display, the tablet's own frames could be cut off, which stalled its brightness and kept the screen dark once: fixed (to be tested). 1280x1024 turned dark blue and 5120x1440 dropped out (open). The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
+| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. An external desktop at 3840x1080 flashes dark blue while its picture changes, as the display engine runs out of data: fixes to be tested. A 5120x1440 display drops the connection after some seconds (open). The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
 | Battery: SM5705 fuel gauge and charger | Works: level, voltage, current, charge left, stock's charge currents and temperature limits. Untested: fast charging to 15 W (3 A of charge), the charger as a cooling device, and userspace holding the charging off (`charge_behaviour`) or lowering the float voltage, for the AOSP tree's charge limit and ageing compensation | [battery and charging](bringup-notes/battery-and-charging.md) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot (2.4 and 5 GHz), Wi-Fi Direct. The firmware still crashes on leaving one particular access point | [Wi-Fi](bringup-notes/wifi.md) |
 | Bluetooth: WCN3998 (hci_qca) | Works, A2DP included | [Bluetooth](bringup-notes/bluetooth.md) |
@@ -371,12 +371,13 @@ the panel goes off and on while the controller scans, the driver starts the
 controller again.
 
 After most boots the controller sensed nothing, though it answered every
-command, until the screen had been off and on: a power cycle of the panel
-of 0.75 s or more brings it back, the 0.4 s one as Android starts its
-display doesn't. The panel driver keeps the panel off at least a second.
-The temporary `diag` module parameter, which runs single steps against the
-running controller, stays until this is confirmed (see
-[Debugging](#debugging)).
+command, until the screen had been off and on. The panel's first power
+cycle, as Android starts its display, doesn't bring it back, the next one
+does, and nothing done to the controller alone. The panel driver now sends
+the panel's setting for the touchscreen again once the panel is on, and logs
+what it was before ("touch sync"), and keeps the panel off at least a second.
+The log and the `diag` module parameter, which runs single steps against the
+running controller, are temporary (see [Debugging](#debugging)).
 
 ### Remote processors
 

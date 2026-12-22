@@ -7,8 +7,12 @@ After most boots it senses nothing until the screen has been off and on. The
 cause is open. The first power cycle of the panel, when Android starts its
 display, leaves it so; the next one, the same in every step and as long,
 revives it. Neither keeping the panel off for a second nor keeping the
-controller on through the cycle changed that. The driver keeps a temporary
-diag parameter to look into it.
+controller on through the cycle changed that. The controller answers all its
+commands meanwhile, queues no events and raises no interrupt, and even a
+restart of it doesn't help while the panel stays on: what it lacks comes from
+the panel. The panel's driver now sends the panel's setting for the
+touchscreen a second time, and logs what it was (to be tested). The
+touchscreen's driver keeps a temporary diag parameter to look into it.
 
 See also: the AOSP tree's bringup-notes/touchscreen.md, for the other tree's side, where it has one.
 
@@ -142,3 +146,12 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   Android starts its display before it opens the input device, so the
   controller was off as the panel powered on. Keep it on whether the input
   device is open or not. It didn't revive touch after boot.
+
+- 2026-12-22 `5db798727` **drm/panel: samsung-amsa05rb06: Repeat the touchscreen's sync setting**
+  Touch after boot needs something from the panel, and one of the panel's
+  settings is for the touchscreen: the first command after its reset. Send it
+  again once the panel is on, and log what the panel had (temporary).
+
+- 2026-12-22 `100be5967` **Input: fts1ba90a: Wait for the panel before starting the controller**
+  The driver set everything up, found the panel missing, undid it, and did it
+  again later.

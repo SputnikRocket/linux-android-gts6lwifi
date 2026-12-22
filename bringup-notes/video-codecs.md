@@ -5,10 +5,11 @@ rates and limits, built as modules that load their firmware from the vendor
 partition. The driver declares its buffer counts as stock does, which the
 firmware now takes. Decoding still failed at the start of every video: the
 firmware got a buffer of the size Android first sets, long before it knew the
-stream's. The driver now holds such buffers back (to be tested).
-Android's V4L2 codecs look for
-Venus among /dev/video0 to 9, so the camera subsystem is a module loaded after
-Venus.
+stream's. The driver now holds such buffers back, and the firmware's error is
+gone. Next, the driver and Android disagreed on the size of the bitstream's
+buffers, in both the decoders and the encoders: fixed (to be tested).
+Android's V4L2 codecs look for Venus among /dev/video0 to 9, so the camera
+subsystem is a module loaded after Venus.
 
 See also: the AOSP tree's bringup-notes/video-codecs.md, for the other tree's side, where it has one.
 
@@ -114,3 +115,11 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-22 `a80d68315` **media: venus: Hold capture buffers back until the source change event**
   Android's decoder gives the coded size as -1 x -1, taken for 4096x4096, then
   queues a 96x96 buffer, which the firmware refused as too small.
+
+- 2026-12-22 `bec223857` **media: venus: vdec: Take the client's bitstream buffer size**
+  Android asks for 2 MB and allocates that, but the driver raised it to 12 MB
+  for the 4096x4096 it had taken -1 x -1 for: the first buffer was refused.
+
+- 2026-12-22 `617c2486f` **media: venus: venc: Return the bitstream buffer size that was set**
+  Android allocates what VIDIOC_G_FMT says, which was less than what
+  VIDIOC_S_FMT had agreed on: the encoder's first output buffer was refused.

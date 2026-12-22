@@ -49,6 +49,9 @@
 #define ANA38401_GP_TSP_SYNC	0x7f
 #define ANA38401_GP_GAMMA_IDX	0xbc
 
+/* Samsung's "TSP_HTE, TSP_VTE Setting" */
+#define ANA38401_TSP_SYNC_ON	0x15
+
 /*
  * The backlight device has Samsung's platform levels, each set as
  * Samsung's driver sets it: 0 to 255 from 2 nits (0, the dimmest the panel
@@ -123,7 +126,7 @@ static const u8 ana38401_gamma_nominal[ANA38401_GAMMA_LEN] = {
 	0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x80, 0x80, 0x00,
 };
 
-/* Reading the calibration after the first Display On, from a work item */
+/* What is left to do after Display On, from a work item: amsa05rb06_calib_work() */
 #define AMSA05RB06_CALIB_DELAY_MS	1000
 
 /* Display On must not be sent earlier than this after reset (TCON_RDY) */
@@ -600,7 +603,7 @@ static int amsa05rb06_on(struct amsa05rb06 *ctx)
 
 	/* Out of reset, the DDI isn't in HBM */
 	ctx->hbm_on = false;
-	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_TSP_SYNC, 0x15);
+	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_TSP_SYNC, ANA38401_TSP_SYNC_ON);
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_GAMMA_IDX, 0x04);
 	amsa05rb06_set_brightness(ctx, &dsi_ctx, amsa05rb06_level_now(ctx));
 	/* ACL off: 16 frame average, 60% start */
@@ -686,11 +689,40 @@ static int amsa05rb06_read_hbm(struct amsa05rb06 *ctx, const u8 *mtp)
 }
 
 /*
- * Read the calibration once, from a work item after the first Display On:
- * reading the panel goes through a bus turnaround, and the first power-on
- * runs inside this driver's probe (from mipi_dsi_attach()), where reads
- * have kept the probe from finishing, and storage and USB from probing
- * after it. Then apply its gamma right away, and at every power-on.
+ * By its name in Samsung's tables, this setting turns on the sync signals
+ * that the DDI gives the touchscreen controller. It is the first command
+ * after a reset, as in Samsung's sequence. Should the DDI miss it, the
+ * picture wouldn't show it, but touch could stay dead: send it again once
+ * the panel is on.
+ *
+ * Temporary, for touch after boot: log what the DDI had before that.
+ */
+static void amsa05rb06_repeat_tsp_sync(struct amsa05rb06 *ctx)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi[0];
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
+	u8 val = 0;
+	int ret;
+
+	ret = ana38401_read(dsi, ANA38401_GPARA_DATA, ANA38401_GP_TSP_SYNC,
+			    &val, 1);
+	if (ret)
+		dev_info(&dsi->dev, "touch sync: cannot read it: %d\n", ret);
+	else
+		dev_info(&dsi->dev, "touch sync: %#04x, wrote %#04x\n", val,
+			 ANA38401_TSP_SYNC_ON);
+
+	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_TSP_SYNC, ANA38401_TSP_SYNC_ON);
+	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_UPDATE, 0x01);
+}
+
+/*
+ * After each Display On, repeat the touchscreen's setting. After the first,
+ * also read the calibration, once, from this work item: reading the panel
+ * goes through a bus turnaround, and the first power-on runs inside this
+ * driver's probe (from mipi_dsi_attach()), where reads have kept the probe
+ * from finishing, and storage and USB from probing after it. Then apply its
+ * gamma right away, and at every power-on.
  */
 static void amsa05rb06_calib_work(struct work_struct *work)
 {
@@ -703,7 +735,11 @@ static void amsa05rb06_calib_work(struct work_struct *work)
 
 	guard(mutex)(&ctx->cmd_lock);
 
-	if (!ctx->prepared || ctx->gamma_calibrated)
+	if (!ctx->prepared)
+		return;
+
+	amsa05rb06_repeat_tsp_sync(ctx);
+	if (ctx->gamma_calibrated)
 		return;
 
 	ret = ana38401_read(dsi, ANA38401_MTP, ANA38401_MTP_OFFSET, mtp,
@@ -836,7 +872,7 @@ static void amsa05rb06_display_on_work(struct work_struct *work)
 	if (dsi_ctx.accum_err)
 		dev_err(&ctx->dsi[0]->dev, "Failed to switch the display on: %d\n",
 			dsi_ctx.accum_err);
-	else if (!ctx->gamma_calibrated)
+	else
 		schedule_delayed_work(&ctx->calib_work,
 				      msecs_to_jiffies(AMSA05RB06_CALIB_DELAY_MS));
 }

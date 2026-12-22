@@ -388,9 +388,22 @@ msm_gem_vma_new(struct drm_gpuvm *gpuvm, struct drm_gem_object *obj,
 	if (vm->managed) {
 		BUG_ON(offset != 0);
 		BUG_ON(!obj);  /* NULL mappings not valid for kernel managed VM */
-		ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
-						obj->size, PAGE_SIZE, 0,
-						range_start, range_end, 0);
+		/*
+		 * The A6xx's CCU also reads from the start of the 64 KiB block
+		 * that a buffer's address is in, which faults if nothing is
+		 * mapped there. Start large buffers, surfaces among them, on
+		 * such a block, as Qualcomm's driver does; where that doesn't
+		 * fit, as for a range given by the caller, on any page.
+		 */
+		ret = -ENOSPC;
+		if (obj->size >= SZ_64K)
+			ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
+							  obj->size, SZ_64K, 0,
+							  range_start, range_end, 0);
+		if (ret == -ENOSPC)
+			ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
+							  obj->size, PAGE_SIZE, 0,
+							  range_start, range_end, 0);
 
 		if (ret)
 			goto err_free_vma;

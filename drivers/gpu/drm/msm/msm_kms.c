@@ -27,7 +27,16 @@ static const struct drm_mode_config_funcs mode_config_funcs = {
 	.atomic_commit = drm_atomic_helper_commit,
 };
 
+static int msm_atomic_commit_setup(struct drm_atomic_commit *state)
+{
+	struct msm_drm_private *priv = state->dev->dev_private;
+	struct msm_kms *kms = priv->kms;
+
+	return kms->funcs->commit_setup ? kms->funcs->commit_setup(kms, state) : 0;
+}
+
 static const struct drm_mode_config_helper_funcs mode_config_helper_funcs = {
+	.atomic_commit_setup = msm_atomic_commit_setup,
 	.atomic_commit_tail = msm_atomic_commit_tail,
 };
 

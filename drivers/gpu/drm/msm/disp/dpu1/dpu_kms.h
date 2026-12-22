@@ -133,6 +133,9 @@ struct dpu_global_state {
 
 	uint32_t sspp_to_crtc_id[SSPP_MAX - SSPP_NONE];
 	uint32_t cwb_to_crtc_id[CWB_MAX - CWB_0];
+
+	/* The commit with which a CRTC last let go of each pipe */
+	struct drm_crtc_commit *sspp_release[SSPP_MAX - SSPP_NONE];
 };
 
 struct dpu_global_state

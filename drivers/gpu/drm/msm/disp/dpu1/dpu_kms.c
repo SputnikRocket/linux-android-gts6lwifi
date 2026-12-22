@@ -350,12 +350,18 @@ static struct drm_private_state *
 dpu_kms_global_duplicate_state(struct drm_private_obj *obj)
 {
 	struct dpu_global_state *state;
+	int i;
 
 	state = kmemdup(obj->state, sizeof(*state), GFP_KERNEL);
 	if (!state)
 		return NULL;
 
 	__drm_atomic_helper_private_obj_duplicate_state(obj, &state->base);
+
+	for (i = 0; i < ARRAY_SIZE(state->sspp_release); i++) {
+		if (state->sspp_release[i])
+			drm_crtc_commit_get(state->sspp_release[i]);
+	}
 
 	return &state->base;
 }
@@ -364,6 +370,12 @@ static void dpu_kms_global_destroy_state(struct drm_private_obj *obj,
 				      struct drm_private_state *state)
 {
 	struct dpu_global_state *dpu_state = to_dpu_global_state(state);
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(dpu_state->sspp_release); i++) {
+		if (dpu_state->sspp_release[i])
+			drm_crtc_commit_put(dpu_state->sspp_release[i]);
+	}
 
 	kfree(dpu_state);
 }
@@ -400,6 +412,90 @@ static const struct drm_private_state_funcs dpu_kms_global_state_funcs = {
 	.atomic_destroy_state = dpu_kms_global_destroy_state,
 	.atomic_print_state = dpu_kms_global_print_state,
 };
+
+/*
+ * Commits to different CRTCs run independently, but they take their pipes
+ * from the same pool: note which commit lets go of a pipe, for the one that
+ * takes it next to wait for.
+ */
+static int dpu_kms_commit_setup(struct msm_kms *kms, struct drm_atomic_commit *state)
+{
+	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
+	struct drm_private_state *old_priv, *new_priv;
+	struct dpu_global_state *old_global, *new_global;
+	struct drm_crtc_state *crtc_state;
+	struct drm_crtc *crtc;
+	int i, j;
+
+	old_priv = drm_atomic_get_old_private_obj_state(state, &dpu_kms->global_state);
+	new_priv = drm_atomic_get_new_private_obj_state(state, &dpu_kms->global_state);
+	if (!old_priv || !new_priv)
+		return 0;
+
+	old_global = to_dpu_global_state(old_priv);
+	new_global = to_dpu_global_state(new_priv);
+
+	for (i = 0; i < ARRAY_SIZE(new_global->sspp_to_crtc_id); i++) {
+		uint32_t old_id = old_global->sspp_to_crtc_id[i];
+
+		if (!old_id || old_id == new_global->sspp_to_crtc_id[i])
+			continue;
+
+		for_each_new_crtc_in_state(state, crtc, crtc_state, j) {
+			if (crtc->base.id != old_id || !crtc_state->commit)
+				continue;
+
+			if (new_global->sspp_release[i])
+				drm_crtc_commit_put(new_global->sspp_release[i]);
+			new_global->sspp_release[i] =
+				drm_crtc_commit_get(crtc_state->commit);
+		}
+	}
+
+	return 0;
+}
+
+/*
+ * A pipe that another CRTC let go of is still in use until that CRTC's
+ * commit is on the hardware, which can take a while, as the commit first
+ * waits for its buffers' fences. Set up for this CRTC before that, the pipe
+ * would stop feeding the frame the other one is in the middle of, or an
+ * earlier commit of the other one would set the pipe up over this one's.
+ */
+static void dpu_kms_prepare_commit(struct msm_kms *kms, struct drm_atomic_commit *state)
+{
+	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
+	struct drm_private_state *old_priv, *new_priv;
+	struct dpu_global_state *old_global, *new_global;
+	int i;
+
+	old_priv = drm_atomic_get_old_private_obj_state(state, &dpu_kms->global_state);
+	new_priv = drm_atomic_get_new_private_obj_state(state, &dpu_kms->global_state);
+	if (!old_priv || !new_priv)
+		return;
+
+	old_global = to_dpu_global_state(old_priv);
+	new_global = to_dpu_global_state(new_priv);
+
+	for (i = 0; i < ARRAY_SIZE(new_global->sspp_to_crtc_id); i++) {
+		struct drm_crtc_commit *commit = old_global->sspp_release[i];
+		uint32_t id = new_global->sspp_to_crtc_id[i];
+
+		/* A CRTC's own commits wait for each other as it is */
+		if (!id || id == old_global->sspp_to_crtc_id[i] ||
+		    !commit || commit->crtc->base.id == id)
+			continue;
+
+		if (completion_done(&commit->hw_done))
+			continue;
+
+		dev_dbg(&dpu_kms->pdev->dev, "pipe %d: waiting for crtc%d to let go of it\n",
+			SSPP_NONE + i, commit->crtc->base.id);
+		if (!wait_for_completion_timeout(&commit->hw_done, 10 * HZ))
+			DPU_ERROR("pipe %d: timed out waiting for crtc%d to let go of it\n",
+				  SSPP_NONE + i, commit->crtc->base.id);
+	}
+}
 
 static void dpu_kms_global_obj_fini(struct dpu_kms *dpu_kms)
 {
@@ -1076,6 +1172,8 @@ static const struct msm_kms_funcs kms_funcs = {
 	.enable_commit   = dpu_kms_enable_commit,
 	.disable_commit  = dpu_kms_disable_commit,
 	.check_mode_changed = dpu_kms_check_mode_changed,
+	.commit_setup    = dpu_kms_commit_setup,
+	.prepare_commit  = dpu_kms_prepare_commit,
 	.flush_commit    = dpu_kms_flush_commit,
 	.wait_flush      = dpu_kms_wait_flush,
 	.complete_commit = dpu_kms_complete_commit,

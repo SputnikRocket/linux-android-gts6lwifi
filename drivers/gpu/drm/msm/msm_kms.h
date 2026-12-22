@@ -69,6 +69,14 @@ struct msm_kms_funcs {
 	int (*check_mode_changed)(struct msm_kms *kms, struct drm_atomic_commit *state);
 
 	/**
+	 * @commit_setup:
+	 *
+	 * Set up the tracking of a commit in the private objects' states,
+	 * before they are swapped in. Optional.
+	 */
+	int (*commit_setup)(struct msm_kms *kms, struct drm_atomic_commit *state);
+
+	/**
 	 * Prepare for atomic commit.  This is called after any previous
 	 * (async or otherwise) commit has completed.
 	 */

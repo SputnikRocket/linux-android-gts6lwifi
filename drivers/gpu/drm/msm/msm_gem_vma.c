@@ -395,10 +395,19 @@ msm_gem_vma_new(struct drm_gpuvm *gpuvm, struct drm_gem_object *obj,
 		 * too, as surfaces can be small: that also leaves no holes that
 		 * later searches would try in vain. Where that doesn't fit, as
 		 * in a range given by the caller, use any page.
+		 *
+		 * Large buffers can have large pages, which the IOMMU only maps
+		 * as such at an address aligned to them.
 		 */
-		ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
-						  ALIGN(obj->size, SZ_64K), SZ_64K, 0,
-						  range_start, range_end, 0);
+		ret = -ENOSPC;
+		if (obj->size >= SZ_2M)
+			ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
+							  ALIGN(obj->size, SZ_64K), SZ_2M, 0,
+							  range_start, range_end, 0);
+		if (ret == -ENOSPC)
+			ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
+							  ALIGN(obj->size, SZ_64K), SZ_64K, 0,
+							  range_start, range_end, 0);
 		if (ret == -ENOSPC)
 			ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
 							  obj->size, PAGE_SIZE, 0,

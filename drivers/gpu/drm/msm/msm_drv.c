@@ -121,6 +121,14 @@ static int msm_drm_init(struct device *dev, const struct drm_driver *drv,
 	ddev->dev_private = priv;
 	priv->dev = ddev;
 
+	/*
+	 * Buffers in large pages take the display, which has only so much time
+	 * for each line, and the GPU fewer IOMMU table walks. They are optional.
+	 */
+	ret = drm_gem_huge_mnt_create(ddev, "within_size");
+	if (ret)
+		drm_warn(ddev, "no large pages for buffers: %d\n", ret);
+
 	INIT_LIST_HEAD(&priv->objects);
 	mutex_init(&priv->obj_lock);
 

@@ -51,6 +51,8 @@ struct msm_dp_display_private {
 	/* state variables */
 	bool core_initialized;
 	bool phy_initialized;
+	/* From before the link is brought up until the display is off */
+	bool link_in_use;
 	bool audio_supported;
 
 	struct mutex plugged_lock;
@@ -470,8 +472,12 @@ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
 	if (!dp->msm_dp_display.is_edp)
 		drm_edid_connector_update(dp->msm_dp_display.connector, NULL);
 
-	/* triggered by irq_hdp with sink_count = 0 */
-	if (dp->link->sink_count == 0)
+	/*
+	 * Triggered by irq_hdp with sink_count = 0, or the display is off
+	 * already: nothing else would then let go of the PHY, which detecting
+	 * the sink has taken since.
+	 */
+	if (dp->link->sink_count == 0 || !dp->link_in_use)
 		msm_dp_display_host_phy_exit(dp);
 
 	/*
@@ -646,12 +652,15 @@ static int msm_dp_display_prepare_link(struct msm_dp_display_private *dp)
 		return rc;
 	}
 
-	if (dp->link->sink_count == 0)
-		return -ENOTCONN;
+	scoped_guard(mutex, &dp->plugged_lock) {
+		if (dp->link->sink_count == 0)
+			return -ENOTCONN;
 
-	if (!msm_dp_display->power_on) {
-		msm_dp_display_host_phy_init(dp);
-		force_link_train = true;
+		dp->link_in_use = true;
+		if (!msm_dp_display->power_on) {
+			msm_dp_display_host_phy_init(dp);
+			force_link_train = true;
+		}
 	}
 
 	rc = msm_dp_ctrl_on_link(dp->ctrl, dp->panel);
@@ -1496,6 +1505,14 @@ void msm_dp_display_atomic_disable(struct msm_dp *dp)
 static void msm_dp_display_unprepare(struct msm_dp_display_private *dp)
 {
 	struct msm_dp *msm_dp_display = &dp->msm_dp_display;
+
+	scoped_guard(mutex, &dp->plugged_lock) {
+		dp->link_in_use = false;
+
+		/* Unplugged before the display was up */
+		if (!dp->plugged)
+			msm_dp_display_host_phy_exit(dp);
+	}
 
 	pm_runtime_put_sync(&msm_dp_display->pdev->dev);
 

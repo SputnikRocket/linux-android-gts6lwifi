@@ -1388,6 +1388,7 @@ static void vdec_session_release(struct venus_inst *inst)
 	venus_helper_free_dpb_bufs(inst);
 	venus_pm_load_scale(inst);
 	INIT_LIST_HEAD(&inst->registeredbufs);
+	inst->param_sets_len = 0;
 	mutex_unlock(&inst->lock);
 
 	venus_pm_release_core(inst);
@@ -1418,6 +1419,8 @@ static void vdec_buf_cleanup(struct vb2_buffer *vb)
 	inst->buf_count--;
 	if (!inst->buf_count)
 		vdec_session_release(inst);
+
+	venus_helper_free_joined_buf(inst, vb);
 }
 
 static void vdec_vb2_buf_queue(struct vb2_buffer *vb)
@@ -1505,6 +1508,7 @@ static void vdec_buf_done(struct venus_inst *inst, unsigned int buf_type,
 		}
 	} else {
 		vbuf->sequence = inst->sequence_out++;
+		venus_helper_free_joined_buf(inst, vb);
 	}
 
 	venus_helper_get_ts_metadata(inst, timestamp_us, vbuf);
@@ -1815,6 +1819,7 @@ static int vdec_close(struct file *file)
 	ida_destroy(&inst->dpb_ids);
 	vdec_pm_put(inst, false);
 
+	kfree(inst->param_sets);
 	kfree(inst);
 	return 0;
 }

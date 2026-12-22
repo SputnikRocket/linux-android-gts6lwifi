@@ -351,6 +351,9 @@ struct venus_buffer {
 	struct list_head reg_list;
 	u32 flags;
 	struct list_head ref_list;
+	void *joined;
+	dma_addr_t joined_addr;
+	size_t joined_size;
 };
 
 struct clock_data {
@@ -463,6 +466,8 @@ enum venus_inst_modes {
  * @drain_active:	Drain sequence is in progress
  * @flags:	bitmask flags describing current instance mode
  * @dpb_ids:	DPB buffer ID's
+ * @param_sets:	HEVC parameter sets held for the next picture
+ * @param_sets_len: length of the parameter sets held
  */
 struct venus_inst {
 	struct list_head list;
@@ -534,6 +539,8 @@ struct venus_inst {
 	bool drain_active;
 	enum venus_inst_modes flags;
 	struct ida dpb_ids;
+	void *param_sets;
+	size_t param_sets_len;
 };
 
 #define IS_V1(core)	((core)->res->hfi_version == HFI_VERSION_1XX)

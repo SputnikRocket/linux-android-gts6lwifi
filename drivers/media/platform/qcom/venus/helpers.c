@@ -502,6 +502,9 @@ EXPORT_SYMBOL_GPL(venus_helper_get_ts_metadata);
 /* A buffer larger than this has more than parameter sets */
 #define PARAM_SETS_MAX_SIZE	SZ_4K
 
+/* The most of them held for the next picture */
+#define PARAM_SETS_HELD_SIZE	SZ_16K
+
 /*
  * Whether a buffer of an H.264 or HEVC stream (Annex B) has parameter sets
  * only, and no picture.
@@ -559,6 +562,82 @@ static bool has_only_param_sets(struct venus_inst *inst, struct vb2_buffer *vb)
 	return found;
 }
 
+/* Keep a buffer's parameter sets, and give the buffer back to the client */
+static int hold_param_sets(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
+{
+	struct vb2_buffer *vb = &vbuf->vb2_buf;
+	unsigned int offset = vb->planes[0].data_offset;
+	unsigned int len = vb2_get_plane_payload(vb, 0) - offset;
+
+	if (!inst->param_sets) {
+		inst->param_sets = kmalloc(PARAM_SETS_HELD_SIZE, GFP_KERNEL);
+		if (!inst->param_sets)
+			return -ENOMEM;
+	}
+
+	if (inst->param_sets_len + len > PARAM_SETS_HELD_SIZE)
+		inst->param_sets_len = 0;
+
+	memcpy(inst->param_sets + inst->param_sets_len,
+	       vb2_plane_vaddr(vb, 0) + offset, len);
+	inst->param_sets_len += len;
+
+	v4l2_m2m_src_buf_remove_by_buf(inst->m2m_ctx, vbuf);
+	vbuf->sequence = inst->sequence_out++;
+	v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_DONE);
+
+	return 0;
+}
+
+/* Copy a buffer's picture behind the parameter sets held for it */
+static int join_param_sets(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf,
+			   struct hfi_frame_data *fdata)
+{
+	struct venus_buffer *buf = to_venus_buffer(vbuf);
+	struct vb2_buffer *vb = &vbuf->vb2_buf;
+	unsigned int offset = vb->planes[0].data_offset;
+	unsigned int len = vb2_get_plane_payload(vb, 0) - offset;
+	const void *data = vb2_plane_vaddr(vb, 0);
+
+	if (!data)
+		return -ENOMEM;
+
+	venus_helper_free_joined_buf(inst, vb);
+
+	buf->joined_size = inst->param_sets_len +
+			   max_t(size_t, vb2_plane_size(vb, 0), len);
+	buf->joined = dma_alloc_coherent(inst->core->dev, buf->joined_size,
+					 &buf->joined_addr, GFP_KERNEL);
+	if (!buf->joined)
+		return -ENOMEM;
+
+	memcpy(buf->joined, inst->param_sets, inst->param_sets_len);
+	memcpy(buf->joined + inst->param_sets_len, data + offset, len);
+
+	fdata->device_addr = buf->joined_addr;
+	fdata->alloc_len = buf->joined_size;
+	fdata->filled_len = inst->param_sets_len + len;
+	fdata->offset = 0;
+
+	inst->param_sets_len = 0;
+
+	return 0;
+}
+
+/* The firmware is done with a bitstream buffer, or with the session */
+void venus_helper_free_joined_buf(struct venus_inst *inst, struct vb2_buffer *vb)
+{
+	struct venus_buffer *buf = to_venus_buffer(to_vb2_v4l2_buffer(vb));
+
+	if (!buf->joined)
+		return;
+
+	dma_free_coherent(inst->core->dev, buf->joined_size, buf->joined,
+			  buf->joined_addr);
+	buf->joined = NULL;
+}
+EXPORT_SYMBOL_GPL(venus_helper_free_joined_buf);
+
 static int
 session_process_buf(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 {
@@ -566,6 +645,8 @@ session_process_buf(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 	struct vb2_buffer *vb = &vbuf->vb2_buf;
 	unsigned int type = vb->type;
 	struct hfi_frame_data fdata;
+	bool param_sets;
+	int ret;
 
 	memset(&fdata, 0, sizeof(fdata));
 	fdata.alloc_len = buf->size;
@@ -585,12 +666,24 @@ session_process_buf(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 
 		if (inst->session_type == VIDC_SESSION_TYPE_DEC) {
 			/*
-			 * Else the firmware takes it for a picture without
-			 * slices, and waits for a capture buffer to return
-			 * for it, before it has announced their size.
+			 * The firmware takes a buffer with nothing but
+			 * parameter sets for a picture without slices, and
+			 * waits for a capture buffer to return for it, before
+			 * it has announced their size. For H.264, a flag tells
+			 * it better. For HEVC, it makes the picture
+			 * nonetheless: send them along with the next one.
 			 */
-			if (has_only_param_sets(inst, vb))
-				fdata.flags |= HFI_BUFFERFLAG_CODECCONFIG;
+			param_sets = has_only_param_sets(inst, vb);
+			if (inst->hfi_codec != HFI_VIDEO_CODEC_HEVC) {
+				if (param_sets)
+					fdata.flags |= HFI_BUFFERFLAG_CODECCONFIG;
+			} else if (param_sets && !(fdata.flags & HFI_BUFFERFLAG_EOS)) {
+				return hold_param_sets(inst, vbuf);
+			} else if (inst->param_sets_len && fdata.filled_len) {
+				ret = join_param_sets(inst, vbuf, &fdata);
+				if (ret)
+					return ret;
+			}
 
 			put_ts_metadata(inst, vbuf);
 		}

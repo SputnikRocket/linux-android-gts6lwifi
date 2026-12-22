@@ -229,8 +229,16 @@ vdec_try_fmt_common(struct venus_inst *inst, struct v4l2_format *f)
 		pfmt[0].sizeimage = szimage;
 		pfmt[0].bytesperline = ALIGN(stride, 128);
 	} else {
-		pfmt[0].sizeimage = clamp_t(u32, pfmt[0].sizeimage, 0, SZ_8M);
-		pfmt[0].sizeimage = max(pfmt[0].sizeimage, szimage);
+		/*
+		 * The client knows how large its stream's frames get: take the
+		 * size it asks for, and only choose one if it doesn't. Its
+		 * resolution is no guide: before the stream's headers have been
+		 * parsed, it may be anything, and be clamped to the maximum.
+		 */
+		if (!pfmt[0].sizeimage)
+			pfmt[0].sizeimage = szimage;
+		pfmt[0].sizeimage = ALIGN(clamp_t(u32, pfmt[0].sizeimage, SZ_4K, SZ_8M),
+					  SZ_4K);
 		pfmt[0].bytesperline = 0;
 	}
 
@@ -309,6 +317,7 @@ static int vdec_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		pixmp->width = inst->out_width;
 		pixmp->height = inst->out_height;
+		pixmp->plane_fmt[0].sizeimage = inst->input_buf_size;
 	}
 
 	vdec_try_fmt_common(inst, f);
@@ -975,11 +984,13 @@ static int vdec_queue_setup(struct vb2_queue *q,
 	switch (q->type) {
 	case V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE:
 		*num_planes = inst->fmt_out->num_planes;
-		sizes[0] = venus_helper_get_framesz(inst->fmt_out->pixfmt,
-						    inst->out_width,
-						    inst->out_height);
-		sizes[0] = max(sizes[0], inst->input_buf_size);
-		inst->input_buf_size = sizes[0];
+		/* As negotiated with S_FMT, if it was */
+		if (!inst->input_buf_size)
+			inst->input_buf_size =
+				venus_helper_get_framesz(inst->fmt_out->pixfmt,
+							 inst->out_width,
+							 inst->out_height);
+		sizes[0] = inst->input_buf_size;
 		*num_buffers = max(*num_buffers, in_num);
 		inst->num_input_bufs = *num_buffers;
 		inst->num_output_bufs = out_num;

@@ -627,14 +627,21 @@ static int fts1ba90a_exit_lowpower(struct fts1ba90a *ts)
 }
 
 /*
- * Bring the controller to the state it should be in: off while the input
- * device is closed; scanning while it is open and the panel is on; with the
- * panel off, watching for the wakeup gesture if it may wake the system, and
- * off otherwise. Called with the input device's mutex held.
+ * Bring the controller to the state it should be in: scanning while the
+ * panel is on; with the panel off, watching for the wakeup gesture if it may
+ * wake the system, and off otherwise. Without a panel to follow, scanning
+ * while the input device is open. Called with the input device's mutex held.
+ *
+ * When it follows a panel, the controller doesn't wait for the input device
+ * to be opened: one that is off as the panel powers on senses nothing once
+ * started, until the panel has been off and on again. Android starts its
+ * display, which does that, before it opens the input device. As Samsung's
+ * driver does, keep it on from the start.
  */
 static int fts1ba90a_update(struct fts1ba90a *ts, bool open)
 {
-	bool on = open && (ts->panel_on || device_may_wakeup(&ts->client->dev));
+	bool on = drm_is_panel_follower(&ts->client->dev) ?
+		  ts->panel_on || device_may_wakeup(&ts->client->dev) : open;
 	bool lowpower = on && !ts->panel_on;
 	bool panel_restarted;
 	int ret;
@@ -903,6 +910,22 @@ static struct attribute *fts1ba90a_attrs[] = {
 };
 ATTRIBUTE_GROUPS(fts1ba90a);
 
+/* Following a panel, closing the input device doesn't stop the controller */
+static void fts1ba90a_teardown(void *data)
+{
+	struct fts1ba90a *ts = data;
+
+	guard(mutex)(&ts->input->mutex);
+
+	if (ts->running) {
+		disable_irq(ts->client->irq);
+		ts->running = false;
+		fts1ba90a_power_off(ts);
+	}
+	/* and keep it off, should the reset work still run */
+	ts->suspended = true;
+}
+
 static int fts1ba90a_probe(struct i2c_client *client)
 {
 	static const u8 dev_id_cmd = FTS_CMD_READ_DEVICE_ID;
@@ -930,7 +953,7 @@ static int fts1ba90a_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to get regulators\n");
 
-	/* Identify the controller, then leave it off until opened */
+	/* Identify the controller, then leave it off until it is wanted */
 	ret = fts1ba90a_power_on(ts);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to power on\n");
@@ -1008,7 +1031,12 @@ static int fts1ba90a_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request IRQ\n");
 
-	/* Cancelled once the device is unregistered, before the IRQ is freed */
+	/* Once nothing starts it any more, before the IRQ is freed */
+	ret = devm_add_action_or_reset(dev, fts1ba90a_teardown, ts);
+	if (ret)
+		return ret;
+
+	/* Cancelled once the device is unregistered, before the above */
 	ret = devm_work_autocancel(dev, &ts->update_work, fts1ba90a_update_work);
 	if (ret)
 		return ret;

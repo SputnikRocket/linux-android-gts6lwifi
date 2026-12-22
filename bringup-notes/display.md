@@ -14,6 +14,14 @@ the display's IOMMU, as stock maps it, stopped the display from starting, and
 is reverted. DisplayPort out
 is under USB-C.
 
+With an external display on, the panel's frames were cut off now and then, as
+the display engine's pipes moved between the two displays. The DSI hosts then
+stayed stuck: brightness changes stalled the display, the picture could be
+shifted, and the first switch on after a screen off stayed dark. A pipe now
+waits for its last user, the DSI hosts are reset after a cut frame, and a
+panel that doesn't take the command to switch off counts as off (all to be
+tested).
+
 See also: the AOSP tree's bringup-notes/display.md, for the other tree's side, where it has one.
 
 ## Changelog
@@ -520,3 +528,13 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-22 `b1b75d756` **drm/msm/dpu: Keep the sign of the colour matrix's coefficients**
   Negative coefficients counted as positive: Android's Boosted colours came
   out too bright and pinkish whenever the display engine composed the picture.
+
+- 2026-12-22 `a58d6ddf7` **drm/msm/dpu: Wait for a pipe's last user before taking it over**
+  A commit to one display could set up a pipe that the other one's commit had
+  let go of on paper only, under the frame being sent from it.
+
+- 2026-12-22 `e419f94a8` **drm/msm/dpu: Reset the DSI hosts after a frame that never completed**
+  They waited for the rest of the frame for good, and took no commands.
+
+- 2026-12-22 `6fc12804a` **drm/panel: samsung-amsa05rb06: Don't fail to switch off**
+  An error there had DRM skip the next switch on.

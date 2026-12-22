@@ -2,9 +2,11 @@
 
 Venus (IRIS1) gets SM8150 support in upstream's driver, with stock's clock
 rates and limits, built as modules that load their firmware from the vendor
-partition. Its firmware refused every decoding session ("insufficient
-resources"); the driver now declares its buffer counts as stock does, and
-reads the firmware's version (to be tested). Android's V4L2 codecs look for
+partition. The driver declares its buffer counts as stock does, which the
+firmware now takes. Decoding still failed at the start of every video: the
+firmware got a buffer of the size Android first sets, long before it knew the
+stream's. The driver now holds such buffers back (to be tested).
+Android's V4L2 codecs look for
 Venus among /dev/video0 to 9, so the camera subsystem is a module loaded after
 Venus.
 
@@ -108,3 +110,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   On SM8150 (IRIS1, HFI 4XX), the firmware answers every decoding session with
   a session error, HFI_ERR_SESSION_INSUFFICIENT_RESOURCES, right after the
   session starts and before any bitstream is queued.
+
+- 2026-12-22 `a80d68315` **media: venus: Hold capture buffers back until the source change event**
+  Android's decoder gives the coded size as -1 x -1, taken for 4096x4096, then
+  queues a 96x96 buffer, which the firmware refused as too small.

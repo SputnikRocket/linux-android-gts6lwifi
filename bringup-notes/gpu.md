@@ -1,21 +1,16 @@
 # GPU
 
 The Adreno 640, on upstream's msm driver, with stock's clocks, speed bins and
-DDR bandwidth votes, and Mesa in userspace. It works, with page faults and
-hangchecks from the first drawing on, with either Mesa build, and with UBWC
-off as well. Both have a cause now, with fixes to be tested:
+DDR bandwidth votes, and Mesa in userspace. It works. The hangs, one per boot
+and more on a long uptime, are gone: a fault while the SMMU stalls the GPU has
+the driver save the GPU's state, which halted the command processor for good.
 
-- The faults: the CCU (colour cache) reads from the start of the 64 KiB block
-  that a buffer's address is in, and nothing is mapped there when the buffer
-  starts further on. Large buffers now start on such a block.
-- The hangs: a fault while the SMMU stalls the GPU on faults has the driver
-  save the GPU's state, which halted the command processor for good. The hang
-  detection then reset the GPU. The stall is on again only once the saved
-  state is gone, which devcoredump drops after 5 minutes: hence hangs 302 s
-  or more apart on a long uptime. The CP is now left running.
-
-Buffers whose address userspace picks, as Mesa's Vulkan driver does, keep
-their alignment of a page, and may still fault.
+Page faults remain, without a visible effect: the CCU (colour cache) reads
+from the start of the 64 KiB block that a buffer's address is in, and nothing
+is mapped there when the buffer starts further on. Large buffers start
+on such blocks; small ones, whose blocks still faulted, now get blocks of
+their own too (to be tested). Buffers whose address userspace picks, as Mesa's Vulkan
+driver does, keep their alignment of a page, and may still fault.
 
 See also: the AOSP tree's bringup-notes/gpu.md, for the other tree's side, where it has one.
 
@@ -53,3 +48,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-22 `59e22026e` **drm/msm: Align large buffers to 64 KiB in the GPU's address space**
   Buffers of 64 KiB and more start on a 64 KiB block, as the CCU reads from
   the start of one, and as Qualcomm's driver aligns them.
+
+- 2026-12-22 `d83bc8d25` **drm/msm: Give small buffers 64 KiB blocks of the GPU's address space too**
+  The faults that were left came from small surfaces, in blocks with an
+  unmapped first page.

@@ -5,7 +5,9 @@ S2MM005 runs Type-C and PD, and its driver sets the roles, the orientation,
 the PTN36502 redriver and the QMP PHY, turns VBUS on as a source, and handles
 DisplayPort alternate mode, on four lanes where the pin assignment has no USB
 3. Tested: sink, host and USB 3 both ways, DisplayPort with the plug both
-ways. It sets the sink capabilities as stock does, reports the PD contract,
+ways and on four lanes. Some modes don't last yet: 1280x1024 turned dark blue,
+and 5120x1440 dropped out after some seconds (see display.md for one possible
+cause). It sets the sink capabilities as stock does, reports the PD contract,
 and asks a PD charger for up to 9 V and 15 W. As stock, the sink's IRQ_HPD
 reaches the display driver, and on a detach the PHY stays with DisplayPort
 until the next attach.
@@ -269,3 +271,6 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   Handling an IRQ_HPD as one reset the tablet as a display was plugged in: the
   first look at the connector counted as an IRQ_HPD, and the link maintenance
   touched registers whose clock is off before the link is trained.
+
+- 2026-12-22 `a58d6ddf7` **drm/msm/dpu: Wait for a pipe's last user before taking it over**
+  See display.md: the external display could lose its pipes as well.

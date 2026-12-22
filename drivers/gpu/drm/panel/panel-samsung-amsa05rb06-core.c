@@ -129,6 +129,12 @@ static const u8 ana38401_gamma_nominal[ANA38401_GAMMA_LEN] = {
 /* What is left to do after Display On, from a work item: amsa05rb06_calib_work() */
 #define AMSA05RB06_CALIB_DELAY_MS	1000
 
+/*
+ * The boot has two power-ons, the console's and Android's. Don't read the
+ * calibration after later ones, see there.
+ */
+#define AMSA05RB06_CALIB_TRIES		2
+
 /* Display On must not be sent earlier than this after reset (TCON_RDY) */
 #define AMSA05RB06_DISPLAY_ON_DELAY_MS	220
 
@@ -185,6 +191,7 @@ struct amsa05rb06 {
 	/* The gamma for 360 nits, from the calibration */
 	u8 gamma[ANA38401_GAMMA_LEN];
 	bool gamma_calibrated;
+	unsigned int calib_tries;
 	/* ... and for each brightness level (ana38401_levels) */
 	u8 level_gamma[ANA38401_DIMMING_LEVELS][ANA38401_GAMMA_LEN];
 	bool level_gamma_ok;
@@ -691,26 +698,13 @@ static int amsa05rb06_read_hbm(struct amsa05rb06 *ctx, const u8 *mtp)
 /*
  * By its name in Samsung's tables, this setting turns on the sync signals
  * that the DDI gives the touchscreen controller. It is the first command
- * after a reset, as in Samsung's sequence. Should the DDI miss it, the
- * picture wouldn't show it, but touch could stay dead: send it again once
+ * after a reset, as in Samsung's sequence. After a boot, the DDI doesn't have
+ * it: the picture doesn't show that, but touch is dead. Send it again once
  * the panel is on.
- *
- * Temporary, for touch after boot: log what the DDI had before that.
  */
 static void amsa05rb06_repeat_tsp_sync(struct amsa05rb06 *ctx)
 {
-	struct mipi_dsi_device *dsi = ctx->dsi[0];
-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
-	u8 val = 0;
-	int ret;
-
-	ret = ana38401_read(dsi, ANA38401_GPARA_DATA, ANA38401_GP_TSP_SYNC,
-			    &val, 1);
-	if (ret)
-		dev_info(&dsi->dev, "touch sync: cannot read it: %d\n", ret);
-	else
-		dev_info(&dsi->dev, "touch sync: %#04x, wrote %#04x\n", val,
-			 ANA38401_TSP_SYNC_ON);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi[0] };
 
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_TSP_SYNC, ANA38401_TSP_SYNC_ON);
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_UPDATE, 0x01);
@@ -723,6 +717,10 @@ static void amsa05rb06_repeat_tsp_sync(struct amsa05rb06 *ctx)
  * driver's probe (from mipi_dsi_attach()), where reads have kept the probe
  * from finishing, and storage and USB from probing after it. Then apply its
  * gamma right away, and at every power-on.
+ *
+ * Only read the panel this early after a boot: once it has been off for a
+ * while, it doesn't answer, and its left half then stays as it is until the
+ * next power-on.
  */
 static void amsa05rb06_calib_work(struct work_struct *work)
 {
@@ -739,8 +737,9 @@ static void amsa05rb06_calib_work(struct work_struct *work)
 		return;
 
 	amsa05rb06_repeat_tsp_sync(ctx);
-	if (ctx->gamma_calibrated)
+	if (ctx->gamma_calibrated || ctx->calib_tries >= AMSA05RB06_CALIB_TRIES)
 		return;
+	ctx->calib_tries++;
 
 	ret = ana38401_read(dsi, ANA38401_MTP, ANA38401_MTP_OFFSET, mtp,
 			    sizeof(mtp));

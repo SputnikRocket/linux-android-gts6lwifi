@@ -509,14 +509,22 @@ static int msm_dp_irq_hpd_handle(struct msm_dp_display_private *dp)
 			dp->msm_dp_display.connector_type,
 			dp->link->sink_count);
 
+	/* The link must not go off meanwhile: see msm_dp_display_disable() */
+	guard(mutex)(&dp->plugged_lock);
+
 	/* check for any test request issued by sink */
 	rc = msm_dp_link_process_request(dp->link);
 	if (!rc) {
 		sink_request = dp->link->sink_request;
 		drm_dbg_dp(dp->drm_dev, "sink_request=%d\n", sink_request);
+		/*
+		 * With the link off, its status is never good, and there is
+		 * nothing to maintain: the controller's link registers have no
+		 * clock then, and touching them takes the whole SoC down.
+		 */
 		if (sink_request & DS_PORT_STATUS_CHANGED)
 			rc = msm_dp_display_process_hpd_high(dp);
-		else
+		else if (dp->msm_dp_display.power_on)
 			rc = msm_dp_display_handle_irq_hpd(dp);
 	}
 
@@ -718,6 +726,9 @@ static int msm_dp_display_disable(struct msm_dp_display_private *dp,
 				  struct msm_dp_panel *msm_dp_panel)
 {
 	struct msm_dp *msm_dp_display = &dp->msm_dp_display;
+
+	/* Not while an IRQ_HPD has the link maintained */
+	guard(mutex)(&dp->plugged_lock);
 
 	if (!msm_dp_display->power_on)
 		return 0;
@@ -1566,12 +1577,13 @@ void msm_dp_bridge_hpd_notify(struct drm_bridge *bridge,
 			msm_dp_hpd_unplug_handle(dp);
 			msm_dp_hpd_plug_handle(dp);
 		} else if (hpd_link_status == ISR_IRQ_HPD_PULSE_COUNT ||
-			   dp->plugged) {
+			   (dp->plugged && msm_dp_display->power_on)) {
 			/*
 			 * Over USB-C, the controller's HPD input may see no
 			 * pulse: the Type-C controller passes on the sink's
 			 * IRQ_HPD (from an Attention) as another "connected"
-			 * while the sink is plugged
+			 * while the sink is plugged. So does each detection of
+			 * the connector, where this only checks the link.
 			 */
 			msm_dp_irq_hpd_handle(dp);
 		} else {

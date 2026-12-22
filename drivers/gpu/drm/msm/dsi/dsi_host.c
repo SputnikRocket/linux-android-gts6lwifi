@@ -1602,8 +1602,12 @@ static void dsi_err_worker(struct work_struct *work)
 	u32 status = msm_host->err_work_state;
 
 	pr_err_ratelimited("%s: status=%x\n", __func__, status);
-	if (status & DSI_ERR_STATE_MDP_FIFO_UNDERFLOW)
-		dsi_sw_reset(msm_host);
+	if (status & DSI_ERR_STATE_MDP_FIFO_UNDERFLOW) {
+		guard(mutex)(&msm_dsi_ctrl_mutex);
+
+		if (msm_host->enabled)
+			dsi_sw_reset(msm_host);
+	}
 
 	/* It is safe to clear here because error irq is disabled. */
 	msm_host->err_work_state = 0;
@@ -1805,9 +1809,9 @@ void msm_dsi_host_sw_reset(struct mipi_dsi_host *host)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 
-	guard(mutex)(&msm_host->cmd_mutex);
+	guard(mutex)(&msm_dsi_ctrl_mutex);
 
-	if (msm_host->power_on)
+	if (msm_host->enabled)
 		dsi_sw_reset(msm_host);
 }
 
@@ -2500,6 +2504,8 @@ int msm_dsi_host_enable(struct mipi_dsi_host *host)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 
+	guard(mutex)(&msm_dsi_ctrl_mutex);
+
 	dsi_op_mode_config(msm_host,
 		!!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO), true);
 
@@ -2519,6 +2525,8 @@ int msm_dsi_host_enable(struct mipi_dsi_host *host)
 int msm_dsi_host_disable(struct mipi_dsi_host *host)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+
+	guard(mutex)(&msm_dsi_ctrl_mutex);
 
 	msm_host->enabled = false;
 	dsi_op_mode_config(msm_host,

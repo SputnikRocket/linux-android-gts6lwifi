@@ -521,6 +521,15 @@ int msm_dsi_manager_connector_init(struct msm_dsi *msm_dsi,
 	return 0;
 }
 
+/*
+ * A transfer changes DSI_CTRL and puts it back after; a reset clears its
+ * enable bit for 20 ms and then does the same. If they overlapped, the
+ * transfer would leave the host disabled for good, and with it a half of the
+ * picture. Both hosts of a bonded pair take part in a transfer, so this is
+ * for all hosts.
+ */
+DEFINE_MUTEX(msm_dsi_ctrl_mutex);
+
 int msm_dsi_manager_cmd_xfer(int id, const struct mipi_dsi_msg *msg)
 {
 	struct msm_dsi *msm_dsi = dsi_mgr_get_dsi(id);
@@ -540,6 +549,8 @@ int msm_dsi_manager_cmd_xfer(int id, const struct mipi_dsi_msg *msg)
 	 */
 	if (need_sync && (id == DSI_0))
 		return is_read ? msg->rx_len : msg->tx_len;
+
+	guard(mutex)(&msm_dsi_ctrl_mutex);
 
 	if (need_sync && msm_dsi0) {
 		ret = msm_dsi_host_xfer_prepare(msm_dsi0->host, msg);

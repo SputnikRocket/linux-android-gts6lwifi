@@ -22,6 +22,12 @@ waits for its last user, the DSI hosts are reset after a cut frame, and a
 panel that doesn't take the command to switch off counts as off (all to be
 tested).
 
+The panel must only be read early after a boot. Once it has been off for a
+while, it takes commands but answers no reads, and the picture on its left
+half, which has the DSI link that was read from, stays frozen until the next
+power-on. Why isn't known. The driver reads the calibration at the first
+power-on, or the second, and nothing later (to be tested).
+
 See also: the AOSP tree's bringup-notes/display.md, for the other tree's side, where it has one.
 
 ## Changelog
@@ -557,3 +563,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   The reset after an underflow could cross with a command to the panel, which
   left one of the two DSI controllers disabled: every frame then timed out,
   until the screen was off and on.
+
+- 2026-12-22 `6f24721ba` **drm/panel: samsung-amsa05rb06: Don't read the panel after later power-ons**
+  Reading the touchscreen's setting back, for the log, froze the left half of
+  the picture whenever the screen came on after having been off for a while.

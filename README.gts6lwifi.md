@@ -24,7 +24,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). No white bars at boot. The handover still shows SMMU faults and coloured stripes | [display](bringup-notes/display.md) |
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), without hangs or page faults | [GPU](bringup-notes/gpu.md) |
-| Video encoder and decoder: Venus (IRIS1) | Probes. The firmware takes the driver's sessions and buffers. Screen recording works, but a damaged frame may be in it (open). Playback shows no picture yet: fixes to be tested | [video codecs](bringup-notes/video-codecs.md) |
+| Video encoder and decoder: Venus (IRIS1) | Probes. The firmware takes the driver's sessions and buffers. Screen recording works, but a frame or two may be damaged in it: fix to be tested. Playback shows no picture yet: fix in the AOSP tree, to be tested. HEVC doesn't start at all (open) | [video codecs](bringup-notes/video-codecs.md) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; no Android camera HAL yet | [cameras](bringup-notes/cameras.md) |
 | Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from two of the ADSP's streams (fast and deep buffer). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
@@ -373,10 +373,12 @@ After most boots the controller sensed nothing, though it answered every
 command, until the screen had been off and on. The panel's first power
 cycle, as Android starts its display, doesn't bring it back, the next one
 does, and nothing done to the controller alone. The panel driver now sends
-the panel's setting for the touchscreen again once the panel is on, and logs
-what it was before ("touch sync"), and keeps the panel off at least a second.
-The log and the `diag` module parameter, which runs single steps against the
-running controller, are temporary (see [Debugging](#debugging)).
+the panel's setting for the touchscreen again once the panel is on, and keeps
+the panel off at least a second. It must not read the setting back: a panel
+that has been off for a while doesn't answer, and its left half then stays
+frozen until the next power-on. The `diag` module parameter, which runs single
+steps against the running controller, is temporary (see
+[Debugging](#debugging)).
 
 ### Remote processors
 
@@ -601,7 +603,11 @@ The firmware answered every decoding session with "insufficient resources"
 right after it started. Stock's driver declares to it, for each buffer
 type, the firmware's own minimum as the buffers the host keeps, and the
 decoded picture buffers at that minimum; the Venus driver declared 32 of
-each. On IRIS1 it now declares them as stock does (to be tested).
+each. On IRIS1 it now declares them as stock does, which the firmware takes.
+
+Venus doesn't see the CPU's caches. The bitstream's buffers come from the
+client, as dma-bufs, whose caches vb2 leaves to whoever made them, at their
+first use only; the driver syncs them each time they are queued and dequeued.
 
 While devices still wait for a driver, the clock and power domain
 controllers keep the bootloader's state (`sync_state() pending`), and the

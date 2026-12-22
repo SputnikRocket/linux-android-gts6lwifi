@@ -12,7 +12,8 @@ restart of it doesn't help while the panel stays on: what it lacks comes from
 the panel. That is the panel's setting for the touchscreen, which reads as 0
 once the panel is on, though it is among the commands that turn it on: the
 panel's driver now sends it a second time, and the touchscreen has worked
-after each boot since. The touchscreen's driver keeps a temporary diag parameter to look into it.
+after each boot since. The touchscreen's driver keeps a temporary diag
+parameter to look into it.
 
 See also: the AOSP tree's bringup-notes/touchscreen.md, for the other tree's side, where it has one.
 
@@ -155,3 +156,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-22 `100be5967` **Input: fts1ba90a: Wait for the panel before starting the controller**
   The driver set everything up, found the panel missing, undid it, and did it
   again later.
+
+- 2026-12-22 `6f24721ba` **drm/panel: samsung-amsa05rb06: Don't read the panel after later power-ons**
+  The setting for the touchscreen is now only written, not read back and
+  logged. See display.md.

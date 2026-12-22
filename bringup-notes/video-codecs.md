@@ -7,9 +7,12 @@ firmware now takes. Decoding still failed at the start of every video: the
 firmware got a buffer of the size Android first sets, long before it knew the
 stream's. The driver now holds such buffers back, and the firmware's error is
 gone, and the two agree on the size of the bitstream's buffers. The encoder
-works, for screen recordings, in which a damaged frame may be (open). The
-decoders got to the stream's size (VP8, VP9), or stopped at its parameter sets
-(H.264, HEVC): both fixed (to be tested).
+works, for screen recordings, in which a frame or two may be damaged: the CPU
+may have read old data from its caches, which the driver now syncs (to be
+tested). The H.264, VP8 and VP9 decoders get to the stream's size and ask for
+the picture buffers, which Android's side didn't know what to do with (fixed
+there, to be tested). The HEVC decoder takes the start of the stream and never
+answers (open).
 Android's V4L2 codecs look for Venus among /dev/video0 to 9, so the camera
 subsystem is a module loaded after Venus.
 
@@ -135,3 +138,8 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   Android sends the parameter sets of H.264 and HEVC streams in buffers of
   their own, which the firmware took for pictures, and waited: say what they
   are.
+
+- 2026-12-22 `ffdaf2be1` **media: venus: Sync the bitstream dma-bufs for the CPU**
+  The caches of the bitstream's buffers, which are the client's, were only
+  synced at their first use. Venus doesn't see the CPU's caches, and Android
+  doesn't sync them either: this may be what damages frames in recordings.

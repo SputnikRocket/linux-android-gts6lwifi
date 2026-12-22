@@ -3,6 +3,7 @@
  * Copyright (c) 2012-2016, The Linux Foundation. All rights reserved.
  * Copyright (C) 2017 Linaro Ltd.
  */
+#include <linux/dma-buf.h>
 #include <linux/idr.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
@@ -1547,11 +1548,32 @@ int venus_helper_vb2_buf_init(struct vb2_buffer *vb)
 }
 EXPORT_SYMBOL_GPL(venus_helper_vb2_buf_init);
 
+/*
+ * The dma-buf of a bitstream buffer, which the CPU reads or writes as well.
+ *
+ * vb2 leaves a dma-buf's caches to its exporter, which syncs them as it is
+ * mapped: with the first VIDIOC_QBUF only, for as long as the client queues
+ * the same dma-buf with the same index. Android's clients do that, and don't
+ * sync the buffers (DMA_BUF_IOCTL_SYNC) either.
+ */
+static struct dma_buf *bitstream_dmabuf(struct vb2_buffer *vb)
+{
+	struct venus_inst *inst = vb2_get_drv_priv(vb->vb2_queue);
+	bool decoder = inst->session_type == VIDC_SESSION_TYPE_DEC;
+
+	if (vb->memory != VB2_MEMORY_DMABUF ||
+	    decoder != V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type))
+		return NULL;
+
+	return vb->planes[0].dbuf;
+}
+
 int venus_helper_vb2_buf_prepare(struct vb2_buffer *vb)
 {
 	struct venus_inst *inst = vb2_get_drv_priv(vb->vb2_queue);
 	unsigned int out_buf_size = venus_helper_get_opb_size(inst);
 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+	struct dma_buf *dbuf;
 
 	if (V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type)) {
 		if (vbuf->field == V4L2_FIELD_ANY)
@@ -1570,9 +1592,22 @@ int venus_helper_vb2_buf_prepare(struct vb2_buffer *vb)
 	    vb2_plane_size(vb, 0) < inst->input_buf_size)
 		return -EINVAL;
 
+	dbuf = bitstream_dmabuf(vb);
+	if (dbuf)
+		return dma_buf_end_cpu_access(dbuf, vb->vb2_queue->dma_dir);
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(venus_helper_vb2_buf_prepare);
+
+void venus_helper_vb2_buf_finish(struct vb2_buffer *vb)
+{
+	struct dma_buf *dbuf = bitstream_dmabuf(vb);
+
+	if (dbuf)
+		dma_buf_begin_cpu_access(dbuf, vb->vb2_queue->dma_dir);
+}
+EXPORT_SYMBOL_GPL(venus_helper_vb2_buf_finish);
 
 static void cache_payload(struct venus_inst *inst, struct vb2_buffer *vb)
 {

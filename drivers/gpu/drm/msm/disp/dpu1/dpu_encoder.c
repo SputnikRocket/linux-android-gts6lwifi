@@ -2057,6 +2057,25 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
 					 dsc, dsc_common_mode, initial_lines);
 }
 
+/*
+ * After a command mode frame that never completed, the DSI hosts still wait
+ * for the rest of it: they would send no command until then, and take the
+ * start of the next frame for it, which shifts the picture. Reset them, as
+ * Qualcomm's driver does.
+ */
+static void dpu_encoder_reset_dsi(struct dpu_encoder_virt *dpu_enc)
+{
+	struct msm_drm_private *priv = dpu_enc->base.dev->dev_private;
+	const struct msm_display_info *disp_info = &dpu_enc->disp_info;
+	int i;
+
+	if (disp_info->intf_type != INTF_DSI || !disp_info->is_cmd_mode)
+		return;
+
+	for (i = 0; i < disp_info->num_of_h_tiles; i++)
+		msm_dsi_sw_reset(priv->kms->dsi[disp_info->h_tile_instance[i]]);
+}
+
 /**
  * dpu_encoder_prepare_for_kickoff - schedule double buffer flip of the ctl
  *	path (i.e. ctl flush and start) at next appropriate time.
@@ -2094,6 +2113,7 @@ void dpu_encoder_prepare_for_kickoff(struct drm_encoder *drm_enc)
 		for (i = 0; i < dpu_enc->num_phys_encs; i++) {
 			dpu_encoder_helper_hw_reset(dpu_enc->phys_encs[i]);
 		}
+		dpu_encoder_reset_dsi(dpu_enc);
 	}
 
 	if (dpu_enc->dsc)

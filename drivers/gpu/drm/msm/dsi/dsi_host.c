@@ -1800,6 +1800,17 @@ static int dsi_host_detach(struct mipi_dsi_host *host,
 	return 0;
 }
 
+/* Have the controller forget about a frame that was cut off */
+void msm_dsi_host_sw_reset(struct mipi_dsi_host *host)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+
+	guard(mutex)(&msm_host->cmd_mutex);
+
+	if (msm_host->power_on)
+		dsi_sw_reset(msm_host);
+}
+
 static ssize_t dsi_host_transfer(struct mipi_dsi_host *host,
 					const struct mipi_dsi_msg *msg)
 {

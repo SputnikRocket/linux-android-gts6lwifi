@@ -5,12 +5,14 @@ S2MM005 runs Type-C and PD, and its driver sets the roles, the orientation,
 the PTN36502 redriver and the QMP PHY, turns VBUS on as a source, and handles
 DisplayPort alternate mode, on four lanes where the pin assignment has no USB
 3. Tested: sink, host and USB 3 both ways, DisplayPort with the plug both
-ways and on four lanes. An external display flashes dark blue while the
-picture on it changes, if its layers are 3840 pixels wide: the display engine
-runs out of data, at any clock. A mirrored picture, whose layers are narrower,
-is clean, and so is 1280x720. The display now gets its priority in the memory
-system and keeps its address prefetching after a suspend, as on stock (to be
-tested). A 5120x1440 display drops the connection after some seconds, also
+ways and on four lanes. An external display flashes dark blue at times while
+the picture on it changes: the display engine runs out of data, at any clock.
+It takes wide or scaled layers on top of each other, such as the wallpaper,
+scaled to the display, under a desktop of 2560 pixels or more; a mirrored
+picture, a single unscaled layer and 1280x720 are clean. The display now gets
+its priority in the memory system and keeps its address prefetching after a
+suspend, as on stock (to be tested). USB died in the first suspend during or
+after the use of a display, until the next boot: fixed (to be tested). A 5120x1440 display drops the connection after some seconds, also
 without running out of data (open). It sets the sink capabilities as stock does, reports the PD contract,
 and asks a PD charger for up to 9 V and 15 W. As stock, the sink's IRQ_HPD
 reaches the display driver, and on a detach the PHY stays with DisplayPort
@@ -289,3 +291,11 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-22 `e770a2930` **drm/msm/dpu: Use SM8150's own QoS LUT for pipes with a scaler**
   Stock has these pipes ask for priority sooner than the others.
+
+- 2026-12-22 `4a4bb055a` **phy: qcom: qmp-combo: Restart USB while DisplayPort has the PHY**
+  A suspend while DisplayPort held the PHY, or after unplugging a display with
+  the screen off, left USB dead until the next boot: the USB 3 PHY was started
+  while held in reset or powered down, and the USB controller gave up.
+
+- 2026-12-22 `850687f6f` **drm/msm/dp: Let go of the PHY when unplugged with the display off**
+  DisplayPort kept the PHY up after the display was gone.

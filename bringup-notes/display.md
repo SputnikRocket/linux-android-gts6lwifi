@@ -552,3 +552,8 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-22 `5db798727` **drm/panel: samsung-amsa05rb06: Repeat the touchscreen's sync setting**
   See touchscreen.md.
+
+- 2026-12-22 `99d7e1745` **drm/msm/dsi: Don't reset the controller during a transfer**
+  The reset after an underflow could cross with a command to the panel, which
+  left one of the two DSI controllers disabled: every frame then timed out,
+  until the screen was off and on.

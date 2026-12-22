@@ -183,3 +183,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   for Android's offloaded playback to an external display: the DSP decodes,
   and the routing takes it to DISPLAY_PORT_RX. The speakers stay on PCM: their
   tuning and the rotation's stereo run in the audio HAL.
+
+- 2026-12-22 `346303f9d` **ASoC: cs48l32: Suspend with the system**
+  After a system suspend, the codec counted as active with its core supply off,
+  and the kernel warned of an unbalanced regulator.

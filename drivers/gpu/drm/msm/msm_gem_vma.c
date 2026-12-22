@@ -391,15 +391,14 @@ msm_gem_vma_new(struct drm_gpuvm *gpuvm, struct drm_gem_object *obj,
 		/*
 		 * The A6xx's CCU also reads from the start of the 64 KiB block
 		 * that a buffer's address is in, which faults if nothing is
-		 * mapped there. Start large buffers, surfaces among them, on
-		 * such a block, as Qualcomm's driver does; where that doesn't
-		 * fit, as for a range given by the caller, on any page.
+		 * mapped there. Give each buffer blocks of its own, small ones
+		 * too, as surfaces can be small: that also leaves no holes that
+		 * later searches would try in vain. Where that doesn't fit, as
+		 * in a range given by the caller, use any page.
 		 */
-		ret = -ENOSPC;
-		if (obj->size >= SZ_64K)
-			ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
-							  obj->size, SZ_64K, 0,
-							  range_start, range_end, 0);
+		ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
+						  ALIGN(obj->size, SZ_64K), SZ_64K, 0,
+						  range_start, range_end, 0);
 		if (ret == -ENOSPC)
 			ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
 							  obj->size, PAGE_SIZE, 0,

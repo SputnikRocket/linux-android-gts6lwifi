@@ -41,8 +41,12 @@
 /* timeout in ms waiting for frame done */
 #define DPU_CRTC_FRAME_DONE_TIMEOUT_MS	60
 
+/*
+ * A colour matrix coefficient, S31.32 in sign and magnitude, for the PCC
+ * block: S3.15 in two's complement, 18 bits with the sign
+ */
 #define	CONVERT_S3_15(val) \
-	(((((u64)val) & ~BIT_ULL(63)) >> 17) & GENMASK_ULL(17, 0))
+	(drm_color_ctm_s31_32_to_qm_n(val, 3, 15) & GENMASK_ULL(17, 0))
 
 static struct dpu_kms *_dpu_crtc_get_kms(struct drm_crtc *crtc)
 {

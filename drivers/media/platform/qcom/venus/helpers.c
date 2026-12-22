@@ -1523,10 +1523,18 @@ void venus_helper_vb2_buf_queue(struct vb2_buffer *vb)
 
 	v4l2_m2m_buf_queue(m2m_ctx, vbuf);
 
-	/* Skip processing queued capture buffers after LAST flag */
+	/*
+	 * Skip processing queued capture buffers after LAST flag, and before
+	 * the first source change event: until then, the firmware goes by the
+	 * coded format's size, and takes smaller buffers, as for a capture
+	 * format set since, for an error. The client sets the queue up again
+	 * after the event.
+	 */
 	if (inst->session_type == VIDC_SESSION_TYPE_DEC &&
 	    V4L2_TYPE_IS_CAPTURE(vb->vb2_queue->type) &&
-	    inst->codec_state == VENUS_DEC_STATE_DRC)
+	    (inst->codec_state == VENUS_DEC_STATE_DRC ||
+	     inst->codec_state == VENUS_DEC_STATE_INIT ||
+	     inst->codec_state == VENUS_DEC_STATE_CAPTURE_SETUP))
 		return;
 
 	cache_payload(inst, vb);

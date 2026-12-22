@@ -868,7 +868,12 @@ static int amsa05rb06_disable(struct drm_panel *panel)
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 100);
 
-	return dsi_ctx.accum_err;
+	/*
+	 * The panel loses its power next, whether it took the command or not.
+	 * With an error, DRM would count it as still enabled, and leave it
+	 * dark when it is switched on again.
+	 */
+	return 0;
 }
 
 static int amsa05rb06_unprepare(struct drm_panel *panel)

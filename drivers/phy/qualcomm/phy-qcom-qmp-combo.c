@@ -4235,6 +4235,17 @@ static int qmp_combo_dp_power_off(struct phy *phy)
 	return 0;
 }
 
+/*
+ * Is the USB3 PHY to run? In DP-only mode, the USB controller may still use
+ * its PHY, but for USB2 alone: all that takes is the pipe clock, which comes
+ * with qmp_combo_com_init(). The USB3 PHY is held in reset, and would never
+ * start.
+ */
+static bool qmp_combo_usb3_in_use(struct qmp_combo *qmp)
+{
+	return qmp->usb_init_count && qmp->qmpphy_mode != QMPPHY_MODE_DP_ONLY;
+}
+
 static int qmp_combo_usb_power_on(struct phy *phy)
 {
 	struct qmp_combo *qmp = phy_get_drvdata(phy);
@@ -4249,6 +4260,12 @@ static int qmp_combo_usb_power_on(struct phy *phy)
 	void __iomem *status;
 	unsigned int val;
 	int ret;
+
+	/*
+	 * qmp_combo_usb_power_off() clears this, and qmp_combo_com_init() only
+	 * sets it if DP doesn't have the common block up already
+	 */
+	qphy_setbits(pcs, cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL], SW_PWRDN);
 
 	qmp_configure(qmp->dev, serdes, cfg->serdes_tbl, cfg->serdes_tbl_num);
 
@@ -4279,15 +4296,8 @@ static int qmp_combo_usb_power_on(struct phy *phy)
 	status = pcs + cfg->regs[QPHY_PCS_STATUS];
 	ret = readl_poll_timeout(status, val, !(val & PHYSTATUS), 200,
 			PHY_INIT_COMPLETE_TIMEOUT);
-	if (ret) {
+	if (ret)
 		dev_err(qmp->dev, "phy initialization timed-out\n");
-		goto err_disable_pipe_clk;
-	}
-
-	return 0;
-
-err_disable_pipe_clk:
-	clk_disable_unprepare(qmp->pipe_clk);
 
 	return ret;
 }
@@ -4321,13 +4331,16 @@ static int qmp_combo_usb_init(struct phy *phy)
 	if (ret)
 		goto out_unlock;
 
+	qmp->usb_init_count++;
+
+	if (!qmp_combo_usb3_in_use(qmp))
+		goto out_unlock;
+
 	ret = qmp_combo_usb_power_on(phy);
 	if (ret) {
+		qmp->usb_init_count--;
 		qmp_combo_com_exit(qmp, false);
-		goto out_unlock;
 	}
-
-	qmp->usb_init_count++;
 
 out_unlock:
 	mutex_unlock(&qmp->phy_mutex);
@@ -4340,9 +4353,11 @@ static int qmp_combo_usb_exit(struct phy *phy)
 	int ret;
 
 	mutex_lock(&qmp->phy_mutex);
-	ret = qmp_combo_usb_power_off(phy);
-	if (ret)
-		goto out_unlock;
+	if (qmp_combo_usb3_in_use(qmp)) {
+		ret = qmp_combo_usb_power_off(phy);
+		if (ret)
+			goto out_unlock;
+	}
 
 	ret = qmp_combo_com_exit(qmp, false);
 	if (ret)
@@ -4808,12 +4823,12 @@ static int qmp_combo_typec_switch_set(struct typec_switch_dev *sw,
 	qmp->orientation = orientation;
 
 	if (qmp->init_count) {
-		if (qmp->usb_init_count)
+		if (qmp_combo_usb3_in_use(qmp))
 			qmp_combo_usb_power_off(qmp->usb_phy);
 		qmp_combo_com_exit(qmp, true);
 
 		qmp_combo_com_init(qmp, true);
-		if (qmp->usb_init_count)
+		if (qmp_combo_usb3_in_use(qmp))
 			qmp_combo_usb_power_on(qmp->usb_phy);
 		if (qmp->dp_init_count)
 			cfg->dp_aux_init(qmp);
@@ -4872,12 +4887,12 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 	dev_dbg(qmp->dev, "typec_mux_set: switching from qmpphy mode %d to %d\n",
 		qmp->qmpphy_mode, new_mode);
 
+	if (qmp->init_count && qmp_combo_usb3_in_use(qmp))
+		qmp_combo_usb_power_off(qmp->usb_phy);
+
 	qmp->qmpphy_mode = new_mode;
 
 	if (qmp->init_count) {
-		if (qmp->usb_init_count)
-			qmp_combo_usb_power_off(qmp->usb_phy);
-
 		if (qmp->dp_init_count)
 			writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
 
@@ -4886,16 +4901,8 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 		/* Now everything's powered down, power up the right PHYs */
 		qmp_combo_com_init(qmp, true);
 
-		if (new_mode == QMPPHY_MODE_DP_ONLY) {
-			if (qmp->usb_init_count)
-				qmp->usb_init_count--;
-		}
-
-		if (new_mode == QMPPHY_MODE_USB3DP || new_mode == QMPPHY_MODE_USB3_ONLY) {
+		if (qmp_combo_usb3_in_use(qmp))
 			qmp_combo_usb_power_on(qmp->usb_phy);
-			if (!qmp->usb_init_count)
-				qmp->usb_init_count++;
-		}
 
 		if (new_mode == QMPPHY_MODE_DP_ONLY || new_mode == QMPPHY_MODE_USB3DP) {
 			if (qmp->dp_init_count)

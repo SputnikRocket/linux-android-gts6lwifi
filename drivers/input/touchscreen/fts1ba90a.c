@@ -31,6 +31,7 @@
 #include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/mod_devicetable.h>
+#include <linux/of.h>
 #include <linux/pm.h>
 #include <linux/pm_wakeup.h>
 #include <linux/property.h>
@@ -633,10 +634,7 @@ static int fts1ba90a_exit_lowpower(struct fts1ba90a *ts)
  * while the input device is open. Called with the input device's mutex held.
  *
  * When it follows a panel, the controller doesn't wait for the input device
- * to be opened: one that is off as the panel powers on senses nothing once
- * started, until the panel has been off and on again. Android starts its
- * display, which does that, before it opens the input device. As Samsung's
- * driver does, keep it on from the start.
+ * to be opened: as Samsung's driver does, keep it on from the start.
  */
 static int fts1ba90a_update(struct fts1ba90a *ts, bool open)
 {
@@ -937,6 +935,22 @@ static int fts1ba90a_probe(struct i2c_client *client)
 
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
 		return -ENODEV;
+
+	/*
+	 * Wait for the panel to follow before touching the controller:
+	 * otherwise, following it fails once all else is set up, and the
+	 * controller is started, and powered off again, for nothing.
+	 */
+	if (drm_is_panel_follower(dev)) {
+		struct device_node *np __free(device_node) =
+			of_parse_phandle(dev->of_node, "panel", 0);
+		struct drm_panel *panel = of_drm_find_panel(np);
+
+		if (IS_ERR(panel))
+			return dev_err_probe(dev, PTR_ERR(panel),
+					     "the panel isn't there\n");
+		drm_panel_put(panel);
+	}
 
 	ts = devm_kzalloc(dev, sizeof(*ts), GFP_KERNEL);
 	if (!ts)

@@ -6,13 +6,15 @@ partition. The driver declares its buffer counts as stock does, which the
 firmware now takes. Decoding still failed at the start of every video: the
 firmware got a buffer of the size Android first sets, long before it knew the
 stream's. The driver now holds such buffers back, and the firmware's error is
-gone, and the two agree on the size of the bitstream's buffers. The encoder
-works, for screen recordings, in which a frame or two may be damaged: the CPU
-may have read old data from its caches, which the driver now syncs (to be
-tested). The H.264, VP8 and VP9 decoders get to the stream's size and ask for
-the picture buffers, which Android's side didn't know what to do with (fixed
-there, to be tested). The HEVC decoder takes the start of the stream and never
-answers (open).
+gone, and the two agree on the size of the bitstream's buffers. H.264, VP8 and
+VP9 play, with seeking. Screen recordings had a damaged frame or two, and the
+ones made since the driver syncs the CPU's caches for the bitstream have none.
+Stopping a recording of a picture that had been still for two seconds found the
+encoder powered off, and its commands unread, which may be why the firmware
+crashed between recordings now and then: it is resumed first now (to be
+tested). The HEVC decoder took the parameter sets, which Android sends in a
+buffer of their own, for a picture, and waited for a buffer to put it in, for
+good: they now go out with the next picture (to be tested).
 Android's V4L2 codecs look for Venus among /dev/video0 to 9, so the camera
 subsystem is a module loaded after Venus.
 
@@ -142,4 +144,14 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-22 `ffdaf2be1` **media: venus: Sync the bitstream dma-bufs for the CPU**
   The caches of the bitstream's buffers, which are the client's, were only
   synced at their first use. Venus doesn't see the CPU's caches, and Android
-  doesn't sync them either: this may be what damages frames in recordings.
+  doesn't sync them either: most likely what damaged frames in recordings.
+
+- 2026-12-22 `2abe4f1a4` **media: venus: Send HEVC parameter sets along with the next picture**
+  The firmware made a picture of a buffer with nothing but HEVC's parameter
+  sets, in spite of the flag, and never announced the stream's size. The driver
+  keeps them, and sends them in front of the next picture.
+
+- 2026-12-22 `27cf1b2f0` **media: venus: venc: Have the power on to stop**
+  Two seconds without a frame power the encoder off. Stopped then, it got its
+  commands only at the next power-on, with its buffers gone. The commands that
+  drain the decoder and the encoder needed the power as well.

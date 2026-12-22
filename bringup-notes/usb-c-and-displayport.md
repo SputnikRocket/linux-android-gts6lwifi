@@ -5,19 +5,27 @@ S2MM005 runs Type-C and PD, and its driver sets the roles, the orientation,
 the PTN36502 redriver and the QMP PHY, turns VBUS on as a source, and handles
 DisplayPort alternate mode, on four lanes where the pin assignment has no USB
 3. Tested: sink, host and USB 3 both ways, DisplayPort with the plug both
-ways and on four lanes. An external display flashes dark blue at times while
-the picture on it changes: the display engine runs out of data, at any clock.
-It takes a layer wider than 2560 pixels, on its own or among others, and
-something being drawn; narrower ones, as in a mirrored picture, are clean.
-Priority in the memory system and address prefetching, as on stock, didn't
-change that. Such layers are now fetched by two of the display engine's pipes,
-from memory in large pages, as on stock (to be tested). USB died in the first
-suspend during or after the use of a display, until the next boot: fixed (to
-be tested). A 5120x1440 display drops the connection after some seconds, also
-without running out of data (open). The S2MM005's driver sets the sink capabilities as stock does, reports the PD contract,
-and asks a PD charger for up to 9 V and 15 W. As stock, the sink's IRQ_HPD
-reaches the display driver, and on a detach the PHY stays with DisplayPort
-until the next attach.
+ways and on four lanes. An external display flashed dark blue at times while
+the picture on it changed: the display engine ran out of data, at any clock.
+It took a layer wider than 2560 pixels and something being drawn. Such layers
+are now fetched by two of the display engine's pipes, from memory in large
+pages, as on stock, and the flashes are gone. USB died in the first suspend
+during or after the use of a display, until the next boot: fixed as well.
+
+After a display was unplugged with the screen on, a PC didn't see the tablet
+until adb was turned off and on: USB restarted while the PHY was still
+DisplayPort's. It now waits for the display to be off (to be tested).
+
+A 5120x1440 display drops the connection some ten seconds after the switch to
+that mode, though the display engine doesn't run out of data (open). The link
+takes 4 lanes of HBR2 at 10 bits per component, and how each packet is filled
+is as stock computes it. Stock's list of display modes has no 5120x1440. The
+max_bpc module parameter of the display driver is there to try 8 bits.
+
+The S2MM005's driver sets the sink capabilities as stock does, reports the PD
+contract, and asks a PD charger for up to 9 V and 15 W. As stock, the sink's
+IRQ_HPD reaches the display driver, and on a detach the PHY stays with
+DisplayPort until the display is off.
 
 See also: the AOSP tree's bringup-notes/usb-c-and-displayport.md, for the other tree's side, where it has one.
 
@@ -306,3 +314,16 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   bridge the memory's latency while the GPU draws: use two for a layer whose
   source is wider than 2560, half each. Layers beyond what the pipes allow
   are left to Android, which has the GPU compose them.
+
+- 2026-12-22 `a29d6f91e` **phy: qcom: qmp-combo: Wait for the display to let go of the PHY**
+  The PHY can't go back to USB while a display that was unplugged is still
+  being turned off. The driver skipped the switch then, and said it had worked:
+  it now waits for the display, for up to three seconds.
+
+- 2026-12-22 `15bcd2389` **usb: typec: s2mm005: Restart USB only once the display has left the PHY**
+  The USB controller restarted as a device while DisplayPort had its PHY,
+  failed ("failed to enable ep0out"), and wasn't started again.
+
+- 2026-12-22 `cb2a96a8f` **drm/msm/dp: Add a parameter to limit the bits per component**
+  To find out whether a 5120x1440 display that drops the connection does so at
+  8 bits per component as well.

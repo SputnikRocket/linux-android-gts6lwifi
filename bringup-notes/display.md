@@ -26,7 +26,7 @@ The panel must only be read early after a boot. Once it has been off for a
 while, it takes commands but answers no reads, and the picture on its left
 half, which has the DSI link that was read from, stays frozen until the next
 power-on. Why isn't known. The driver reads the calibration at the first
-power-on, or the second, and nothing later (to be tested).
+power-on, or the second, and nothing later. The freeze is gone.
 
 See also: the AOSP tree's bringup-notes/display.md, for the other tree's side, where it has one.
 

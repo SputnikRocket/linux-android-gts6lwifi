@@ -24,11 +24,11 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). No white bars at boot. The handover still shows SMMU faults and coloured stripes | [display](bringup-notes/display.md) |
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), without hangs or page faults | [GPU](bringup-notes/gpu.md) |
-| Video encoder and decoder: Venus (IRIS1) | Probes. The firmware takes the driver's sessions and buffers. Screen recording works, but a frame or two may be damaged in it: fix to be tested. Playback shows no picture yet: fix in the AOSP tree, to be tested. HEVC doesn't start at all (open) | [video codecs](bringup-notes/video-codecs.md) |
+| Video encoder and decoder: Venus (IRIS1) | H.264, VP8 and VP9 play, with seeking. Screen recording works, but the end of one may crash the firmware, which then restarts within seconds: fix to be tested. HEVC doesn't start: fix to be tested | [video codecs](bringup-notes/video-codecs.md) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; no Android camera HAL yet | [cameras](bringup-notes/cameras.md) |
 | Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from two of the ADSP's streams (fast and deep buffer). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
-| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. An external desktop flashes dark blue at times while its picture changes, as the display engine runs out of data, and USB died in a suspend after the use of a display: fixes to be tested. A 5120x1440 display drops the connection after some seconds (open). The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
+| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. After a display was unplugged with the screen on, a PC didn't see the tablet: fix to be tested. A 5120x1440 display drops the connection after some seconds (open). The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
 | Battery: SM5705 fuel gauge and charger | Works: level, voltage, current, charge left, stock's charge currents and temperature limits. Untested: fast charging to 15 W (3 A of charge), the charger as a cooling device, and userspace holding the charging off (`charge_behaviour`) or lowering the float voltage, for the AOSP tree's charge limit and ageing compensation | [battery and charging](bringup-notes/battery-and-charging.md) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot (2.4 and 5 GHz), Wi-Fi Direct. The firmware still crashes on leaving one particular access point | [Wi-Fi](bringup-notes/wifi.md) |
 | Bluetooth: WCN3998 (hci_qca) | Works, A2DP included | [Bluetooth](bringup-notes/bluetooth.md) |
@@ -608,6 +608,11 @@ each. On IRIS1 it now declares them as stock does, which the firmware takes.
 Venus doesn't see the CPU's caches. The bitstream's buffers come from the
 client, as dma-bufs, whose caches vb2 leaves to whoever made them, at their
 first use only; the driver syncs them each time they are queued and dequeued.
+
+Android's players send a stream's parameter sets in a buffer of their own,
+which the firmware takes for a picture. A flag tells it better for H.264. For
+HEVC, the driver keeps the parameter sets, and sends them in front of the
+next picture (to be tested).
 
 While devices still wait for a driver, the clock and power domain
 controllers keep the bootloader's state (`sync_state() pending`), and the

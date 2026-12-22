@@ -309,8 +309,7 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
 * **The handover from the bootloader.** The bootloader leaves the panel
   lit, refreshed from its splash framebuffer (0x9c400000) by the DPU's
   autorefresh, on both interfaces. simpledrm draws the console into that
-  framebuffer until the MSM driver, a module which Android's init loads,
-  takes over. Then:
+  framebuffer until the MSM driver takes over. Then:
   * the display clock controller leaves the display engine's clock as the
     bootloader set it when it registers (parked on the crystal, the engine
     sends the panel garbage: white bars);

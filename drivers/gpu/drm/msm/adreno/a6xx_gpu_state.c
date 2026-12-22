@@ -1660,17 +1660,27 @@ struct msm_gpu_state *a6xx_gpu_state_get(struct msm_gpu *gpu)
 	if (!adreno_gpu->funcs->gx_is_on(adreno_gpu))
 		return &a6xx_state->base;
 
-	/* Halt SQE first */
-	gpu_write(gpu, REG_A6XX_CP_SQE_CNTL, 3);
-
-	/* Get the banks of indexed registers */
-	if (adreno_is_a7xx(adreno_gpu))
-		a7xx_get_indexed_registers(gpu, a6xx_state);
-	else
-		a6xx_get_indexed_registers(gpu, a6xx_state);
-
 	stalled = !!(gpu_read(gpu, REG_A6XX_RBBM_STATUS3) &
 			A6XX_RBBM_STATUS3_SMMU_STALLED_ON_FAULT);
+
+	/*
+	 * With the SMMU stalled on an iova fault, the GPU carries on once the
+	 * state is saved, rather than being reset: leave the CP alone. Halted,
+	 * the SQE would never run again, and the GPU would hang until the hang
+	 * detection resets it; the CP's indexed registers and its mempool can
+	 * only be read reliably with the SQE halted.
+	 */
+	if (!stalled) {
+		/* Halt SQE first */
+		gpu_write(gpu, REG_A6XX_CP_SQE_CNTL, 3);
+
+		/* Get the banks of indexed registers */
+		if (adreno_is_a7xx(adreno_gpu))
+			a7xx_get_indexed_registers(gpu, a6xx_state);
+		else
+			a6xx_get_indexed_registers(gpu, a6xx_state);
+	}
+
 	/*
 	 * Try to initialize the crashdumper, if we are not dumping state
 	 * with the SMMU stalled.  The crashdumper needs memory access to

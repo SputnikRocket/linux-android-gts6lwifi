@@ -12,6 +12,8 @@ struct qcom_smmu {
 	bool bypass_quirk;
 	u8 bypass_cbndx;
 	u32 stall_enabled;
+	DECLARE_BITMAP(actlr_valid, ARM_SMMU_MAX_CBS);
+	u32 actlr[ARM_SMMU_MAX_CBS];
 };
 
 enum qcom_smmu_impl_reg_offset {

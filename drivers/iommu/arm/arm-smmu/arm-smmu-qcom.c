@@ -340,13 +340,19 @@ static void qcom_smmu_set_actlr_dev(struct device *dev, struct arm_smmu_device *
 {
 	const struct of_device_id *match =
 			of_match_device(client_match, dev);
+	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu);
+
+	/* The context bank may have been another client's */
+	clear_bit(cbndx, qsmmu->actlr_valid);
 
 	if (!match) {
 		dev_dbg(dev, "no ACTLR settings present\n");
 		return;
 	}
 
-	arm_smmu_cb_write(smmu, cbndx, ARM_SMMU_CB_ACTLR, (unsigned long)match->data);
+	qsmmu->actlr[cbndx] = (unsigned long)match->data;
+	set_bit(cbndx, qsmmu->actlr_valid);
+	arm_smmu_cb_write(smmu, cbndx, ARM_SMMU_CB_ACTLR, qsmmu->actlr[cbndx]);
 }
 
 static int qcom_adreno_smmu_init_context(struct arm_smmu_domain *smmu_domain,
@@ -589,6 +595,28 @@ static int qcom_smmu_def_domain_type(struct device *dev)
 	return match ? IOMMU_DOMAIN_IDENTITY : 0;
 }
 
+/*
+ * The SMMU is reset on every resume from system sleep, which turns the
+ * prefetcher (CPRE) off in all context banks, and may find their ACTLR
+ * lost. A display whose translations are no longer prefetched then
+ * underruns. Give the clients back what they were set up with.
+ */
+static int qcom_smmu500_reset(struct arm_smmu_device *smmu)
+{
+	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu);
+	unsigned int i;
+	int ret;
+
+	ret = arm_mmu500_reset(smmu);
+	if (ret)
+		return ret;
+
+	for_each_set_bit(i, qsmmu->actlr_valid, smmu->num_context_banks)
+		arm_smmu_cb_write(smmu, i, ARM_SMMU_CB_ACTLR, qsmmu->actlr[i]);
+
+	return 0;
+}
+
 static int qcom_sdm845_smmu500_reset(struct arm_smmu_device *smmu)
 {
 	int ret;
@@ -620,7 +648,7 @@ static const struct arm_smmu_impl qcom_smmu_500_impl = {
 	.init_context = qcom_smmu_init_context,
 	.cfg_probe = qcom_smmu_cfg_probe,
 	.def_domain_type = qcom_smmu_def_domain_type,
-	.reset = arm_mmu500_reset,
+	.reset = qcom_smmu500_reset,
 	.write_s2cr = qcom_smmu_write_s2cr,
 	.tlb_sync = qcom_smmu_tlb_sync,
 #ifdef CONFIG_ARM_SMMU_QCOM_DEBUG

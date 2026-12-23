@@ -22,7 +22,6 @@
 #include <linux/usb/typec.h>
 #include <linux/usb/typec_dp.h>
 #include <linux/usb/typec_mux.h>
-#include <linux/wait.h>
 
 #include <drm/bridge/aux-bridge.h>
 
@@ -78,9 +77,6 @@
 #define INVERT_CC_POLARITY			BIT(2)
 
 #define PHY_INIT_COMPLETE_TIMEOUT		10000
-
-/* For userspace to turn off a display that was unplugged */
-#define DP_OFF_TIMEOUT_MS			3000
 
 enum qmpphy_mode {
 	QMPPHY_MODE_USB3DP = 0,
@@ -2601,7 +2597,6 @@ struct qmp_combo {
 	struct phy_configure_opts_dp dp_opts;
 	unsigned int dp_init_count;
 	bool dp_powered_on;
-	wait_queue_head_t dp_off_wait;
 
 	struct clk_fixed_rate pipe_clk_fixed;
 	struct clk_hw dp_link_hw;
@@ -4237,8 +4232,6 @@ static int qmp_combo_dp_power_off(struct phy *phy)
 
 	mutex_unlock(&qmp->phy_mutex);
 
-	wake_up_all(&qmp->dp_off_wait);
-
 	return 0;
 }
 
@@ -4852,21 +4845,12 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 	enum qmpphy_mode new_mode;
 	unsigned int svid;
 
+	guard(mutex)(&qmp->phy_mutex);
+
 	if (state->alt)
 		svid = state->alt->svid;
 	else
 		svid = 0;
-
-	/*
-	 * An unplugged display drives the PHY until userspace has turned it
-	 * off, and nothing switches the PHY after that: wait for it here.
-	 */
-	if (svid != USB_TYPEC_DP_SID)
-		wait_event_timeout(qmp->dp_off_wait,
-				   !READ_ONCE(qmp->dp_powered_on),
-				   msecs_to_jiffies(DP_OFF_TIMEOUT_MS));
-
-	guard(mutex)(&qmp->phy_mutex);
 
 	if (svid == USB_TYPEC_DP_SID) {
 		switch (state->mode) {
@@ -4897,7 +4881,7 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 
 	if (qmp->qmpphy_mode != QMPPHY_MODE_USB3_ONLY && qmp->dp_powered_on) {
 		dev_dbg(qmp->dev, "typec_mux_set: DP PHY is still in use, delaying switch\n");
-		return svid == USB_TYPEC_DP_SID ? 0 : -EBUSY;
+		return 0;
 	}
 
 	dev_dbg(qmp->dev, "typec_mux_set: switching from qmpphy mode %d to %d\n",
@@ -5263,7 +5247,6 @@ static int qmp_combo_probe(struct platform_device *pdev)
 		return -EINVAL;
 
 	mutex_init(&qmp->phy_mutex);
-	init_waitqueue_head(&qmp->dp_off_wait);
 
 	ret = qmp_combo_reset_init(qmp);
 	if (ret)

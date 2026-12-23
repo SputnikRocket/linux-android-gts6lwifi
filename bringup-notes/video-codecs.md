@@ -6,15 +6,15 @@ partition. The driver declares its buffer counts as stock does, which the
 firmware now takes. Decoding still failed at the start of every video: the
 firmware got a buffer of the size Android first sets, long before it knew the
 stream's. The driver now holds such buffers back, and the firmware's error is
-gone, and the two agree on the size of the bitstream's buffers. H.264, VP8 and
-VP9 play, with seeking. Screen recordings had a damaged frame or two, and the
-ones made since the driver syncs the CPU's caches for the bitstream have none.
-Stopping a recording of a picture that had been still for two seconds found the
-encoder powered off, and its commands unread, which may be why the firmware
-crashed between recordings now and then: it is resumed first now (to be
-tested). The HEVC decoder took the parameter sets, which Android sends in a
-buffer of their own, for a picture, and waited for a buffer to put it in, for
-good: they now go out with the next picture (to be tested).
+gone, and the two agree on the size of the bitstream's buffers. H.264, HEVC, VP8
+and VP9 play, with seeking. Screen recordings had a damaged frame or two, and
+the ones made since the driver syncs the CPU's caches for the bitstream have
+none. Stopping a recording of a picture that had been still for two seconds
+found the encoder powered off, and its commands unread, and the firmware
+crashed after most of them: it is resumed first now, and doesn't. The HEVC
+decoder took the parameter sets, which Android sends in a buffer of their own,
+for a picture, and waited for a buffer to put it in, for good: they now go out
+with the next picture.
 Android's V4L2 codecs look for Venus among /dev/video0 to 9, so the camera
 subsystem is a module loaded after Venus.
 

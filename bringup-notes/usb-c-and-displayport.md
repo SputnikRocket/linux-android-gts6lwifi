@@ -12,9 +12,11 @@ are now fetched by two of the display engine's pipes, from memory in large
 pages, as on stock, and the flashes are gone. USB died in the first suspend
 during or after the use of a display, until the next boot: fixed as well.
 
-After a display was unplugged with the screen on, a PC didn't see the tablet
-until adb was turned off and on: USB restarted while the PHY was still
-DisplayPort's. It now waits for the display to be off (to be tested).
+After a display was unplugged with the screen on, a PC doesn't see the tablet
+until adb is turned off and on (open): USB restarts while the PHY is still
+DisplayPort's. Waiting for the display to be off first was tried, and is
+reverted: a PC then saw the tablet for some seconds at a time only, though it
+isn't known whether that was why.
 
 A 5120x1440 display drops the connection some ten seconds after the switch to
 that mode, though the display engine doesn't run out of data (open). The link
@@ -25,7 +27,7 @@ max_bpc module parameter of the display driver is there to try 8 bits.
 The S2MM005's driver sets the sink capabilities as stock does, reports the PD
 contract, and asks a PD charger for up to 9 V and 15 W. As stock, the sink's
 IRQ_HPD reaches the display driver, and on a detach the PHY stays with
-DisplayPort until the display is off.
+DisplayPort until the next attach.
 
 See also: the AOSP tree's bringup-notes/usb-c-and-displayport.md, for the other tree's side, where it has one.
 
@@ -327,3 +329,9 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-22 `cb2a96a8f` **drm/msm/dp: Add a parameter to limit the bits per component**
   To find out whether a 5120x1440 display that drops the connection does so at
   8 bits per component as well.
+
+- 2026-12-23 `170a2842b` **Revert "usb: typec: s2mm005: Restart USB only once the display has left the PHY"**
+  Back to what is known, until USB and displays are worked on again.
+
+- 2026-12-23 `baba41dac` **Revert "phy: qcom: qmp-combo: Wait for the display to let go of the PHY"**
+  With the change that relied on it.

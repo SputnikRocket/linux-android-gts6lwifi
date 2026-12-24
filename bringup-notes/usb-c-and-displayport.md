@@ -22,6 +22,14 @@ kept the tablet awake with the screen off, and USB disconnects for a suspend.
 The MUIC's driver now does, on a computer's port but not on a charger (to be
 tested).
 
+With another phone or tablet as the partner, either side can be the host, and
+either can power the port. As the host, with the partner told to take power,
+the tablet goes back and forth between charging and not (open: what starts it
+isn't known). Two faults around it are fixed, to be tested: after a power role
+swap that didn't end in a contract, the tablet's power stayed on against the
+partner's; and whether the tablet charges was told from the USB role rather
+than from the power role.
+
 The USB 2 PHY has Samsung's signal tuning for this board, and USB 3 stops at 5
 Gbps, which is all that the redriver does.
 
@@ -391,3 +399,12 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-24 `2fc309773` **arm64: dts: qcom: sm8150: Raise the DisplayPort OPP for HBR2**
   A pixel clock above 337.5 MHz, such as 1920x1080 at 144 Hz, needs a higher
   voltage than the link clock, which is all that the driver asks for.
+
+- 2026-12-24 `e64d089ae` **usb: typec: s2mm005: Follow the chip's power role after a failed swap**
+  When the negotiation after a power role swap failed, the tablet kept powering
+  the port, against the partner's power, until the cable was pulled.
+
+- 2026-12-24 `c20849918` **extcon: sm5705: Tell the partner's power from the tablet's by the power role**
+  As the host, the tablet charged from a phone without showing it or checking
+  the battery's temperature; as the device, it took the power it gave a phone
+  for a charger's.

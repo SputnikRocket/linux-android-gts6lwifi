@@ -240,3 +240,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   rewrite drops another data object, so a source was offered one or two fewer
   than Samsung's driver leaves. The chip also keeps them over a restart that
   skips shutdown, such as a panic's, after which the next boot dropped more.
+
+- 2026-12-24 `c20849918` **extcon: sm5705: Tell the partner's power from the tablet's by the power role**
+  As the USB host, charging from a phone went unnoticed: the battery's
+  temperature wasn't checked, and the limits stayed those of the last port.

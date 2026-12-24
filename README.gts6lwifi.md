@@ -28,7 +28,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; no Android camera HAL yet | [cameras](bringup-notes/cameras.md) |
 | Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from two of the ADSP's streams (fast and deep buffer). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
-| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. USB with a PC after a display was unplugged, and with the screen off, are fixed but to be tested. A 5120x1440 display drops the connection after some seconds (open). The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
+| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. USB with a PC after a display was unplugged, and with the screen off, are fixed but to be tested. As the host of another phone or tablet, with the partner told to take power, charging goes on and off (open). A 5120x1440 display drops the connection after some seconds (open). The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
 | Battery: SM5705 fuel gauge and charger | Works: level, voltage, current, charge left, stock's charge currents and temperature limits. Untested: fast charging to 15 W (3 A of charge), the charger as a cooling device, and userspace holding the charging off (`charge_behaviour`) or lowering the float voltage, for the AOSP tree's charge limit and ageing compensation | [battery and charging](bringup-notes/battery-and-charging.md) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot (2.4 and 5 GHz), Wi-Fi Direct. The firmware still crashes on leaving one particular access point | [Wi-Fi](bringup-notes/wifi.md) |
 | Bluetooth: WCN3998 (hci_qca) | Works, A2DP included | [Bluetooth](bringup-notes/bluetooth.md) |
@@ -260,8 +260,9 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
   the chip reports. User space can swap roles with a USB PD partner
   (`/sys/class/typec/port0/data_role`, `power_role`) and fix one
   (`port_type`). The USB role goes through the MUIC's switch, a USB role
-  switch here: as the host, it connects D+/D- at once, and doesn't report
-  the tablet's own VBUS as a charger.
+  switch here: as the host, it connects D+/D- at once. Whether VBUS is a
+  charger's or the tablet's own comes from the power role, which a swap can
+  change without the data role.
 * The plug's orientation comes from the chip's CC line states, as stock
   reads it (the orientation GPIO reads the same both ways while the tablet
   is a source). It goes to the PTN36502 redriver (I2C 0x1a on `i2c10`, its

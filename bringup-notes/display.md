@@ -35,8 +35,8 @@ times frames.
 
 The panel refreshes at 60.39 Hz by its own oscillator, and its mode says so, on
 the DSI link clock of stock's 60 Hz mode (to be tested). Android has to have its
-limits of 60 frames per second raised for that, as the AOSP tree does: it draws
-at 30 otherwise.
+default limit of 60 frames per second raised for that, as the AOSP tree does: it
+draws at 30 otherwise.
 
 See also: the AOSP tree's bringup-notes/display.md, for the other tree's side, where it has one.
 

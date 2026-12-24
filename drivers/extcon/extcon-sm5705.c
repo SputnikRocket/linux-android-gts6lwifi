@@ -1028,7 +1028,6 @@ static void sm5705_muic_unregister_role_sw(void *data)
 	usb_role_switch_unregister(data);
 }
 
-/* Between a port controller and the USB controller, as the D+/D- lines are */
 /*
  * The USB controller's role switch, which the controller registers as it
  * probes: before the chip is touched, so that a probe this defers leaves the
@@ -1047,6 +1046,7 @@ static int sm5705_muic_get_usb_sw(struct sm5705_muic *muic)
 					muic->usb_sw);
 }
 
+/* Between a port controller and the USB controller, as the D+/D- lines are */
 static int sm5705_muic_init_role_sw(struct sm5705_muic *muic)
 {
 	struct usb_role_switch_desc desc = {};

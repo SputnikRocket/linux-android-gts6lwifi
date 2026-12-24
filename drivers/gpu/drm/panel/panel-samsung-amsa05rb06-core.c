@@ -900,7 +900,10 @@ static int amsa05rb06_disable(struct drm_panel *panel)
 
 	cancel_delayed_work_sync(&ctx->display_on_work);
 	cancel_delayed_work_sync(&ctx->calib_work);
-	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+
+	/* Not in the middle of a brightness change */
+	scoped_guard(mutex, &ctx->cmd_lock)
+		mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 100);
 
 	/*

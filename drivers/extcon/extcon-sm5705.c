@@ -24,8 +24,10 @@
  *
  * With a USB Type-C port controller, the switch is a USB role switch in the
  * way from the connector to the USB controller, and passes the role on. As
- * the host, the tablet powers the port: D+/D- go to USB at once, with no
- * port to detect, as stock does for USB OTG, and the port isn't a supply.
+ * the host, or while the tablet powers the port, D+/D- go to USB at once,
+ * with no port to detect, as stock does for USB OTG. The port is a supply
+ * only while the port controller is a sink: a power role swap can make the
+ * host the sink, and the device the source.
  *
  * The MUIC also does Samsung's Adaptive Fast Charging (AFC) and Quick
  * Charge 2.0: on a dedicated charger that answers on D+/D-, it asks for
@@ -187,10 +189,10 @@ struct sm5705_muic {
 	enum usb_role role;
 	struct usb_role_switch *usb_sw;
 	/*
-	 * Since the host role came, until VBUS goes or the device role comes:
-	 * VBUS, the tablet's as a rule, is no port to detect or charge from
+	 * Detached, until VBUS goes: it is what is left of the tablet's own, no
+	 * port to detect or charge from
 	 */
-	bool host_session;
+	bool own_vbus;
 	/* The port controller, if any: the parent of port@0's connector */
 	struct fwnode_handle *typec;
 	struct notifier_block psy_nb;
@@ -394,6 +396,33 @@ static bool sm5705_muic_get_typec(struct sm5705_muic *muic,
 }
 
 /*
+ * Whether VBUS, if there is any, is the partner's rather than the tablet's
+ * own. While attached, the port controller knows.
+ */
+static bool sm5705_muic_is_sink(struct sm5705_muic *muic)
+{
+	enum usb_role role = READ_ONCE(muic->role);
+	struct sm5705_muic_typec typec;
+
+	if (role == USB_ROLE_NONE)
+		return !READ_ONCE(muic->own_vbus);
+	if (muic->typec)
+		return sm5705_muic_get_typec(muic, &typec);
+	return role != USB_ROLE_HOST;
+}
+
+/* Whether the port powers the tablet */
+static int sm5705_muic_get_supplied(struct sm5705_muic *muic, int *supplied)
+{
+	int ret;
+
+	ret = sm5705_muic_get_online(muic, supplied);
+	if (!ret && *supplied)
+		*supplied = sm5705_muic_is_sink(muic);
+	return ret;
+}
+
+/*
  * What the port may supply: while AFC asks for 9 V, little; at 9 V, the
  * charger's current. Else what a Type-C source advertises (its Rp, or a
  * Power Delivery contract), where that is more than what USB Battery
@@ -402,14 +431,14 @@ static bool sm5705_muic_get_typec(struct sm5705_muic *muic,
 static int sm5705_muic_get_supply(struct sm5705_muic *muic, int *ua, int *uv)
 {
 	struct sm5705_muic_typec typec;
-	int online, type, ret;
+	int supplied, type, ret;
 
 	*uv = SM5705_USB_UV;
 
-	ret = sm5705_muic_get_online(muic, &online);
+	ret = sm5705_muic_get_supplied(muic, &supplied);
 	if (ret)
 		return ret;
-	if (!online || READ_ONCE(muic->host_session)) {
+	if (!supplied) {
 		*ua = 0;
 		return 0;
 	}
@@ -457,11 +486,7 @@ static int sm5705_muic_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
-		/* As the host, the tablet powers the port */
-		ret = sm5705_muic_get_online(muic, &val->intval);
-		if (!ret && READ_ONCE(muic->host_session))
-			val->intval = 0;
-		return ret;
+		return sm5705_muic_get_supplied(muic, &val->intval);
 	case POWER_SUPPLY_PROP_USB_TYPE:
 		return sm5705_muic_get_usb_type(muic, &val->intval);
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
@@ -569,10 +594,9 @@ static void sm5705_afc_reset(struct sm5705_muic *muic)
 static bool sm5705_afc_allowed(struct sm5705_muic *muic)
 {
 	struct sm5705_muic_typec typec;
-	int online;
+	int supplied;
 
-	if (sm5705_muic_get_online(muic, &online) || !online ||
-	    muic->host_session)
+	if (sm5705_muic_get_supplied(muic, &supplied) || !supplied)
 		return false;
 	if (!muic->typec)
 		return true;
@@ -875,6 +899,7 @@ static void sm5705_muic_update(struct sm5705_muic *muic)
 {
 	unsigned int type;
 	int online, ret;
+	bool sink;
 
 	guard(mutex)(&muic->lock);
 
@@ -884,8 +909,11 @@ static void sm5705_muic_update(struct sm5705_muic *muic)
 		online = true;	/* keep USB connected */
 	}
 
-	if (muic->role == USB_ROLE_HOST) {
-		/* The tablet's device, on the tablet's VBUS: nothing to detect */
+	sink = sm5705_muic_is_sink(muic);
+
+	if (muic->role == USB_ROLE_HOST ||
+	    (muic->role == USB_ROLE_DEVICE && online && !sink)) {
+		/* The tablet's device, or the tablet's VBUS: nothing to detect */
 		cancel_delayed_work_sync(&muic->attach_work);
 		muic->rescanned = false;
 		muic->attached = false;
@@ -900,13 +928,13 @@ static void sm5705_muic_update(struct sm5705_muic *muic)
 		muic->attached = false;
 		pm_relax(muic->dev);
 		sm5705_afc_reset(muic);
-		WRITE_ONCE(muic->host_session, false);
+		WRITE_ONCE(muic->own_vbus, false);
 		ret = sm5705_muic_set_path(muic->regmap, SM5705_SW_OPEN);
 		if (ret)
 			dev_err(muic->dev, "cannot open the switch: %d\n",
 				ret);
-	} else if (muic->host_session) {
-		/* The host's VBUS, until it goes: nothing to detect */
+	} else if (!sink) {
+		/* What is left of the tablet's VBUS: nothing to detect */
 		cancel_delayed_work_sync(&muic->attach_work);
 	} else {
 		/* The work holds it from there if there is a computer */
@@ -976,11 +1004,9 @@ static int sm5705_muic_set_role(struct usb_role_switch *sw, enum usb_role role)
 	struct sm5705_muic *muic = usb_role_switch_get_drvdata(sw);
 
 	scoped_guard(mutex, &muic->lock) {
+		if (role == USB_ROLE_NONE && muic->role != USB_ROLE_NONE)
+			WRITE_ONCE(muic->own_vbus, !sm5705_muic_is_sink(muic));
 		WRITE_ONCE(muic->role, role);
-		if (role == USB_ROLE_HOST)
-			WRITE_ONCE(muic->host_session, true);
-		else if (role == USB_ROLE_DEVICE)
-			WRITE_ONCE(muic->host_session, false);
 	}
 
 	sm5705_muic_update(muic);

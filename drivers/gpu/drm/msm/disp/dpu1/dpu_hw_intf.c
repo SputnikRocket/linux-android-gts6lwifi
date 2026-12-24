@@ -494,6 +494,22 @@ static int dpu_hw_intf_get_vsync_info(struct dpu_hw_intf *intf,
 	return 0;
 }
 
+static u32 dpu_hw_intf_get_te_line_count(struct dpu_hw_intf *intf)
+{
+	struct dpu_hw_blk_reg_map *c = &intf->hw;
+	u32 height, init, line;
+
+	height = DPU_REG_READ(c, INTF_TEAR_SYNC_CONFIG_HEIGHT) & 0xffff;
+	init = DPU_REG_READ(c, INTF_TEAR_VSYNC_INIT_VAL) & 0xffff;
+	line = DPU_REG_READ(c, INTF_TEAR_INT_COUNT_VAL) & 0xffff;
+
+	/* A TE sets the counter to init; without one, it wraps at height */
+	if (line < init)
+		line += height;
+
+	return line - init;
+}
+
 static void dpu_hw_intf_vsync_sel(struct dpu_hw_intf *intf,
 				  struct dpu_vsync_source_cfg *cfg)
 {
@@ -694,6 +710,7 @@ struct dpu_hw_intf *dpu_hw_intf_init(struct drm_device *dev,
 			c->ops.vsync_sel = dpu_hw_intf_vsync_sel_v8;
 		else
 			c->ops.vsync_sel = dpu_hw_intf_vsync_sel;
+		c->ops.get_te_line_count = dpu_hw_intf_get_te_line_count;
 		c->ops.disable_autorefresh = dpu_hw_intf_disable_autorefresh;
 	}
 

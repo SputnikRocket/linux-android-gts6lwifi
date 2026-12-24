@@ -567,3 +567,10 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-22 `6f24721ba` **drm/panel: samsung-amsa05rb06: Don't read the panel after later power-ons**
   Reading the touchscreen's setting back, for the log, froze the left half of
   the picture whenever the screen came on after having been off for a while.
+
+- 2026-12-24 `7317ae7ee` **drm/msm/dpu: Drop the logging of the bootloader's pipes**
+  It was for finding out what the bootloader leaves on.
+
+- 2026-12-24 `7bde77f78` **drm/panel: samsung-amsa05rb06: Don't cut a command sequence short**
+  The command to switch the panel off could come between the two halves of a
+  brightness or colour setting.

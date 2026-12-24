@@ -28,7 +28,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; no Android camera HAL yet | [cameras](bringup-notes/cameras.md) |
 | Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from two of the ADSP's streams (fast and deep buffer). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
-| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. After a display was unplugged with the screen on, a PC doesn't see the tablet until adb is turned off and on (open). A 5120x1440 display drops the connection after some seconds (open). The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
+| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. USB with a PC after a display was unplugged, and with the screen off, are fixed but to be tested. A 5120x1440 display drops the connection after some seconds (open). The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
 | Battery: SM5705 fuel gauge and charger | Works: level, voltage, current, charge left, stock's charge currents and temperature limits. Untested: fast charging to 15 W (3 A of charge), the charger as a cooling device, and userspace holding the charging off (`charge_behaviour`) or lowering the float voltage, for the AOSP tree's charge limit and ageing compensation | [battery and charging](bringup-notes/battery-and-charging.md) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot (2.4 and 5 GHz), Wi-Fi Direct. The firmware still crashes on leaving one particular access point | [Wi-Fi](bringup-notes/wifi.md) |
 | Bluetooth: WCN3998 (hci_qca) | Works, A2DP included | [Bluetooth](bringup-notes/bluetooth.md) |
@@ -56,9 +56,9 @@ board's configuration, documentation and temporary debugging aids.
 | `arch/arm64/boot/dts/qcom/sm8150.dtsi` | SM8150's camera subsystem and CCI, Venus, and the audio DSP services (APR) |
 | `arch/arm64/configs/gts6lwifi.config` | The config, on top of `gki_defconfig`. It leaves out what the tablet can never have or have plugged in: other SoCs' drivers, PCI, firmware interfaces SM8150's firmware lacks, and virtual machine guests' devices. Anything USB-C, Bluetooth or the microSD slot can bring stays |
 | `drivers/gpu/drm/panel/panel-samsung-amsa05rb06-*` | The panel driver, and Samsung's smart dimming; its colour mode and sunlight boost attributes |
-| `drivers/gpu/drm/msm/`, `drivers/phy/qualcomm/phy-qcom-qmp-combo.c`, `drivers/clk/qcom/dispcc-sm8250.c` | DisplayPort's lanes as the PHY has them; the DSI host's deferred continuous clock (`qcom,defer-continuous-clock`); the handover from the bootloader's display (autorefresh stopped and pipes unstaged before the IOMMU attaches, on every interface of a bonded panel; the display clock left running at registration) |
+| `drivers/gpu/drm/msm/`, `drivers/phy/qualcomm/phy-qcom-qmp-combo.c`, `drivers/clk/qcom/dispcc-sm8250.c` | DisplayPort's lanes as the PHY has them, its power references, and training the link again; the PHY's way from DisplayPort back to USB; the DSI host's deferred continuous clock (`qcom,defer-continuous-clock`); the handover from the bootloader's display (autorefresh stopped and pipes unstaged before the IOMMU attaches, on every interface of a bonded panel; the display clock left running at registration) |
 | `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode |
-| `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, the USB role on its way to the controller, Samsung AFC and Quick Charge 2.0, and the port's supply with the Type-C controller's Rp or PD contract |
+| `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, the USB role on its way to the controller, Samsung AFC and Quick Charge 2.0, the port's supply with the Type-C controller's Rp or PD contract, and keeping the tablet awake on a computer's port |
 | `drivers/usb/typec/s2mm005.c` | The S2MM005 USB Type-C and PD controller, with DisplayPort alternate mode and the PD contract |
 | `drivers/power/supply/sm5705_fuel_gauge.c`, `sm5705_charger.c`, `power_supply_core.c` | The SM5705's fuel gauge and charger (whose boost powers the USB port for OTG; fast charging; a cooling device; userspace's charge behaviour and float voltage), and the battery's charging past its alert temperatures |
 | `drivers/media/platform/qcom/venus/` | SM8150's video encoder and decoder (IRIS1) |
@@ -244,6 +244,9 @@ keeps the switch in manual mode, open while unplugged so that the MUIC can
 detect the next port (BC1.2, with a rescan when it finds nothing), and
 connects USB once it has, but not to a charger. Its power supply
 (`sm5705-usb`) reports the port's type and the current BC1.2 lets it give.
+On a computer's port, the driver keeps the tablet awake, as USB disconnects
+for a suspend. `usb_1_hsphy` has Samsung's tuning, for the signal's way
+through the switch.
 
 The USB-C port's orientation, roles, power delivery and DisplayPort
 alternate mode are the S2MM005's (I2C 0x33 on `i2c15`, interrupt on GPIO
@@ -272,9 +275,10 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
   The sink's IRQ_HPD, in an Attention, reaches the display driver as
   another "connected", which it handles as an IRQ_HPD (the sink's
   requests, the link's status), as stock does. On a detach the redriver
-  goes off at once, but the PHY keeps its mode until the next attach: the
-  display engine drives it until userspace turns the display off, and
-  stock waits for that before USB takes the PHY back.
+  goes off at once, but the PHY keeps its mode until userspace has turned
+  the display off, as the display engine drives it until then. The PHY's
+  driver has the USB controller wait for that before it starts again, as
+  stock does.
   The AUX switch (GPIO 66, enable, active low; GPIO 67, select) stays
   straight through and on: the redriver crosses AUX over itself.
 * The display driver waits for the DisplayPort output's bridges, so the

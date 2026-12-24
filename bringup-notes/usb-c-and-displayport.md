@@ -12,11 +12,18 @@ are now fetched by two of the display engine's pipes, from memory in large
 pages, as on stock, and the flashes are gone. USB died in the first suspend
 during or after the use of a display, until the next boot: fixed as well.
 
-After a display was unplugged with the screen on, a PC doesn't see the tablet
-until adb is turned off and on (open): USB restarts while the PHY is still
-DisplayPort's. Waiting for the display to be off first was tried, and is
-reverted: a PC then saw the tablet for some seconds at a time only, though it
-isn't known whether that was why.
+After a display was unplugged with the screen on, a PC didn't see the tablet
+until adb was turned off and on: USB restarted while the PHY was still
+DisplayPort's. The PHY's driver now goes back to USB as soon as the display is
+off, and the USB controller waits for that, as on stock (to be tested). An
+earlier try had the Type-C driver wait, and is reverted: a PC then saw the
+tablet for some seconds at a time only. The likely reason is another: nothing
+kept the tablet awake with the screen off, and USB disconnects for a suspend.
+The MUIC's driver now does, on a computer's port but not on a charger (to be
+tested).
+
+The USB 2 PHY has Samsung's signal tuning for this board, and USB 3 stops at 5
+Gbps, which is all that the redriver does.
 
 A 5120x1440 display drops the connection some ten seconds after the switch to
 that mode, though the display engine doesn't run out of data (open). The link
@@ -27,7 +34,11 @@ max_bpc module parameter of the display driver is there to try 8 bits.
 The S2MM005's driver sets the sink capabilities as stock does, reports the PD
 contract, and asks a PD charger for up to 9 V and 15 W. As stock, the sink's
 IRQ_HPD reaches the display driver, and on a detach the PHY stays with
-DisplayPort until the next attach.
+DisplayPort until the display is off.
+
+The DisplayPort controller powers down once the display is unplugged, and a
+display that drops its hot plug signal for a moment gets its link trained
+again (both to be tested).
 
 See also: the AOSP tree's bringup-notes/usb-c-and-displayport.md, for the other tree's side, where it has one.
 
@@ -335,3 +346,48 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-23 `baba41dac` **Revert "phy: qcom: qmp-combo: Wait for the display to let go of the PHY"**
   With the change that relied on it.
+
+- 2026-12-24 `9d32af360` **phy: qcom: qmp-combo: Do a switch that DisplayPort delayed**
+  While an unplugged display is still being turned off, the PHY can't change its
+  mode: the driver said it would do so later, and never did. A plug that came
+  back the other way up reset the PHY under the display. Both now happen once
+  the display is off.
+
+- 2026-12-24 `ba4645ee0` **phy: qcom: qmp-combo: Let USB wait for a delayed switch**
+  The USB controller restarted as a device before that, without a clock from the
+  PHY, failed ("failed to enable ep0out"), and wasn't started again. It now
+  waits for the PHY, for up to five seconds, as Qualcomm's does.
+
+- 2026-12-24 `f643a9030` **usb: typec: s2mm005: Put the lines in the safe state before USB restarts**
+  The role went first, so that the USB controller didn't know that its PHY was
+  about to change.
+
+- 2026-12-24 `33437afa8` **extcon: sm5705: Keep the system awake on a computer's port**
+  USB disconnects for a system suspend, and with the screen off, nothing kept
+  the tablet awake: a PC lost it a second or two after it had come. A charger
+  doesn't keep it awake.
+
+- 2026-12-24 `1aff4ef5f` **drm/msm/dp: Take one power reference while a sink is plugged in**
+  Each look at the connector took another reference, and the unplug dropped one:
+  after a display was used, the DisplayPort controller and the display's
+  voltage stayed on until the next boot. When reading from a display failed,
+  its unplug was only half done.
+
+- 2026-12-24 `ad6485d3b` **drm/msm/dp: Train the link again when a sink comes straight back**
+  A display that dropped its hot plug signal for a moment, before Android had
+  turned it off, stayed black and silent.
+
+- 2026-12-24 `700ca636e` **phy: qcom: snps-femto-v2: Take the tuning parameters on SM8150**
+  The driver ignored the USB 2 PHY's tuning properties on this SoC.
+
+- 2026-12-24 `e32664834` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Tune the USB 2 PHY**
+  Samsung's values for this board: a stronger signal and a more sensitive
+  receiver, to make up for the D+/D- switch.
+
+- 2026-12-24 `10bed1831` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Limit USB to 5 Gbps**
+  The controller offered 10 Gbps, which the redriver can't do. Stock has the
+  same limit.
+
+- 2026-12-24 `2fc309773` **arm64: dts: qcom: sm8150: Raise the DisplayPort OPP for HBR2**
+  A pixel clock above 337.5 MHz, such as 1920x1080 at 144 Hz, needs a higher
+  voltage than the link clock, which is all that the driver asks for.

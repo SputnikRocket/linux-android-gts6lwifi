@@ -5,6 +5,7 @@
 
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
+#include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/io.h>
@@ -77,6 +78,9 @@
 #define INVERT_CC_POLARITY			BIT(2)
 
 #define PHY_INIT_COMPLETE_TIMEOUT		10000
+
+/* For a display that was unplugged to be turned off */
+#define DP_OFF_TIMEOUT_MS			5000
 
 enum qmpphy_mode {
 	QMPPHY_MODE_USB3DP = 0,
@@ -2590,6 +2594,8 @@ struct qmp_combo {
 	/* What the Type-C port asked for last, see qmp_combo_typec_apply() */
 	enum qmpphy_mode typec_mode;
 	enum typec_orientation typec_orientation;
+	/* Not completed: that has to wait for DP to be off */
+	struct completion typec_applied;
 
 	struct phy *usb_phy;
 	enum phy_mode phy_mode;
@@ -4394,10 +4400,11 @@ static void qmp_combo_typec_apply(struct qmp_combo *qmp)
 
 	if (qmp->typec_mode == qmp->qmpphy_mode &&
 	    qmp->typec_orientation == qmp->orientation)
-		return;
+		goto out_applied;
 
 	if (qmp->qmpphy_mode != QMPPHY_MODE_USB3_ONLY && qmp->dp_powered_on) {
 		dev_dbg(qmp->dev, "DP PHY is still in use, delaying switch\n");
+		reinit_completion(&qmp->typec_applied);
 		return;
 	}
 
@@ -4412,7 +4419,7 @@ static void qmp_combo_typec_apply(struct qmp_combo *qmp)
 	qmp->orientation = qmp->typec_orientation;
 
 	if (!qmp->init_count)
-		return;
+		goto out_applied;
 
 	if (qmp->dp_init_count)
 		writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
@@ -4427,6 +4434,9 @@ static void qmp_combo_typec_apply(struct qmp_combo *qmp)
 
 	if (qmp->dp_init_count && qmp->qmpphy_mode != QMPPHY_MODE_USB3_ONLY)
 		cfg->dp_aux_init(qmp);
+
+out_applied:
+	complete_all(&qmp->typec_applied);
 }
 
 static int qmp_combo_usb_set_mode(struct phy *phy, enum phy_mode mode, int submode)
@@ -4434,6 +4444,16 @@ static int qmp_combo_usb_set_mode(struct phy *phy, enum phy_mode mode, int submo
 	struct qmp_combo *qmp = phy_get_drvdata(phy);
 
 	qmp->phy_mode = mode;
+
+	/*
+	 * The USB controller starts next, which it can't without the PHY's
+	 * pipe clock, and it isn't started again if that fails. When a display
+	 * was unplugged, this comes before the display is off, and the PHY
+	 * still in DisplayPort mode: wait until it has been switched.
+	 */
+	if (!wait_for_completion_timeout(&qmp->typec_applied,
+					 msecs_to_jiffies(DP_OFF_TIMEOUT_MS)))
+		dev_warn(qmp->dev, "DP PHY is still in use, USB may not work\n");
 
 	return 0;
 }
@@ -5261,6 +5281,8 @@ static int qmp_combo_probe(struct platform_device *pdev)
 		return -EINVAL;
 
 	mutex_init(&qmp->phy_mutex);
+	init_completion(&qmp->typec_applied);
+	complete_all(&qmp->typec_applied);
 
 	ret = qmp_combo_reset_init(qmp);
 	if (ret)

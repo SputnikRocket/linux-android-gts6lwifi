@@ -927,15 +927,18 @@ static int amsa05rb06_unprepare(struct drm_panel *panel)
 }
 
 /*
- * Two 1280x1600 halves. The bonded DSI host halves the horizontal timings,
- * so per link this is the stock 1280 + 110 + 42 + 110 at 898 Mbps/lane.
+ * Two 1280x1600 halves. The bonded DSI host halves the horizontal timings, so
+ * the clock is stock's 1280 + 110 + 42 + 110 by 1600 + 10 + 2 + 6 at 60 Hz per
+ * link, for 898 Mbps/lane. The panel refreshes by its own oscillator, though,
+ * at 60.39 Hz by its TE. In command mode, only the refresh rate comes from the
+ * horizontal porches: the front one is 100 rather than 110, to match it.
  */
 static const struct drm_display_mode amsa05rb06_mode = {
 	.clock = (2560 + 220 + 84 + 220) * (1600 + 10 + 2 + 6) * 60 / 1000,
 	.hdisplay = 2560,
-	.hsync_start = 2560 + 220,
-	.hsync_end = 2560 + 220 + 84,
-	.htotal = 2560 + 220 + 84 + 220,
+	.hsync_start = 2560 + 200,
+	.hsync_end = 2560 + 200 + 84,
+	.htotal = 2560 + 200 + 84 + 220,
 	.vdisplay = 1600,
 	.vsync_start = 1600 + 10,
 	.vsync_end = 1600 + 10 + 2,

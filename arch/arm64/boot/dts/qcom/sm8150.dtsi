@@ -4343,9 +4343,14 @@
 						required-opps = <&rpmhpd_opp_svs>;
 					};
 
+					/*
+					 * The link clock does with svs_l1, but
+					 * pixel clocks above 337.5 MHz, which
+					 * take this link rate, need nom.
+					 */
 					opp-540000000 {
 						opp-hz = /bits/ 64 <540000000>;
-						required-opps = <&rpmhpd_opp_svs_l1>;
+						required-opps = <&rpmhpd_opp_nom>;
 					};
 
 					opp-810000000 {

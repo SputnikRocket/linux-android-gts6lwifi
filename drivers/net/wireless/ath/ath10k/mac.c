@@ -1960,9 +1960,6 @@ static int ath10k_mac_vif_setup_ps(struct ath10k_vif *arvif)
 	if (arvif->vif->type != NL80211_IFTYPE_STATION)
 		return 0;
 
-	if (ath10k_skip_ps_setup)
-		return 0;
-
 	enable_ps = arvif->ps;
 
 	if (enable_ps && ath10k_mac_num_vifs_started(ar) > 1 &&
@@ -2259,7 +2256,7 @@ static void ath10k_peer_assoc_h_crypto(struct ath10k *ar,
 	if (sta->mfp &&
 	    (test_bit(ATH10K_FW_FEATURE_MFP_SUPPORT,
 		      ar->running_fw->fw_file.fw_features) ||
-	     (ar->hw_params.peer_pmf_support && !ath10k_no_peer_pmf))) {
+	     ar->hw_params.peer_pmf_support)) {
 		arg->peer_flags |= ar->wmi.peer_flags->pmf;
 	}
 }
@@ -3221,13 +3218,11 @@ static void ath10k_bss_disassoc(struct ieee80211_hw *hw,
 
 	arvif->def_wep_key_idx = -1;
 
-	if (!ath10k_skip_disassoc_txbf) {
-		ret = ath10k_mac_vif_recalc_txbf(ar, vif, vht_cap);
-		if (ret) {
-			ath10k_warn(ar, "failed to recalc txbf for vdev %i: %d\n",
-				    arvif->vdev_id, ret);
-			return;
-		}
+	ret = ath10k_mac_vif_recalc_txbf(ar, vif, vht_cap);
+	if (ret) {
+		ath10k_warn(ar, "failed to recalc txbf for vdev %i: %d\n",
+			    arvif->vdev_id, ret);
+		return;
 	}
 
 	arvif->is_up = false;
@@ -4278,8 +4273,7 @@ static void ath10k_mac_mgmt_tx_prepare_protected(struct ath10k *ar,
 	 * WCN3990 firmware to fill in, with its own packet number, when the
 	 * peer has PMF: do the same with the header mac80211 wrote.
 	 */
-	if (ar->hw_params.peer_pmf_support && !ath10k_no_peer_pmf &&
-	    !ath10k_mgmt_host_iv &&
+	if (ar->hw_params.peer_pmf_support &&
 	    ATH10K_SKB_CB(skb)->ucast_cipher == WLAN_CIPHER_SUITE_CCMP)
 		memset(skb->data + ieee80211_hdrlen(hdr->frame_control), 0,
 		       IEEE80211_CCMP_HDR_LEN);
@@ -8195,13 +8189,11 @@ static void ath10k_flush(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		if (vif && vif->type == NL80211_IFTYPE_STATION) {
 			bitmap = ~(1 << WMI_MGMT_TID);
 			list_for_each_entry(arvif, &ar->arvifs, list) {
-				if (arvif->vdev_type == WMI_VDEV_TYPE_STA &&
-				    !ath10k_skip_flush_peer)
+				if (arvif->vdev_type == WMI_VDEV_TYPE_STA)
 					ath10k_wmi_peer_flush(ar, arvif->vdev_id,
 							      arvif->bssid, bitmap);
 			}
-			if (!ath10k_skip_flush_htt)
-				ath10k_htt_flush_tx(&ar->htt);
+			ath10k_htt_flush_tx(&ar->htt);
 		}
 		return;
 	}

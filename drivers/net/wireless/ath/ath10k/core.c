@@ -53,36 +53,6 @@ module_param(fw_diag_log, bool, 0644);
 module_param_named(frame_mode, ath10k_frame_mode, uint, 0644);
 module_param_named(coredump_mask, ath10k_coredump_mask, ulong, 0444);
 
-/*
- * Temporary switches for the WCN3998 on the Galaxy Tab S6 (gts6lwifi), whose
- * WLAN firmware crashes when the station leaves some 5 GHz access points:
- * each skips one of the commands ath10k sends around the disconnect. They
- * go once the crash is understood.
- */
-bool ath10k_skip_flush_peer;
-bool ath10k_skip_flush_htt;
-bool ath10k_skip_disassoc_txbf;
-bool ath10k_skip_ps_setup;
-module_param_named(skip_flush_peer, ath10k_skip_flush_peer, bool, 0644);
-module_param_named(skip_flush_htt, ath10k_skip_flush_htt, bool, 0644);
-module_param_named(skip_disassoc_txbf, ath10k_skip_disassoc_txbf, bool, 0644);
-module_param_named(skip_ps_setup, ath10k_skip_ps_setup, bool, 0644);
-MODULE_PARM_DESC(skip_flush_peer, "Don't flush the AP peer's TIDs on a dropping flush");
-MODULE_PARM_DESC(skip_flush_htt, "Don't flush HTT tx on a dropping flush");
-MODULE_PARM_DESC(skip_disassoc_txbf, "Don't reset the vdev's TxBF on disassociation");
-MODULE_PARM_DESC(skip_ps_setup, "Don't send station power save settings");
-
-/*
- * And two more, for the crash on protected management frames: send the
- * CCMP header mac80211 wrote, or tell the firmware a peer has no PMF.
- */
-bool ath10k_mgmt_host_iv;
-bool ath10k_no_peer_pmf;
-module_param_named(mgmt_host_iv, ath10k_mgmt_host_iv, bool, 0644);
-module_param_named(no_peer_pmf, ath10k_no_peer_pmf, bool, 0644);
-MODULE_PARM_DESC(mgmt_host_iv, "Send mac80211's CCMP header on protected management frames");
-MODULE_PARM_DESC(no_peer_pmf, "Don't set the PMF peer flag on WCN3990");
-
 MODULE_PARM_DESC(debug_mask, "Debugging mask");
 MODULE_PARM_DESC(uart_print, "Uart target debugging");
 MODULE_PARM_DESC(skip_otp, "Skip otp failure for calibration in testmode");

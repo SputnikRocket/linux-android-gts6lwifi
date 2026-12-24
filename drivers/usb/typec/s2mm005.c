@@ -22,17 +22,17 @@
  */
 
 #include <drm/bridge/aux-bridge.h>
+#include <linux/array_size.h>
 #include <linux/auxiliary_bus.h>
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/cleanup.h>
+#include <linux/completion.h>
+#include <linux/container_of.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
-#include <linux/array_size.h>
-#include <linux/cleanup.h>
-#include <linux/completion.h>
-#include <linux/container_of.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -577,7 +577,6 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 static void s2mm005_attach(struct s2mm005 *s, enum typec_role pwr_role)
 {
 	struct typec_partner_desc desc = {
-		.usb_pd = false,
 		.accessory = TYPEC_ACCESSORY_NONE,
 		.identity = &s->partner_ident,
 	};
@@ -615,6 +614,8 @@ static void s2mm005_attach(struct s2mm005 *s, enum typec_role pwr_role)
 		power_supply_changed(s->psy);
 	}
 
+	/* Before the driver, or on a swap, the contract may come first */
+	desc.usb_pd = s->opmode == TYPEC_PWR_MODE_PD;
 	partner = typec_register_partner(s->port, &desc);
 	if (IS_ERR(partner))
 		dev_err(s->dev, "cannot register the partner: %pe\n", partner);
@@ -832,16 +833,23 @@ static void s2mm005_discover_identity(struct s2mm005 *s)
 static void s2mm005_discover_svids(struct s2mm005 *s)
 {
 	u32 msg[S2MM005_MSG_LEN / 4];
-	u16 svid0, svid1;
+	unsigned int i, n;
 
 	if (s2mm005_read_msg(s, S2MM005_REG_RX_DIS_SVID, msg))
 		return;
 
-	svid0 = msg[S2MM005_MSG_VDO] >> 16;
-	svid1 = msg[S2MM005_MSG_VDO] & 0xffff;
-	s->dp_svid = svid0 == USB_TYPEC_DP_SID || svid1 == USB_TYPEC_DP_SID;
-
-	dev_dbg(s->dev, "partner SVIDs %04x %04x\n", svid0, svid1);
+	/* Two in each VDO, of which there is at least one */
+	n = clamp_t(unsigned int, S2MM005_MSG_VDM_HEADER +
+		    pd_header_cnt(msg[S2MM005_MSG_HEADER]),
+		    S2MM005_MSG_VDO + 1, ARRAY_SIZE(msg));
+	s->dp_svid = false;
+	for (i = S2MM005_MSG_VDO; i < n; i++) {
+		if (msg[i] >> 16 == USB_TYPEC_DP_SID ||
+		    (msg[i] & 0xffff) == USB_TYPEC_DP_SID)
+			s->dp_svid = true;
+		dev_dbg(s->dev, "partner SVIDs %04x %04x\n", msg[i] >> 16,
+			msg[i] & 0xffff);
+	}
 }
 
 static void s2mm005_discover_modes(struct s2mm005 *s)

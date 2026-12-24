@@ -2587,6 +2587,9 @@ struct qmp_combo {
 	struct mutex phy_mutex;
 	int init_count;
 	enum qmpphy_mode qmpphy_mode;
+	/* What the Type-C port asked for last, see qmp_combo_typec_apply() */
+	enum qmpphy_mode typec_mode;
+	enum typec_orientation typec_orientation;
 
 	struct phy *usb_phy;
 	enum phy_mode phy_mode;
@@ -2607,6 +2610,8 @@ struct qmp_combo {
 
 	struct typec_mux_dev *mux;
 };
+
+static void qmp_combo_typec_apply(struct qmp_combo *qmp);
 
 static void qmp_v3_dp_aux_init(struct qmp_combo *qmp);
 static void qmp_v3_configure_dp_tx(struct qmp_combo *qmp);
@@ -4230,6 +4235,9 @@ static int qmp_combo_dp_power_off(struct phy *phy)
 
 	qmp->dp_powered_on = false;
 
+	/* A switch that had to wait for this */
+	qmp_combo_typec_apply(qmp);
+
 	mutex_unlock(&qmp->phy_mutex);
 
 	return 0;
@@ -4368,6 +4376,57 @@ static int qmp_combo_usb_exit(struct phy *phy)
 out_unlock:
 	mutex_unlock(&qmp->phy_mutex);
 	return ret;
+}
+
+/*
+ * Give the PHY the mode and the orientation the Type-C port asked for last.
+ *
+ * This resets all of the PHY, which a display that is on doesn't survive: the
+ * DisplayPort controller runs on the PHY's clocks. A display stays on for a
+ * while after its cable is out, until its driver has been told to turn it off.
+ * Until then, leave the switch to qmp_combo_dp_power_off().
+ */
+static void qmp_combo_typec_apply(struct qmp_combo *qmp)
+{
+	const struct qmp_phy_cfg *cfg = qmp->cfg;
+
+	lockdep_assert_held(&qmp->phy_mutex);
+
+	if (qmp->typec_mode == qmp->qmpphy_mode &&
+	    qmp->typec_orientation == qmp->orientation)
+		return;
+
+	if (qmp->qmpphy_mode != QMPPHY_MODE_USB3_ONLY && qmp->dp_powered_on) {
+		dev_dbg(qmp->dev, "DP PHY is still in use, delaying switch\n");
+		return;
+	}
+
+	dev_dbg(qmp->dev, "switching from qmpphy mode %d to %d, orientation %d to %d\n",
+		qmp->qmpphy_mode, qmp->typec_mode, qmp->orientation,
+		qmp->typec_orientation);
+
+	if (qmp->init_count && qmp_combo_usb3_in_use(qmp))
+		qmp_combo_usb_power_off(qmp->usb_phy);
+
+	qmp->qmpphy_mode = qmp->typec_mode;
+	qmp->orientation = qmp->typec_orientation;
+
+	if (!qmp->init_count)
+		return;
+
+	if (qmp->dp_init_count)
+		writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
+
+	qmp_combo_com_exit(qmp, true);
+
+	/* Now everything's powered down, power up the right PHYs */
+	qmp_combo_com_init(qmp, true);
+
+	if (qmp_combo_usb3_in_use(qmp))
+		qmp_combo_usb_power_on(qmp->usb_phy);
+
+	if (qmp->dp_init_count && qmp->qmpphy_mode != QMPPHY_MODE_USB3_ONLY)
+		cfg->dp_aux_init(qmp);
 }
 
 static int qmp_combo_usb_set_mode(struct phy *phy, enum phy_mode mode, int submode)
@@ -4814,26 +4873,14 @@ static int qmp_combo_typec_switch_set(struct typec_switch_dev *sw,
 				      enum typec_orientation orientation)
 {
 	struct qmp_combo *qmp = typec_switch_get_drvdata(sw);
-	const struct qmp_phy_cfg *cfg = qmp->cfg;
 
-	if (orientation == qmp->orientation || orientation == TYPEC_ORIENTATION_NONE)
+	if (orientation == TYPEC_ORIENTATION_NONE)
 		return 0;
 
-	mutex_lock(&qmp->phy_mutex);
-	qmp->orientation = orientation;
+	guard(mutex)(&qmp->phy_mutex);
 
-	if (qmp->init_count) {
-		if (qmp_combo_usb3_in_use(qmp))
-			qmp_combo_usb_power_off(qmp->usb_phy);
-		qmp_combo_com_exit(qmp, true);
-
-		qmp_combo_com_init(qmp, true);
-		if (qmp_combo_usb3_in_use(qmp))
-			qmp_combo_usb_power_on(qmp->usb_phy);
-		if (qmp->dp_init_count)
-			cfg->dp_aux_init(qmp);
-	}
-	mutex_unlock(&qmp->phy_mutex);
+	qmp->typec_orientation = orientation;
+	qmp_combo_typec_apply(qmp);
 
 	return 0;
 }
@@ -4841,7 +4888,6 @@ static int qmp_combo_typec_switch_set(struct typec_switch_dev *sw,
 static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_state *state)
 {
 	struct qmp_combo *qmp = typec_mux_get_drvdata(mux);
-	const struct qmp_phy_cfg *cfg = qmp->cfg;
 	enum qmpphy_mode new_mode;
 	unsigned int svid;
 
@@ -4874,41 +4920,8 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 		new_mode = QMPPHY_MODE_USB3_ONLY;
 	}
 
-	if (new_mode == qmp->qmpphy_mode) {
-		dev_dbg(qmp->dev, "typec_mux_set: same qmpphy mode, bail out\n");
-		return 0;
-	}
-
-	if (qmp->qmpphy_mode != QMPPHY_MODE_USB3_ONLY && qmp->dp_powered_on) {
-		dev_dbg(qmp->dev, "typec_mux_set: DP PHY is still in use, delaying switch\n");
-		return 0;
-	}
-
-	dev_dbg(qmp->dev, "typec_mux_set: switching from qmpphy mode %d to %d\n",
-		qmp->qmpphy_mode, new_mode);
-
-	if (qmp->init_count && qmp_combo_usb3_in_use(qmp))
-		qmp_combo_usb_power_off(qmp->usb_phy);
-
-	qmp->qmpphy_mode = new_mode;
-
-	if (qmp->init_count) {
-		if (qmp->dp_init_count)
-			writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
-
-		qmp_combo_com_exit(qmp, true);
-
-		/* Now everything's powered down, power up the right PHYs */
-		qmp_combo_com_init(qmp, true);
-
-		if (qmp_combo_usb3_in_use(qmp))
-			qmp_combo_usb_power_on(qmp->usb_phy);
-
-		if (new_mode == QMPPHY_MODE_DP_ONLY || new_mode == QMPPHY_MODE_USB3DP) {
-			if (qmp->dp_init_count)
-				cfg->dp_aux_init(qmp);
-		}
-	}
+	qmp->typec_mode = new_mode;
+	qmp_combo_typec_apply(qmp);
 
 	return 0;
 }
@@ -5241,6 +5254,7 @@ static int qmp_combo_probe(struct platform_device *pdev)
 	dev_set_drvdata(dev, qmp);
 
 	qmp->orientation = TYPEC_ORIENTATION_NORMAL;
+	qmp->typec_orientation = qmp->orientation;
 
 	qmp->cfg = of_device_get_match_data(dev);
 	if (!qmp->cfg)
@@ -5277,6 +5291,7 @@ static int qmp_combo_probe(struct platform_device *pdev)
 		goto err_node_put;
 
 	qmp->qmpphy_mode = QMPPHY_MODE_USB3DP;
+	qmp->typec_mode = qmp->qmpphy_mode;
 
 	if (of_property_present(dev->of_node, "mode-switch") ||
 	    of_property_present(dev->of_node, "orientation-switch")) {
@@ -5310,6 +5325,10 @@ static int qmp_combo_probe(struct platform_device *pdev)
 		} else {
 			dev_warn(dev, "unable to determine orientation & mode from data-lanes");
 		}
+
+		/* There is no port to ask for anything else */
+		qmp->typec_mode = qmp->qmpphy_mode;
+		qmp->typec_orientation = qmp->orientation;
 	}
 
 	ret = drm_aux_bridge_register(dev);

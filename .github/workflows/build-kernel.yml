@@ -1,4 +1,4 @@
-name: Build kernel (gts6lwifi / SM-T860, android-mainline)
+name: Build kernel (gts6lwifi / SM-T860, android18-7.3)
 
 on:
   workflow_dispatch:
@@ -39,8 +39,8 @@ concurrency:
 env:
   # Toolchain: the AOSP clang that this ACK branch pins (CLANG_VERSION in
   # bazel/constants.scl), from the prebuilts branch the ACK kernel manifest
-  # uses. Read at run time, so a rebase onto a newer android-mainline picks
-  # up its compiler automatically.
+  # uses. Read at run time, so a rebase onto a newer ACK picks up
+  # its compiler automatically.
   CLANG_BRANCH: main-kernel
   # pahole generates the BTF that gki_defconfig enables. Ubuntu's 1.25 cannot
   # handle this kernel (it stops at 4096 per-CPU variables), so build a newer one.
@@ -335,7 +335,7 @@ jobs:
         if: success()
         run: |
           {
-            echo "### gts6lwifi android-mainline $(cat dist/kernel/kernelrelease.txt)"
+            echo "### gts6lwifi android18-7.3 $(cat dist/kernel/kernelrelease.txt)"
             echo
             echo "| | |"
             echo "|---|---|"

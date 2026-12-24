@@ -165,3 +165,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   guest's RSI) and newer CPUs' trace and branch record buffers;; other SoCs'
   UARTs, PL0xx parts, RNG, PMIC, reboot, GPIO, EHCI, DWC3 and UFS glue, I3C,
   and other Type-C port controllers;; ...
+
+- 2026-12-24 `03801288b` **ANDROID: gts6lwifi: Keep three options as they were on android18-7.3**
+  The boot image's boot arguments alone, the incremental file system built in,
+  and no Gunyah drivers.

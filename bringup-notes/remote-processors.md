@@ -55,14 +55,6 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   legacy location, whose names are any system's. Stock has one tuning for all
   four.
 
-- 2026-10-29 `1a818a451` **UPSTREAM: net: qrtr: announce local services again once our HELLO is sent**
-  Since commit 544d85de4dc2 ("net: qrtr: Send HELLO message on endpoint
-  register"), qrtr_node_enqueue() drops every packet but HELLO with -EAGAIN
-  until our HELLO has gone out to the node. When the remote's HELLO arrives
-  first, the NEW_SERVER replies from the name service are dropped, and so are
-  the broadcasts for services registered before our HELLO goes out. Nothing
-  announces these services again, so the remote never learns about them.
-
 - 2026-11-14 `3adae1afd` **UPSTREAM: net: qrtr: ns: keep notifying local servers after a failed send**
   ctrl_cmd_bye() and ctrl_cmd_del_client() forward the event to every local
   server, but stop at the first failed send. Each send goes to a different

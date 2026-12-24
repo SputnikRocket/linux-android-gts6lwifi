@@ -17,7 +17,7 @@ each. Commits that only edit the documentation are left out.
 | [Battery and charging](battery-and-charging.md) | 41 |
 | [Wi-Fi](wifi.md) | 23 |
 | [Bluetooth](bluetooth.md) | 10 |
-| [Remote processors](remote-processors.md) | 8 |
+| [Remote processors](remote-processors.md) | 7 |
 | [Sensors](sensors.md) | 3 |
 | [Vibrator](vibrator.md) | 4 |
 | [Keys and cover](keys-and-cover.md) | 3 |
@@ -25,4 +25,4 @@ each. Commits that only edit the documentation are left out.
 | [Power and thermal](power-and-thermal.md) | 6 |
 | [Platform](platform.md) | 7 |
 | [Boot and diagnostics](boot-and-diagnostics.md) | 27 |
-| [Build and CI](build-and-ci.md) | 23 |
+| [Build and CI](build-and-ci.md) | 24 |

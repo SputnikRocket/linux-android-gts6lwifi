@@ -1,6 +1,6 @@
-# Android Common Kernel (android-mainline) for the Galaxy Tab S6 Wi-Fi
+# Android Common Kernel (android18-7.3) for the Galaxy Tab S6 Wi-Fi
 
-This is the Android Common Kernel's `android-mainline` branch (Linux 7.3)
+This is the Android Common Kernel's `android18-7.3-lts` branch (Linux 7.3.6)
 ported to the Samsung Galaxy Tab S6 Wi-Fi, SM-T860 (`gts6lwifi`,
 Snapdragon 855 / SM8150). Samsung's 4.14 kernel in
 [linux-samsung-gts6lwifi](https://github.com/SputnikRocket/linux-samsung-gts6lwifi)
@@ -43,8 +43,9 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 ## What is in the tree
 
 The first commit imports the Android Common Kernel without history: the
-tree of `https://android.googlesource.com/kernel/common` `android-mainline`
-at commit `1836b19cdc0a` (7.3.0). The commits on top of it are the port.
+tree of `https://android.googlesource.com/kernel/common` `android18-7.3-lts`
+at commit `bb4050205abc`: all of the stable release 7.3.6, and Google's own
+`android18-7.3` up to 23 December 2026. The commits on top of it are the port.
 Commits for upstream code use the subsystem's prefix; `FROMLIST:` commits
 are fixes posted upstream, and `ANDROID: gts6lwifi:` commits are this
 board's configuration, documentation and temporary debugging aids.
@@ -727,19 +728,26 @@ unknown), the camera modules' EEPROMs, and the flash LED (on the SM5705).
 * If the bootloader rejects the image, its screen says which step failed:
   no matching DTB, no DTBO applied, or the verified boot check.
 
-## Updating to a newer android-mainline
+## Updating to a newer stable release
 
-The base is a history-less import: make a new import commit from the newer
-tree, and move the port onto it.
+The base is a history-less import of a commit of the Android Common Kernel
+that has a whole stable release: the branch's head may be in the middle of
+merging the next one, so take a commit after "Merge 7.3.x into
+android18-7.3-lts" and before the first merge of 7.3.(x+1). Make a new import
+commit from its tree, and move the port onto it.
 
 ```bash
-git fetch --depth=1 https://android.googlesource.com/kernel/common android-mainline
+git fetch --depth=1 https://android.googlesource.com/kernel/common <the commit's full ID>
 ```
 
 ```bash
 old=$(git rev-list --max-parents=0 HEAD)
-new=$(git commit-tree 'FETCH_HEAD^{tree}' -m "Import Android Common Kernel android-mainline ($(git rev-parse --short FETCH_HEAD))")
+new=$(git commit-tree 'FETCH_HEAD^{tree}' -m "Import Android Common Kernel android18-7.3-lts ($(git rev-parse --short FETCH_HEAD))")
 git rebase --onto "$new" "$old"
 ```
+
+A patch that the new base has already is left out. Compare the configuration
+before and after, as GKI's own changes too, and note that the rebase gives
+every commit a new ID, which [bringup-notes](bringup-notes/README.md) quotes.
 
 The workflow picks up the new `CLANG_VERSION` by itself.

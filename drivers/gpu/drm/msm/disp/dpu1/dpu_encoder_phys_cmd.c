@@ -87,6 +87,8 @@ static void _dpu_encoder_phys_cmd_update_intf_cfg(
 static void dpu_encoder_phys_cmd_pp_tx_done_irq(void *arg)
 {
 	struct dpu_encoder_phys *phys_enc = arg;
+	struct dpu_encoder_phys_cmd *cmd_enc =
+			to_dpu_encoder_phys_cmd(phys_enc);
 	unsigned long lock_flags;
 	int new_cnt;
 	u32 event = DPU_ENCODER_FRAME_EVENT_DONE;
@@ -97,6 +99,10 @@ static void dpu_encoder_phys_cmd_pp_tx_done_irq(void *arg)
 	DPU_ATRACE_BEGIN("pp_done_irq");
 	/* notify all synchronous clients first, then asynchronous clients */
 	dpu_encoder_frame_done_callback(phys_enc->parent, phys_enc, event);
+
+	/* A transfer that is done has started, whether or not a TE was seen */
+	atomic_set(&cmd_enc->pending_vblank_cnt, 0);
+	wake_up_all(&cmd_enc->pending_vblank_wq);
 
 	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
 	new_cnt = atomic_add_unless(&phys_enc->pending_kickoff_cnt, -1, 0);
@@ -681,16 +687,42 @@ static int dpu_encoder_phys_cmd_wait_for_tx_complete(
 	return rc;
 }
 
+/*
+ * A kickoff only gets the transfer ready. It starts at the next TE, which is
+ * the vblank, and the panel then shows it. Without a TE, don't hold up the
+ * commit: the next one waits for the transfer.
+ */
+static void _dpu_encoder_phys_cmd_wait_for_te(
+		struct dpu_encoder_phys *phys_enc)
+{
+	struct dpu_encoder_phys_cmd *cmd_enc =
+			to_dpu_encoder_phys_cmd(phys_enc);
+
+	if (!wait_event_timeout(cmd_enc->pending_vblank_wq,
+				!atomic_read(&cmd_enc->pending_vblank_cnt),
+				msecs_to_jiffies(KICKOFF_TIMEOUT_MS))) {
+		DPU_DEBUG_CMDENC(cmd_enc, "no TE after the kickoff\n");
+		atomic_set(&cmd_enc->pending_vblank_cnt, 0);
+	}
+}
+
 static int dpu_encoder_phys_cmd_wait_for_commit_done(
 		struct dpu_encoder_phys *phys_enc)
 {
+	int ret;
+
 	/* only required for master controller */
 	if (!dpu_encoder_phys_cmd_is_master(phys_enc))
 		return 0;
 
 	if (phys_enc->irq[INTR_IDX_CTL_START] &&
-	    !phys_enc->hw_ctl->ops.is_started(phys_enc->hw_ctl))
-		return _dpu_encoder_phys_cmd_wait_for_ctl_start(phys_enc);
+	    !phys_enc->hw_ctl->ops.is_started(phys_enc->hw_ctl)) {
+		ret = _dpu_encoder_phys_cmd_wait_for_ctl_start(phys_enc);
+		if (!ret)
+			_dpu_encoder_phys_cmd_wait_for_te(phys_enc);
+
+		return ret;
+	}
 
 	return dpu_encoder_phys_cmd_wait_for_tx_complete(phys_enc);
 }
@@ -708,6 +740,10 @@ static void dpu_encoder_phys_cmd_handle_post_kickoff(
 static void dpu_encoder_phys_cmd_trigger_start(
 		struct dpu_encoder_phys *phys_enc)
 {
+	struct dpu_encoder_phys_cmd *cmd_enc =
+			to_dpu_encoder_phys_cmd(phys_enc);
+
+	atomic_set(&cmd_enc->pending_vblank_cnt, 1);
 	dpu_encoder_helper_trigger_start(phys_enc);
 }
 

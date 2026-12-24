@@ -3,8 +3,8 @@
 Four CS35L41 amplifiers on a TDM bus, running stock's speaker protection
 firmware with each speaker's calibration, their brownout protection, and the
 CS48L33 codec (upstream's CS48L32 driver) for the two microphones, through the
-audio DSP (APR) with upstream's SM8250 machine driver: a fast and a deep
-buffer stream for the speakers, and audio over DisplayPort, with compressed
+audio DSP (APR) with upstream's SM8250 machine driver: a fast, a deep buffer
+and a multichannel stream for the speakers, and audio over DisplayPort, with compressed
 playback for music the DSP decodes, at a volume of its own and gapless
 (untested).
 
@@ -187,3 +187,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-22 `346303f9d` **ASoC: cs48l32: Suspend with the system**
   After a system suspend, the codec counted as active with its core supply off,
   and the kernel warned of an unbalanced regulator.
+
+- 2026-12-24 `7fa84df77` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: A multichannel stream for the speakers**
+  For 5.1 and the like, which the audio HAL plays without Android's mixer, along
+  with the other streams.

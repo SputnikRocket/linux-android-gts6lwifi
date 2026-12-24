@@ -520,12 +520,13 @@ Four speakers, two at each end, each with a Cirrus Logic CS35L41 amplifier
   TDM port, and `qcom,sm8150-sndcard`.
 * The audio DSP services (APR: q6core, q6afe, q6asm, q6adm) are the ADSP's,
   as on SDM845; their buffers use SMMU stream `0x1b21`.
-* The sound card has five of the DSP's streams (front ends), in device
+* The sound card has six of the DSP's streams (front ends), in device
   order: MultiMedia1, the speakers' fast stream; MultiMedia2, the
   microphones; MultiMedia3, DisplayPort; MultiMedia4, the speakers' deep
   buffer stream; MultiMedia5, compressed playback to DisplayPort
-  (`comprC0D4`). The DSP's router mixes either speaker stream into the TDM
-  port, as the audio HAL picks.
+  (`comprC0D4`); MultiMedia6, the speakers' multichannel stream. The DSP's
+  router mixes the speakers' streams into the TDM port, as the audio HAL
+  picks.
 * Compressed playback: the DSP decodes MP3, FLAC, WMA, ALAC and APE, as
   mainline's q6asm-dai has it, for the audio HAL's offload of music to a
   display. Added here: a volume for each compressed stream

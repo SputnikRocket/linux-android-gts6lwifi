@@ -31,8 +31,12 @@ power-on, or the second, and nothing later. The freeze is gone.
 Android was told that a frame was on the panel before it was, and at a time
 that followed the driver rather than the panel. The driver now goes by the
 panel's TE signal for both (to be tested). It matters for how SurfaceFlinger
-times frames. The panel refreshes at 60.4 Hz rather than 60, by its own
-oscillator; Android learns that from the same times.
+times frames.
+
+The panel refreshes at 60.39 Hz by its own oscillator, and its mode says so, on
+the DSI link clock of stock's 60 Hz mode (to be tested). Android has to have its
+limits of 60 frames per second raised for that, as the AOSP tree does: it draws
+at 30 otherwise.
 
 See also: the AOSP tree's bringup-notes/display.md, for the other tree's side, where it has one.
 
@@ -592,3 +596,6 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-24 `a5669cd5d` **drm/msm/dpu: Offer each cursor plane to its own CRTC only**
   drm_hwcomposer logged a warning about a second cursor plane several times
   for each frame.
+
+- 2026-12-24 `b9fad9d0f` **drm/panel: samsung-amsa05rb06: Give the mode the panel's refresh rate**
+  60.39 Hz, as its TE has it, rather than 60. The DSI link's rate stays.

@@ -2116,6 +2116,8 @@
  * the port is a device, as before it had a driver.
  */
 &usb_1_dwc3 {
+	/* The redriver does 5 Gbps, half of what the controller can */
+	maximum-speed = "super-speed";
 	dr_mode = "otg";
 	usb-role-switch;
 	role-switch-default-mode = "peripheral";

@@ -98,6 +98,8 @@
 #define SM5705_CHGCNTL6_OTG_CURRENT	GENMASK(3, 2)
 #define SM5705_OTG_CURRENT_500MA	0
 #define SM5705_OTG_CURRENT_1500MA	3
+#define SM5705_CHGCNTL6_BST_IQ3LIMIT	GENMASK(1, 0)	/* the boost's own current */
+#define SM5705_BST_IQ3LIMIT_3500MA	2
 #define SM5705_REG_CHGCNTL7		0x15
 #define SM5705_CHGCNTL7_AICLTH		GENMASK(7, 6)	/* 4.5 V + 0.1 V steps */
 #define SM5705_CHGCNTL7_AICLEN		BIT(5)
@@ -1016,6 +1018,18 @@ static int sm5705_chg_probe(struct i2c_client *client)
 				 SM5705_CHGCNTL7_AICLEN | SM5705_CHGCNTL7_OVPSEL);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot set up the input\n");
+
+	/*
+	 * As Samsung's: the boost may take 3.5 A from the battery, which it
+	 * needs for 1.5 A at VBUS. At less, it cuts out under load, and starts
+	 * again twice a second.
+	 */
+	ret = regmap_update_bits(chg->regmap, SM5705_REG_CHGCNTL6,
+				 SM5705_CHGCNTL6_BST_IQ3LIMIT,
+				 FIELD_PREP(SM5705_CHGCNTL6_BST_IQ3LIMIT,
+					    SM5705_BST_IQ3LIMIT_3500MA));
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot set up the boost\n");
 
 	ret = devm_device_init_wakeup(dev);
 	if (ret)

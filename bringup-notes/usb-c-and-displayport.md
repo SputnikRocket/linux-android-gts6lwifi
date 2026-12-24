@@ -412,3 +412,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-24 `41cc4612f` **Revert "drm/msm/dp: Add a parameter to limit the bits per component"**
   The 5120x1440 display drops the connection at 8 bits per component as well.
+
+- 2026-12-24 `dfb5d4dc4` **arm64: dts: qcom: sm8150: Describe all of the USB controllers' registers**
+  The limit to 5 Gbps is a register past what the nodes described: the kernel
+  crashed at boot, on the bootloader's splash.

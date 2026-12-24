@@ -36,6 +36,10 @@
  * cable (the controller sees the default Rp): a Type-C charger advertises
  * its current on CC, which the port reports instead, as it does a Power
  * Delivery contract, where more than USB Battery Charging 1.2's.
+ *
+ * The USB controller disconnects from a computer for a system suspend. So
+ * the driver keeps the system awake while it is on a computer's port, but
+ * not on a charger, as stock's USB driver does.
  */
 
 #include <linux/bitfield.h>
@@ -49,6 +53,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
@@ -137,6 +142,8 @@
  * IC detect it again, and then connects USB all the same
  */
 #define SM5705_DETECTION_MS		1000
+/* ... and with that, how long the system stays awake for it */
+#define SM5705_ATTACH_AWAKE_MS		(3 * SM5705_DETECTION_MS)
 
 /* What a USB port supplies by default, and by BC1.2 as a charging port */
 #define SM5705_USB_UV			5000000
@@ -294,6 +301,13 @@ static bool sm5705_muic_is_charger(unsigned int type)
 {
 	return type == SM5705_CHG_TYPE_DCP ||
 	       (type >= SM5705_CHG_TYPE_U200 && type <= SM5705_CHG_TYPE_QC20);
+}
+
+/* A computer's port, or a hub's */
+static bool sm5705_muic_is_host(unsigned int type)
+{
+	return type == SM5705_CHG_TYPE_CDP || type == SM5705_CHG_TYPE_SDP ||
+	       type == SM5705_CHG_TYPE_SDP_TIMEOUT;
 }
 
 static int sm5705_muic_get_usb_type(struct sm5705_muic *muic, int *type)
@@ -836,6 +850,9 @@ static void sm5705_muic_attach_work(struct work_struct *work)
 		muic->attached = true;
 	}
 
+	if (sm5705_muic_is_host(type))
+		pm_stay_awake(muic->dev);
+
 	if (!sm5705_muic_is_charger(type)) {
 		ret = sm5705_muic_set_path(muic->regmap, SM5705_SW_USB);
 		if (ret)
@@ -872,6 +889,7 @@ static void sm5705_muic_update(struct sm5705_muic *muic)
 		cancel_delayed_work_sync(&muic->attach_work);
 		muic->rescanned = false;
 		muic->attached = false;
+		pm_relax(muic->dev);
 		sm5705_afc_reset(muic);
 		ret = sm5705_muic_set_path(muic->regmap, SM5705_SW_USB);
 		if (ret)
@@ -880,6 +898,7 @@ static void sm5705_muic_update(struct sm5705_muic *muic)
 		cancel_delayed_work_sync(&muic->attach_work);
 		muic->rescanned = false;
 		muic->attached = false;
+		pm_relax(muic->dev);
 		sm5705_afc_reset(muic);
 		WRITE_ONCE(muic->host_session, false);
 		ret = sm5705_muic_set_path(muic->regmap, SM5705_SW_OPEN);
@@ -889,11 +908,15 @@ static void sm5705_muic_update(struct sm5705_muic *muic)
 	} else if (muic->host_session) {
 		/* The host's VBUS, until it goes: nothing to detect */
 		cancel_delayed_work_sync(&muic->attach_work);
-	} else if (!sm5705_muic_get_chg_type(muic, &type) && type) {
-		mod_delayed_work(system_dfl_wq, &muic->attach_work, 0);
 	} else {
-		queue_delayed_work(system_dfl_wq, &muic->attach_work,
-				   msecs_to_jiffies(SM5705_DETECTION_MS));
+		/* The work holds it from there if there is a computer */
+		pm_wakeup_event(muic->dev, SM5705_ATTACH_AWAKE_MS);
+
+		if (!sm5705_muic_get_chg_type(muic, &type) && type)
+			mod_delayed_work(system_dfl_wq, &muic->attach_work, 0);
+		else
+			queue_delayed_work(system_dfl_wq, &muic->attach_work,
+					   msecs_to_jiffies(SM5705_DETECTION_MS));
 	}
 
 	power_supply_changed(muic->usb);
@@ -1103,6 +1126,10 @@ static int sm5705_muic_probe(struct i2c_client *client)
 	ret = devm_add_action_or_reset(dev, sm5705_muic_release_action, regmap);
 	if (ret)
 		return ret;
+
+	ret = devm_device_init_wakeup(dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to set up wakeups\n");
 
 	i2c_set_clientdata(client, muic);
 	dev_info(dev, "device ID %#04x\n", id);

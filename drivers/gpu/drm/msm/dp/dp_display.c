@@ -406,6 +406,28 @@ static int msm_dp_display_handle_irq_hpd(struct msm_dp_display_private *dp)
 	return 0;
 }
 
+/*
+ * While a sink is plugged in, the controller stays on: without power, it would
+ * lose the state of the link. Take one reference for that, however often the
+ * sink is detected. The caller has the controller on.
+ */
+static void msm_dp_display_set_plugged(struct msm_dp_display_private *dp,
+				       bool plugged)
+{
+	struct device *dev = &dp->msm_dp_display.pdev->dev;
+
+	lockdep_assert_held(&dp->plugged_lock);
+
+	if (dp->plugged == plugged)
+		return;
+
+	dp->plugged = plugged;
+	if (plugged)
+		pm_runtime_get_noresume(dev);
+	else
+		pm_runtime_put_sync(dev);
+}
+
 static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 {
 	int ret;
@@ -433,7 +455,9 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 			dp->msm_dp_display.connector_type,
 			dp->link->sink_count);
 
-	dp->plugged = true;
+	msm_dp_display_set_plugged(dp, true);
+
+	pm_runtime_put_sync(&pdev->dev);
 
 	return ret;
 };
@@ -454,8 +478,6 @@ static void msm_dp_display_handle_plugged_change(struct msm_dp *msm_dp_display,
 
 static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
 {
-	struct platform_device *pdev = dp->msm_dp_display.pdev;
-
 	dp->panel->video_test = false;
 
 	msm_dp_aux_enable_xfers(dp->aux, false);
@@ -497,10 +519,7 @@ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
 			dp->msm_dp_display.connector_type,
 			dp->link->sink_count);
 
-	if (dp->plugged) {
-		pm_runtime_put_sync(&pdev->dev);
-		dp->plugged = false;
-	}
+	msm_dp_display_set_plugged(dp, false);
 
 	return 0;
 }
@@ -941,26 +960,27 @@ enum drm_connector_status msm_dp_bridge_detect(struct drm_bridge *bridge,
 	DRM_DEBUG_DP("aux link status: %x\n", ret);
 	if (!priv->plugged && !ret) {
 		DRM_DEBUG_DP("aux not connected\n");
-		priv->plugged = false;
-		goto end;
+		goto err_phy;
 	}
 
 	ret = drm_dp_read_dpcd_caps(priv->aux, dpcd);
 	if (ret) {
 		DRM_DEBUG_DP("failed to read caps\n");
-		priv->plugged = false;
-		goto end;
+		goto err_phy;
 	}
 
 	ret = drm_dp_read_desc(priv->aux, &desc, drm_dp_is_branch(dpcd));
 	if (ret) {
 		DRM_DEBUG_DP("failed to read desc\n");
-		priv->plugged = false;
-		goto end;
+		goto err_phy;
 	}
 
+	/*
+	 * We detected the DPRX: leave the controller on so that it doesn't
+	 * lose the state.
+	 */
+	msm_dp_display_set_plugged(priv, true);
 	status = connector_status_connected;
-	priv->plugged = true;
 
 	if (drm_dp_read_sink_count_cap(connector, dpcd, &desc)) {
 		int sink_count = drm_dp_read_sink_count(priv->aux);
@@ -971,19 +991,19 @@ enum drm_connector_status msm_dp_bridge_detect(struct drm_bridge *bridge,
 			status = connector_status_disconnected;
 	}
 
-end:
-	/*
-	 * If we detected the DPRX, leave the controller on so that it doesn't
-	 * lose the state.
-	 */
-	if (!priv->plugged) {
-		if (phy_deinit) {
-			msm_dp_aux_enable_xfers(priv->aux, false);
-			msm_dp_display_host_phy_exit(priv);
-		}
+	goto out;
 
-		pm_runtime_put_sync(&dp->pdev->dev);
+err_phy:
+	/*
+	 * If a sink was plugged in until now, the rest of its unplug is up to
+	 * msm_dp_bridge_hpd_notify(), which gets this status next.
+	 */
+	if (phy_deinit) {
+		msm_dp_aux_enable_xfers(priv->aux, false);
+		msm_dp_display_host_phy_exit(priv);
 	}
+out:
+	pm_runtime_put_sync(&dp->pdev->dev);
 
 	return status;
 }

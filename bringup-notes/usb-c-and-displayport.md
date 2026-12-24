@@ -16,11 +16,11 @@ After a display was unplugged with the screen on, a PC didn't see the tablet
 until adb was turned off and on: USB restarted while the PHY was still
 DisplayPort's. The PHY's driver now goes back to USB as soon as the display is
 off, and the USB controller waits for that, as on stock, and a PC sees the
-tablet each time. An earlier try had the Type-C driver wait, and is reverted: a PC then saw the
-tablet for some seconds at a time only. The likely reason is another: nothing
-kept the tablet awake with the screen off, and USB disconnects for a suspend.
-The MUIC's driver now does, on a computer's port but not on a charger, and a PC
-keeps the tablet.
+tablet each time. An earlier try had the Type-C driver wait, and is reverted:
+a PC then saw the tablet for some seconds at a time only. The likely reason is
+another: nothing kept the tablet awake with the screen off, and USB
+disconnects for a suspend. The MUIC's driver now does, on a computer's port
+but not on a charger, and a PC keeps the tablet.
 
 With another phone or tablet as the partner, either side can be the host, and
 either can power the port. Powering the partner, the tablet went back and forth
@@ -154,7 +154,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   state register, and the messages it exchanged in status words, which an
   interrupt announces. Follow them, with the register interface of Samsung's
   SM-T860 driver: register the port and its partner, with the partner's
-  identity;; on an attach, set the orientation and USB mode of the SuperSpeed
+  identity; on an attach, set the orientation and USB mode of the SuperSpeed
   lines, then the roles as Samsung's driver does: a source is the host, a sink
   the device.
 
@@ -175,13 +175,14 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   Describe the USB-C port as stock has it: the S2MM005 Type-C and PD
   controller on QUP SE15 (interrupt on GPIO 123), with the plug orientation on
   GPIO 38, high for CC1, as stock reads it, and the SM5705 charger's boost as
-  VBUS;; the PTN36502 redriver on QUP SE10, whose 1.8 V LDO GPIO 97 turns on,
+  VBUS; the PTN36502 redriver on QUP SE10, whose 1.8 V LDO GPIO 97 turns on,
   between the connector and the QMP USB 3 and DisplayPort PHY, which takes the
-  orientation and mode it forwards;; the SM5705 MUIC's D+/D- switch between
-  the connector and the USB controller, as a USB role switch;; the USB
-  controller in OTG mode with the role switch, a device until the S2MM005
-  gives a role, and USB 3 again;; the DisplayPort controller, with two lanes
-  as the SM8150 reference boards, and ...
+  orientation and mode it forwards; the SM5705 MUIC's D+/D- switch between the
+  connector and the USB controller, as a USB role switch; the USB controller
+  in OTG mode with the role switch, a device until the S2MM005 gives a role,
+  and USB 3 again; the DisplayPort controller, with two lanes as the SM8150
+  reference boards, and its AUX switch straight through and on; and the PHY's
+  L18A core supply, at stock's voltage.
 
 - 2026-12-14 `739aa22ae` **ANDROID: gts6lwifi: Build the USB-C controller and redriver drivers**
   Build the S2MM005 Type-C and PD controller driver and the PTN36502 redriver
@@ -422,3 +423,11 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-24 `2e5565812` **usb: gadget: u_ether: Don't use the gadget's device after unbind**
   A crash as tethering is turned off, only with dynamic debug on for the file.
+
+- 2026-12-24 `bc27bee43` **usb: typec: s2mm005: Look for DisplayPort among all of the partner's SVIDs**
+  The driver looked at the first alternate mode only: a dock or adapter with
+  another one before DisplayPort got no picture. It also tells from the start
+  when the partner speaks USB PD.
+
+- 2026-12-24 `78cce6b9e` **extcon: sm5705: Put a comment back to its function**
+  The comment on what the switch does stood above another function.

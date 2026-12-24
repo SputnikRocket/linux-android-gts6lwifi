@@ -11,8 +11,7 @@ the bootloader's refresh is stopped and its pipes unstaged before the IOMMU
 attaches. The white bars at boot are gone. The SMMU faults and rainbow stripes
 that came with that handover remain: mapping the splash buffer one to one in
 the display's IOMMU, as stock maps it, stopped the display from starting, and
-is reverted. DisplayPort out
-is under USB-C.
+is reverted. DisplayPort out is under USB-C.
 
 With an external display on, the panel's frames were cut off now and then, as
 the display engine's pipes moved between the two displays. The DSI hosts then
@@ -30,12 +29,13 @@ power-on, or the second, and nothing later. The freeze is gone.
 
 Android was told that a frame was on the panel before it was, and at a time
 that followed the driver rather than the panel. The driver now goes by the
-panel's TE signal for both, and fewer frames are late. It matters for how SurfaceFlinger
-times frames.
+panel's TE signal for both, and fewer frames are late. It matters for how
+SurfaceFlinger times frames.
 
-The panel's mode is stock's 60 Hz, though it refreshes by its own oscillator, at
-60.39 Hz. Android measures that from the vblanks. With 60.39 Hz in the mode, it
-would draw at 30 frames per second: its limit is 60, as a whole number.
+The panel's mode is stock's 60 Hz, though it refreshes by its own oscillator,
+at 60.39 Hz. Android measures that from the vblanks. With 60.39 Hz in the
+mode, it would draw at 30 frames per second: its limit is 60, as a whole
+number.
 
 See also: the AOSP tree's bringup-notes/display.md, for the other tree's side, where it has one.
 
@@ -540,6 +540,41 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   shows as the screen going black and the bootloader's splash coming back, and
   pstore doesn't keep the log over the restart.
 
+- 2026-12-21 `7a02b12a0` **ANDROID: gts6lwifi: Set the display up again early in the boot**
+  A small built-in driver that stopped the bootloader's refresh, and set the
+  DSI, the display engine and the panel up from the start, for simpledrm,
+  until the MSM driver took over a display that is off. Taken back below.
+
+- 2026-12-21 `b3889b31e` **drm/msm/dpu: Drop the handover from a bootloader**
+  With that, the MSM driver has no bootloader's display to take over. Taken
+  back below.
+
+- 2026-12-21 `c0c9f2151` **drm/panel: samsung-amsa05rb06: Start from a panel that is off**
+  Nor has the panel's driver a lit panel. Taken back below.
+
+- 2026-12-21 `3eb2388dc` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Describe the early display setup**
+  A node for that driver, in place of the framebuffer on the bootloader's
+  splash. Taken back below.
+
+- 2026-12-21 `1549fd694` **ANDROID: gts6lwifi: Build the MSM display driver as a module**
+  The early display setup shows the kernel's console until Android loads it.
+  Taken back below.
+
+- 2026-12-21 `d68011781` **Revert "arm64: dts: qcom: sm8150-samsung-gts6lwifi: Describe the early display setup"**
+  The early display setup goes, to keep the boot simple.
+
+- 2026-12-21 `805cfb01b` **Revert "drm/panel: samsung-amsa05rb06: Start from a panel that is off"**
+  The panel's driver finds the bootloader's panel lit again: it switches it
+  off before the reset, or it shows white bars.
+
+- 2026-12-21 `d2ecc12bf` **Revert "drm/msm/dpu: Drop the handover from a bootloader"**
+  The display engine still refreshes the panel from the bootloader's
+  framebuffer again as the MSM driver binds.
+
+- 2026-12-21 `9d8f5ac48` **Revert "ANDROID: gts6lwifi: Set the display up again early in the boot"**
+  It worked, but was a second display driver to keep, for the few seconds
+  before the MSM driver.
+
 - 2026-12-22 `b1b75d756` **drm/msm/dpu: Keep the sign of the colour matrix's coefficients**
   Negative coefficients counted as positive: Android's Boosted colours came
   out too bright and pinkish whenever the display engine composed the picture.
@@ -572,6 +607,11 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   The reset after an underflow could cross with a command to the panel, which
   left one of the two DSI controllers disabled: every frame then timed out,
   until the screen was off and on.
+
+- 2026-12-22 `ad7d218af` **ANDROID: gts6lwifi: Build the MSM display driver in again**
+  As a module it took over later in the boot, with the console's text garbled
+  for a moment all the same, and the charging screen, which looks for a
+  display once as it starts, came before it.
 
 - 2026-12-22 `6f24721ba` **drm/panel: samsung-amsa05rb06: Don't read the panel after later power-ons**
   Reading the touchscreen's setting back, for the log, froze the left half of

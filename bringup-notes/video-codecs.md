@@ -41,9 +41,9 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   platform uses. Its firmware speaks HFI 4XX and its registers are laid out as
   SDM845's (AR50), so it takes the HFI 4XX paths, with what Qualcomm's
   downstream driver for SM8150 does differently for IRIS1: unmask the watchdog
-  and CPU interrupts, as IRIS2 does, rather than set the codec's alone;; set
+  and CPU interrupts, as IRIS2 does, rather than set the codec's alone; set
   the CPU's clock gating and clock configuration back to their defaults
-  (WRAPPER_CPU_CGC_DIS, WRAPPER_CPU_CLOCK_CONFIG) once the clocks are on;;
+  (WRAPPER_CPU_CGC_DIS, WRAPPER_CPU_CLOCK_CONFIG) once the clocks are on;
   decode on both of its video pipes (the work route), as IRIS2 does.
 
 - 2026-12-08 `6bde4f5c3` **arm64: dts: qcom: sm8150: Add the video codec**

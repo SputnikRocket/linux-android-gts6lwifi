@@ -4,9 +4,9 @@ Four CS35L41 amplifiers on a TDM bus, running stock's speaker protection
 firmware with each speaker's calibration, their brownout protection, and the
 CS48L33 codec (upstream's CS48L32 driver) for the two microphones, through the
 audio DSP (APR) with upstream's SM8250 machine driver: a fast, a deep buffer
-and a multichannel stream for the speakers, and audio over DisplayPort, with compressed
-playback for music the DSP decodes, at a volume of its own and gapless
-(untested).
+and a multichannel stream for the speakers, and audio over DisplayPort, with
+compressed playback for music the DSP decodes, at a volume of its own and
+gapless (untested).
 
 See also: the AOSP tree's bringup-notes/audio.md, for the other tree's side, where it has one.
 
@@ -191,3 +191,10 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-24 `7fa84df77` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: A multichannel stream for the speakers**
   For 5.1 and the like, which the audio HAL plays without Android's mixer, along
   with the other streams.
+
+- 2026-12-24 `6c3d4aa39` **ASoC: qcom: q6asm-dai: Start a stream prepared again from its first period**
+  After an underrun, ALSA prepares the stream again, and its positions start
+  from 0. The driver's didn't: it queued periods to the DSP without end, and
+  played others than those written. It came to light with the new base, whose
+  driver reports the position exactly: an empty stream now reaches ALSA's stop
+  threshold.

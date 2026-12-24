@@ -26,7 +26,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | GPU: Adreno 640 | Works (Mesa in userspace), without hangs or page faults | [GPU](bringup-notes/gpu.md) |
 | Video encoder and decoder: Venus (IRIS1) | H.264, HEVC, VP8 and VP9 play, with seeking, and screen recording works | [video codecs](bringup-notes/video-codecs.md) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; no Android camera HAL yet | [cameras](bringup-notes/cameras.md) |
-| Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from two of the ADSP's streams (fast and deep buffer). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
+| Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from three of the ADSP's streams (fast, deep buffer and multichannel). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
 | USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. USB with a PC works after a display was unplugged, and with the screen off. While the tablet powers another phone or tablet, its boost cut out twice a second (fixed, to be tested). A 5120x1440 display drops the connection after some seconds, likely because of its adapter. The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
 | Battery: SM5705 fuel gauge and charger | Works: level, voltage, current, charge left, stock's charge currents and temperature limits. Untested: fast charging to 15 W (3 A of charge), the charger as a cooling device, and userspace holding the charging off (`charge_behaviour`) or lowering the float voltage, for the AOSP tree's charge limit and ageing compensation | [battery and charging](bringup-notes/battery-and-charging.md) |
@@ -48,7 +48,7 @@ at commit `bb4050205abc`: all of the stable release 7.3.6, and Google's own
 `android18-7.3` up to 23 December 2026. The commits on top of it are the port.
 Commits for upstream code use the subsystem's prefix; `FROMLIST:` commits
 are fixes posted upstream, and `ANDROID: gts6lwifi:` commits are this
-board's configuration, documentation and temporary debugging aids.
+board's configuration, documentation and boot diagnostics.
 
 | Where | What |
 |---|---|
@@ -65,8 +65,8 @@ board's configuration, documentation and temporary debugging aids.
 | `drivers/media/platform/qcom/venus/` | SM8150's video encoder and decoder (IRIS1) |
 | `drivers/media/platform/qcom/camss/`, `drivers/media/i2c/s5k4ha.c` | SM8150's camera subsystem (Titan 175), and the S5K4HA and S5K5E9 sensors |
 | `sound/soc/qcom/sm8250.c`, `sound/soc/codecs/cs35l41*`, `cs48l32*` | TDM speakers and Quinary MI2S capture on the SM8250 machine driver (which now takes SM8150); the amplifiers' slot width and brownout controls; the CS48L33 and its microphone supply and bias |
-| `sound/soc/qcom/qdsp6/q6asm.c`, `q6asm-dai.c` | Compressed playback's volume and position, its pause and end while it drains, and the gapless next track's stream |
-| `drivers/net/wireless/ath/ath10k/` | WCN3990-family fixes, posted upstream, and temporary switches to find what crashes the WLAN firmware on a disconnect |
+| `sound/soc/qcom/qdsp6/q6asm.c`, `q6asm-dai.c` | Compressed playback's volume and position, its pause and end while it drains, and the gapless next track's stream; a stream that starts again after an underrun |
+| `drivers/net/wireless/ath/ath10k/` | WCN3990-family fixes, most of them posted upstream |
 | `net/qrtr/`, `drivers/soc/qcom/qcom_pd_mapper.c`, `drivers/misc/fastrpc.c` | QRTR announcements, SM8150's sensor protection domain, and FastRPC buffers for SM8150's SLPI |
 | `drivers/soc/qcom/rpmh*.c`, `drivers/regulator/qcom-rpmh-regulator.c` | No RPMh reads on SM8150, where they hang (see [PMICs and regulators](#pmics-and-regulators)) |
 | `drivers/soc/qcom/socinfo.c`, `include/dt-bindings/arm/qcom,ids.h` | SoC ID 361, SM8150P |
@@ -158,8 +158,7 @@ limit of per-CPU variables"; the workflow builds v1.30).
   firmware only when the GPU is first used.
 * GKI builds binder and ashmem in Rust, which needs Kleaf's Rust toolchain;
   this config uses the C versions, so a plain `make` works anywhere.
-* Off: lockdep (which `gki_defconfig` turns on, and which slows every lock
-  down) and module symbol versions (this kernel only loads its own modules).
+* Off: module symbol versions, as this kernel only loads its own modules.
 * On: dynamic debug, for the drivers' debug messages (see
   [Debugging](#debugging)).
 * The kernel log is 2 MiB, so the early boot survives Android's first
@@ -382,9 +381,7 @@ does, and nothing done to the controller alone. The panel driver now sends
 the panel's setting for the touchscreen again once the panel is on, and keeps
 the panel off at least a second. It must not read the setting back: a panel
 that has been off for a while doesn't answer, and its left half then stays
-frozen until the next power-on. The `diag` module parameter, which runs single
-steps against the running controller, is temporary (see
-[Debugging](#debugging)).
+frozen until the next power-on.
 
 ### Remote processors
 
@@ -428,12 +425,8 @@ steps against the running controller, is temporary (see
   access point (Wi-Fi 6, a DFS channel, a hidden SSID, management frame
   protection required), but not a phone's hotspot (WPA2 or WPA3, 2.4 or 5
   GHz). ath10k restarts it; once, the restart didn't complete, and every
-  WMI command failed until Wi-Fi was turned off and on. `ath10k_core`'s
-  temporary parameters (`/sys/module/ath10k_core/parameters/`) narrow it
-  down: `skip_flush_peer`, `skip_flush_htt`, `skip_disassoc_txbf` and
-  `skip_ps_setup` each skip one of the commands sent around a disconnect;
-  `mgmt_host_iv` sends mac80211's CCMP header; `no_peer_pmf` stops setting
-  the PMF peer flag.
+  WMI command failed until Wi-Fi was turned off and on. Leaving out the
+  commands sent around a disconnect, one by one, didn't help.
 * ath10k's debug messages are built in, off until `ath10k_core`'s
   `debug_mask` is set (e.g. `0x300030` for boot, MAC, SNOC and QMI).
 
@@ -677,11 +670,6 @@ unknown), the camera modules' EEPROMs, and the flash LED (on the SM5705).
   echo 'file s2mm005.c +p; file fts1ba90a.c +p' > /proc/dynamic_debug/control
   ```
 
-* **Touchscreen**: each word written to
-  `/sys/module/fts1ba90a/parameters/diag` does one step to the running
-  controller (temporary): `opmode`, `lowpower`, `scan`, `calibrate`,
-  `restart`, or `poll`, which reads its event FIFO for 3 s with the
-  interrupt off and logs what it queued.
 * **Boot diagnostics**: build with the workflow's `diagnostics` option. The
   kernel then copies its log into Samsung's RAM log buffer (`sec_log=` on
   the command line), and writes it to the `debug` partition at every
@@ -714,9 +702,8 @@ unknown), the camera modules' EEPROMs, and the flash LED (on the SM5705).
   adb doesn't work in such a build.
 * **Kernel log on the screen**: `console=tty0` shows the log on the splash
   from early in the boot (simpledrm's first probe, before the I2C devices
-  probe), then on the
-  MSM driver's framebuffer once it takes over, until Android's display
-  starts. With `extra_config` set to
+  probe), then on the MSM driver's framebuffer once it takes over, until
+  Android's display starts. With `extra_config` set to
   `CONFIG_DRM_MSM=n CONFIG_SM_DISPCC_8250=n`, nothing replaces the splash.
 * **Panics**: until the MSM driver takes over, a panic (an oops included)
   draws the last kernel messages on the screen, which fbcon can't then,

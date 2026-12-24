@@ -159,13 +159,32 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   out those for hardware this tablet never has and can't have plugged in:
   other SoC families (Allwinner, HiSilicon, Tegra), and the timers, reset
   controllers and pin controllers they or GKI's hidden options for out-of-tree
-  vendor modules pull in;; PCI, as the board leaves both PCIe controllers
-  unconnected and Wi-Fi is the SoC's own, and with it USB4 and PCIe modems;;
+  vendor modules pull in; PCI, as the board leaves both PCIe controllers
+  unconnected and Wi-Fi is the SoC's own, and with it USB4 and PCIe modems;
   firmware interfaces SM8150's firmware lacks (SCMI, SCPI, SDEI, a Realm
-  guest's RSI) and newer CPUs' trace and branch record buffers;; other SoCs'
+  guest's RSI) and newer CPUs' trace and branch record buffers; other SoCs'
   UARTs, PL0xx parts, RNG, PMIC, reboot, GPIO, EHCI, DWC3 and UFS glue, I3C,
-  and other Type-C port controllers;; ...
+  and other Type-C port controllers; a JTAG console, PS/2, an I2C infrared
+  receiver and persistent memory; and the devices only a virtual machine's
+  guest sees.
+
+- 2026-12-21 `1549fd694` **ANDROID: gts6lwifi: Build the MSM display driver as a module**
+  The early display setup shows the kernel's console until Android loads it.
+  Taken back below.
+
+- 2026-12-22 `ad7d218af` **ANDROID: gts6lwifi: Build the MSM display driver in again**
+  As a module it took over later in the boot, with the console's text garbled
+  for a moment all the same, and the charging screen, which looks for a
+  display once as it starts, came before it.
 
 - 2026-12-24 `03801288b` **ANDROID: gts6lwifi: Keep three options as they were on android18-7.3**
   The boot image's boot arguments alone, the incremental file system built in,
   and no Gunyah drivers.
+
+- 2026-12-24 `96cb5f293` **ANDROID: gts6lwifi: Leave out the IOMMU driver for pKVM's guests**
+  New in this base's gki_defconfig, for a virtual machine's guest, which this
+  kernel never is.
+
+- 2026-12-24 `8ae0069f3` **ANDROID: gts6lwifi: Drop the options that turn lockdep off**
+  This base's gki_defconfig doesn't turn it on: the configuration is the same
+  without them.

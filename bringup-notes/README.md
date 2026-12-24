@@ -7,15 +7,15 @@ each. Commits that only edit the documentation are left out.
 
 | Feature | Commits |
 | --- | --- |
-| [Display](display.md) | 83 |
-| [Touchscreen](touchscreen.md) | 21 |
+| [Display](display.md) | 93 |
+| [Touchscreen](touchscreen.md) | 22 |
 | [GPU](gpu.md) | 8 |
 | [Video codecs](video-codecs.md) | 23 |
 | [Cameras](cameras.md) | 13 |
-| [Audio](audio.md) | 30 |
-| [USB-C and DisplayPort](usb-c-and-displayport.md) | 65 |
+| [Audio](audio.md) | 31 |
+| [USB-C and DisplayPort](usb-c-and-displayport.md) | 67 |
 | [Battery and charging](battery-and-charging.md) | 41 |
-| [Wi-Fi](wifi.md) | 23 |
+| [Wi-Fi](wifi.md) | 24 |
 | [Bluetooth](bluetooth.md) | 10 |
 | [Remote processors](remote-processors.md) | 7 |
 | [Sensors](sensors.md) | 3 |
@@ -23,6 +23,6 @@ each. Commits that only edit the documentation are left out.
 | [Keys and cover](keys-and-cover.md) | 3 |
 | [Storage](storage.md) | 3 |
 | [Power and thermal](power-and-thermal.md) | 6 |
-| [Platform](platform.md) | 7 |
+| [Platform](platform.md) | 9 |
 | [Boot and diagnostics](boot-and-diagnostics.md) | 27 |
-| [Build and CI](build-and-ci.md) | 24 |
+| [Build and CI](build-and-ci.md) | 28 |

@@ -3,8 +3,8 @@
 The WCN3998, through ath10k over SNOC, with fixes for its firmware's crashes.
 Station, hotspot (2.4 and 5 GHz) and Wi-Fi Direct work. The firmware still
 crashes when leaving one particular access point (a DFS channel, a hidden
-SSID, Wi-Fi 6), and once it did not recover; temporary module parameters skip
-commands around the disconnect to narrow it down.
+SSID, Wi-Fi 6), and once it did not recover. Leaving out the commands around
+the disconnect, one by one, didn't help.
 
 See also: the AOSP tree's bringup-notes/wifi.md, for the other tree's side, where it has one.
 
@@ -159,3 +159,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-15 `9a58d0a5f` **ANDROID: gts6lwifi: ath10k: Describe the disconnect switches as temporary**
   The comments now say what the switches are for, and that they go once the
   firmware crash is understood. They no longer call them bring-up switches.
+
+- 2026-12-24 `436685c0c` **ANDROID: gts6lwifi: ath10k: Drop the switches for the disconnect crash**
+  The six temporary module parameters that changed what is sent around a
+  disconnect. None of them kept the firmware from crashing.

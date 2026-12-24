@@ -5,15 +5,14 @@ calibration at each start, power following the panel, Samsung's double tap to
 wake in low power mode, and Samsung's game mode for a higher report rate.
 After most boots it sensed nothing until the screen had been off and on. The
 first power cycle of the panel, when Android starts its display, left it so;
-the next one, the same in every step and as long, revived it. Neither keeping the panel off for a second nor keeping the
-controller on through the cycle changed that. The controller answers all its
-commands meanwhile, queues no events and raises no interrupt, and even a
-restart of it doesn't help while the panel stays on: what it lacks comes from
-the panel. That is the panel's setting for the touchscreen, which reads as 0
-once the panel is on, though it is among the commands that turn it on: the
-panel's driver now sends it a second time, and the touchscreen has worked
-after each boot since. The touchscreen's driver keeps a temporary diag
-parameter to look into it.
+the next one, the same in every step and as long, revived it. Neither keeping
+the panel off for a second nor keeping the controller on through the cycle
+changed that. The controller answers all its commands meanwhile, queues no
+events and raises no interrupt, and even a restart of it doesn't help while
+the panel stays on: what it lacks comes from the panel. That is the panel's
+setting for the touchscreen, which reads as 0 once the panel is on, though it
+is among the commands that turn it on: the panel's driver now sends it a
+second time, and the touchscreen has worked after each boot since.
 
 See also: the AOSP tree's bringup-notes/touchscreen.md, for the other tree's side, where it has one.
 
@@ -160,3 +159,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-22 `6f24721ba` **drm/panel: samsung-amsa05rb06: Don't read the panel after later power-ons**
   The setting for the touchscreen is now only written, not read back and
   logged. See display.md.
+
+- 2026-12-24 `0606b7404` **Input: fts1ba90a: Drop the diag parameter**
+  The module parameter that ran single steps on the controller. It helped find
+  why touch was dead after the boot, which is fixed.

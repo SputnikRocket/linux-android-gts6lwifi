@@ -13,7 +13,6 @@
 #include <drm/drm_print.h>
 
 #include <linux/io.h>
-#include <linux/moduleparam.h>
 #include <linux/types.h>
 #include <asm/byteorder.h>
 
@@ -212,10 +211,6 @@ static int msm_dp_panel_read_dpcd(struct msm_dp_panel *msm_dp_panel)
 	return rc;
 }
 
-static uint max_bpc;
-MODULE_PARM_DESC(max_bpc, "Limit DisplayPort to this many bits per component (0 = no limit)");
-module_param(max_bpc, uint, 0600);
-
 static u32 msm_dp_panel_get_supported_bpp(struct msm_dp_panel *msm_dp_panel,
 		u32 mode_edid_bpp, u32 mode_pclk_khz)
 {
@@ -224,8 +219,6 @@ static u32 msm_dp_panel_get_supported_bpp(struct msm_dp_panel *msm_dp_panel,
 	u32 bpp, data_rate_khz;
 
 	bpp = min(mode_edid_bpp, max_supported_bpp);
-	if (max_bpc)
-		bpp = clamp(max_bpc * 3, min_supported_bpp, bpp);
 
 	link_info = &msm_dp_panel->link_info;
 	data_rate_khz = link_info->num_lanes * link_info->rate * 8;

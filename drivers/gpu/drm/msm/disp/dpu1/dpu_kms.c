@@ -934,25 +934,29 @@ static int _dpu_kms_drm_obj_init(struct dpu_kms *dpu_kms)
 
 	/* Create the planes, keeping track of one primary/cursor per crtc */
 	for (i = 0; i < catalog->sspp_count; i++) {
+		unsigned long possible_crtcs = (1UL << max_crtc_count) - 1;
 		enum drm_plane_type type;
 
 		if ((catalog->sspp[i].features & BIT(DPU_SSPP_CURSOR))
-			&& cursor_planes_idx < max_crtc_count)
+			&& cursor_planes_idx < max_crtc_count) {
 			type = DRM_PLANE_TYPE_CURSOR;
-		else if (primary_planes_idx < max_crtc_count)
+			/* Each CRTC has one cursor */
+			possible_crtcs = 1UL << cursor_planes_idx;
+		} else if (primary_planes_idx < max_crtc_count) {
 			type = DRM_PLANE_TYPE_PRIMARY;
-		else
+		} else {
 			type = DRM_PLANE_TYPE_OVERLAY;
+		}
 
 		DPU_DEBUG("Create plane type %d with features %lx (cur %lx)\n",
 			  type, catalog->sspp[i].features,
 			  catalog->sspp[i].features & BIT(DPU_SSPP_CURSOR));
 
 		if (dpu_use_virtual_planes)
-			plane = dpu_plane_init_virtual(dev, type, (1UL << max_crtc_count) - 1);
+			plane = dpu_plane_init_virtual(dev, type, possible_crtcs);
 		else
 			plane = dpu_plane_init(dev, catalog->sspp[i].id, type,
-					       (1UL << max_crtc_count) - 1);
+					       possible_crtcs);
 		if (IS_ERR(plane)) {
 			DPU_ERROR("dpu_plane_init failed\n");
 			ret = PTR_ERR(plane);

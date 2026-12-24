@@ -55,7 +55,6 @@
 #define FTS_CMD_SET_FUNCTION		0xc1
 #define FTS_CMD_HW_REG			0xfa
 
-#define FTS_SCAN_MODE_OFF		0x00
 #define FTS_SCAN_MODE_MS_SS		0x01
 
 #define FTS_OPMODE_NORMAL		0x00
@@ -525,7 +524,7 @@ static int fts1ba90a_start(struct fts1ba90a *ts)
 	ts->started_panel_off = !ts->panel_on;
 	enable_irq(ts->client->irq);
 	dev_dbg(&ts->client->dev, "started, panel %s\n",
-		ts->panel_on ? "on" : "off");
+		str_on_off(ts->panel_on));
 
 	return 0;
 }
@@ -546,7 +545,7 @@ static void fts1ba90a_release_contacts(struct fts1ba90a *ts)
 static void fts1ba90a_stop(struct fts1ba90a *ts)
 {
 	dev_dbg(&ts->client->dev, "stopped, panel %s\n",
-		ts->panel_on ? "on" : "off");
+		str_on_off(ts->panel_on));
 	disable_irq(ts->client->irq);
 	ts->running = false;
 	ts->lowpower = false;
@@ -782,86 +781,6 @@ static void fts1ba90a_input_close(struct input_dev *dev)
 	fts1ba90a_update(ts, false);
 }
 
-/*
- * Temporary, for touch after boot: each word written to
- * /sys/module/fts1ba90a/parameters/diag does one step to a running
- * controller, with the panel left as it is: "opmode" (normal mode
- * command), "lowpower" (into the low power mode and back), "scan" (scanning
- * off and on), "calibrate", "restart", or "poll", which reads the event
- * FIFO for 3 s with the IRQ off and logs what the controller queued, to
- * tell a silent controller from a lost interrupt.
- */
-static struct fts1ba90a *fts1ba90a_diag_ts;
-
-static int fts1ba90a_diag_set(const char *val, const struct kernel_param *kp)
-{
-	static const u8 normal[] = { FTS_CMD_SET_OPMODE, FTS_OPMODE_NORMAL };
-	static const u8 clear[] = { FTS_CMD_CLEAR_ALL_EVENT };
-	struct fts1ba90a *ts = fts1ba90a_diag_ts;
-	int ret;
-
-	if (!ts || !ts->input)
-		return -ENODEV;
-
-	guard(mutex)(&ts->input->mutex);
-
-	if (!ts->running || ts->suspended)
-		return -EAGAIN;
-
-	if (sysfs_streq(val, "opmode")) {
-		disable_irq(ts->client->irq);
-		ret = fts1ba90a_command(ts, normal, sizeof(normal));
-		enable_irq(ts->client->irq);
-	} else if (sysfs_streq(val, "lowpower")) {
-		ret = fts1ba90a_enter_lowpower(ts);
-		if (!ret)
-			ret = fts1ba90a_exit_lowpower(ts);
-	} else if (sysfs_streq(val, "scan")) {
-		disable_irq(ts->client->irq);
-		ret = fts1ba90a_set_scan_mode(ts, FTS_SCAN_MODE_OFF);
-		msleep(20);
-		if (!ret)
-			ret = fts1ba90a_set_scan_mode(ts, FTS_SCAN_MODE_MS_SS);
-		enable_irq(ts->client->irq);
-	} else if (sysfs_streq(val, "calibrate")) {
-		disable_irq(ts->client->irq);
-		ret = fts1ba90a_calibrate(ts);
-		if (!ret)
-			ret = fts1ba90a_command(ts, clear, sizeof(clear));
-		enable_irq(ts->client->irq);
-	} else if (sysfs_streq(val, "restart")) {
-		fts1ba90a_stop(ts);
-		msleep(100);
-		ret = fts1ba90a_update(ts, input_device_enabled(ts->input));
-	} else if (sysfs_streq(val, "poll")) {
-		u8 event[FTS_EVENT_SIZE];
-		int i, logged = 0;
-
-		/* 3 s of the FIFO, read with the IRQ off, while touched */
-		disable_irq(ts->client->irq);
-		for (i = 0, ret = 0; i < 60 && !ret; i++) {
-			ret = fts1ba90a_read_one_event(ts, event);
-			if (!ret && event[0] && logged++ < 20)
-				dev_info(&ts->client->dev, "diag: poll %d: %8ph\n",
-					 i, event);
-			msleep(50);
-		}
-		enable_irq(ts->client->irq);
-		dev_info(&ts->client->dev, "diag: poll: %d events\n", logged);
-	} else {
-		return -EINVAL;
-	}
-
-	dev_info(&ts->client->dev, "diag: %.*s: %d\n",
-		 (int)strcspn(val, "\n"), val, ret);
-	return 0;
-}
-
-static const struct kernel_param_ops fts1ba90a_diag_ops = {
-	.set = fts1ba90a_diag_set,
-};
-module_param_cb(diag, &fts1ba90a_diag_ops, NULL, 0200);
-
 static ssize_t game_mode_show(struct device *dev,
 			      struct device_attribute *attr, char *buf)
 {
@@ -1058,8 +977,6 @@ static int fts1ba90a_probe(struct i2c_client *client)
 	ret = input_register_device(ts->input);
 	if (ret)
 		return ret;
-
-	fts1ba90a_diag_ts = ts;
 
 	if (drm_is_panel_follower(dev)) {
 		ts->panel_follower.funcs = &fts1ba90a_panel_follower_funcs;

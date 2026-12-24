@@ -625,7 +625,6 @@ static void s2mm005_attach(struct s2mm005 *s, enum typec_role pwr_role)
 
 static void s2mm005_detach(struct s2mm005 *s)
 {
-	bool dp = s->dp_configured;
 	int ret;
 
 	dev_dbg(s->dev, "detached\n");
@@ -639,27 +638,18 @@ static void s2mm005_detach(struct s2mm005 *s)
 
 	s2mm005_set_vbus(s, false);
 
+	/*
+	 * The lines first: without a role, the USB controller restarts as a
+	 * device, and must find its PHY on the way back to USB. A display that
+	 * was on keeps the PHY until userspace has turned it off, and the PHY's
+	 * driver makes the controller wait for that.
+	 */
+	s2mm005_set_mode(s, TYPEC_STATE_SAFE, false, 0);
+
 	ret = usb_role_switch_set_role(s->role_sw, USB_ROLE_NONE);
 	if (ret)
 		dev_err(s->dev, "cannot set the USB role: %d\n", ret);
 
-	/*
-	 * The display engine drives DisplayPort through the PHY until
-	 * userspace turns the display off, once it has seen the hot plug go
-	 * low: switching the PHY now would pull the link from under it.
-	 * Switch the redriver off, as Samsung's driver does, which then waits
-	 * for the display to be off before USB takes the PHY again, and leave
-	 * the PHY's mode to the next attach.
-	 */
-	if (dp) {
-		struct typec_retimer_state retimer = { .mode = TYPEC_STATE_SAFE };
-
-		ret = typec_retimer_set(s->retimer, &retimer);
-		if (ret)
-			dev_err(s->dev, "cannot set the redriver's mode: %d\n", ret);
-	} else {
-		s2mm005_set_mode(s, TYPEC_STATE_SAFE, false, 0);
-	}
 	typec_set_orientation(s->port, TYPEC_ORIENTATION_NONE);
 
 	s->attached = false;

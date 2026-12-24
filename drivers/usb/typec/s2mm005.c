@@ -92,7 +92,6 @@
 /* The CC line the plug's CC is on reads this; the other one, VCONN's, 4 */
 #define S2MM005_CC_STATE_CC		2
 #define S2MM005_CC_STATE_VCONN		4
-#define S2MM005_FUNC_IS_SOURCE		BIT(25)
 #define S2MM005_FUNC_IS_DFP		BIT(26)
 #define S2MM005_FUNC_RP_LEVEL		GENMASK(28, 27)
 #define S2MM005_FUNC_RESET		BIT(31)
@@ -686,19 +685,33 @@ static bool s2mm005_is_sink_state(u8 pd_state)
 	       pd_state == S2MM005_PD_ERROR_RECOVERY;
 }
 
-/* The roles the chip reports, which a swap changes */
-static void s2mm005_sync_roles(struct s2mm005 *s)
+/*
+ * After a swap, the roles are the chip's. The power role is so in each state
+ * of a source or a sink, not only once there is a contract: if there never is
+ * one, VBUS must not stay on with the chip a sink, or off with it a source.
+ */
+static void s2mm005_sync_roles(struct s2mm005 *s, u8 pd_state)
 {
-	enum typec_role pwr_role = s->func_state & S2MM005_FUNC_IS_SOURCE ?
-				   TYPEC_SOURCE : TYPEC_SINK;
 	enum typec_data_role data_role = s->func_state & S2MM005_FUNC_IS_DFP ?
 					 TYPEC_HOST : TYPEC_DEVICE;
+	enum typec_role pwr_role;
+
+	if (s2mm005_is_source_state(pd_state))
+		pwr_role = TYPEC_SOURCE;
+	else if (s2mm005_is_sink_state(pd_state))
+		pwr_role = TYPEC_SINK;
+	else
+		return;
 
 	if (pwr_role != s->pwr_role) {
 		dev_dbg(s->dev, "power role swapped: %s\n",
 			pwr_role == TYPEC_SOURCE ? "source" : "sink");
 		s2mm005_set_pwr_role(s, pwr_role);
 	}
+
+	/* The data role, once the chip is ready again */
+	if (pd_state != S2MM005_PD_SNK_READY && pd_state != S2MM005_PD_SRC_READY)
+		return;
 
 	/* DisplayPort needs the host role, which the chip keeps */
 	if (data_role != s->data_role && !s->dp_configured) {
@@ -740,10 +753,8 @@ static void s2mm005_update_port(struct s2mm005 *s, u32 msg_irq)
 	if (msg_irq & (S2MM005_MSG_IRQ_PR_SWAP | S2MM005_MSG_IRQ_DR_SWAP))
 		s->swapped = true;
 
-	/* After a swap, the roles are the chip's, once it is ready again */
-	if (s->swapped && (pd_state == S2MM005_PD_SNK_READY ||
-			   pd_state == S2MM005_PD_SRC_READY))
-		s2mm005_sync_roles(s);
+	if (s->swapped)
+		s2mm005_sync_roles(s, pd_state);
 
 	/*
 	 * With no swap, a source that became a sink (an error recovery), or

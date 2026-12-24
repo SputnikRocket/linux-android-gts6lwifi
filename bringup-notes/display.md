@@ -599,3 +599,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-24 `b9fad9d0f` **drm/panel: samsung-amsa05rb06: Give the mode the panel's refresh rate**
   60.39 Hz, as its TE has it, rather than 60. The DSI link's rate stays.
+
+- 2026-12-24 `db1492cff` **drm/msm/dpu: Register planes with the CRTCs they are for**
+  Without it, the cursor planes were still offered to every CRTC, and the
+  warnings went on.

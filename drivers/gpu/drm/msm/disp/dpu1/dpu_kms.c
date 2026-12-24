@@ -1265,44 +1265,10 @@ static bool dpu_kms_boot_autorefresh(struct dpu_kms *dpu_kms, bool stop)
 	return on;
 }
 
-/*
- * Log the pipes a bootloader left fetching, to compare with the splash
- * framebuffer the firmware described (register offsets as dpu_hw_sspp.c's)
- */
-static void dpu_kms_log_boot_pipes(struct dpu_kms *dpu_kms)
-{
-	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
-	unsigned int i;
-
-	for (i = 0; i < cat->sspp_count; i++) {
-		void __iomem *base = dpu_kms->mmio + cat->sspp[i].base;
-		u32 addr = readl_relaxed(base + 0x14);		/* SSPP_SRC0_ADDR */
-		u32 src_size = readl_relaxed(base + 0x00);	/* SSPP_SRC_SIZE */
-		u32 src_xy = readl_relaxed(base + 0x08);	/* SSPP_SRC_XY */
-		u32 out_size = readl_relaxed(base + 0x0c);	/* SSPP_OUT_SIZE */
-		u32 out_xy = readl_relaxed(base + 0x10);	/* SSPP_OUT_XY */
-		u32 stride = readl_relaxed(base + 0x24);	/* SSPP_SRC_YSTRIDE0 */
-		u32 format = readl_relaxed(base + 0x30);	/* SSPP_SRC_FORMAT */
-		u32 unpack = readl_relaxed(base + 0x34);	/* SSPP_SRC_UNPACK_PATTERN */
-
-		if (!addr)
-			continue;
-
-		drm_dbg_kms(dpu_kms->dev,
-			    "bootloader's %s: addr %#x src %ux%u+%u+%u out %ux%u+%u+%u stride %u format %#x unpack %#x\n",
-			    cat->sspp[i].name, addr,
-			    src_size & 0xffff, src_size >> 16, src_xy & 0xffff, src_xy >> 16,
-			    out_size & 0xffff, out_size >> 16, out_xy & 0xffff, out_xy >> 16,
-			    stride & 0xffff, format, unpack);
-	}
-}
-
 static void dpu_kms_stop_boot_autorefresh(struct dpu_kms *dpu_kms)
 {
 	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
 	unsigned int i;
-
-	dpu_kms_log_boot_pipes(dpu_kms);
 
 	if (!dpu_kms_boot_autorefresh(dpu_kms, false))
 		return;

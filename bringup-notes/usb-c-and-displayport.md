@@ -15,30 +15,29 @@ during or after the use of a display, until the next boot: fixed as well.
 After a display was unplugged with the screen on, a PC didn't see the tablet
 until adb was turned off and on: USB restarted while the PHY was still
 DisplayPort's. The PHY's driver now goes back to USB as soon as the display is
-off, and the USB controller waits for that, as on stock (to be tested). An
-earlier try had the Type-C driver wait, and is reverted: a PC then saw the
+off, and the USB controller waits for that, as on stock, and a PC sees the
+tablet each time. An earlier try had the Type-C driver wait, and is reverted: a PC then saw the
 tablet for some seconds at a time only. The likely reason is another: nothing
 kept the tablet awake with the screen off, and USB disconnects for a suspend.
-The MUIC's driver now does, on a computer's port but not on a charger (to be
-tested).
+The MUIC's driver now does, on a computer's port but not on a charger, and a PC
+keeps the tablet.
 
 With another phone or tablet as the partner, either side can be the host, and
-either can power the port. As the host, with the partner told to take power,
-the tablet goes back and forth between charging and not (open: what starts it
-isn't known). Two faults around it are fixed, to be tested: after a power role
-swap that didn't end in a contract, the tablet's power stayed on against the
-partner's; and whether the tablet charges was told from the USB role rather
-than from the power role.
+either can power the port. Powering the partner, the tablet went back and forth
+between charging and not: its boost converter cut out about twice a second. Its
+limit for its own current was never raised, as Samsung's driver does, and is now
+(to be tested). With the tablet as the device, each time took D+ and D- off the
+connector as well, which it no longer does. After a power role swap that didn't
+end in a contract, the tablet's power no longer stays on against the partner's,
+and whether the tablet charges is told from the power role.
 
 The USB 2 PHY has Samsung's signal tuning for this board, and USB 3 stops at 5
 Gbps, which is all that the redriver does.
 
-A 5120x1440 display drops the connection some ten seconds after the switch to
-that mode, at 10 bits per component and at 8, though the display engine
-doesn't run out of data (open). The link takes 4 lanes of HBR2, and how each
-packet is filled is as stock computes it. Stock's list of display modes has no
-5120x1440. The mode's pixel clock needs a higher voltage than the driver asked
-for, which it now does: that may be the reason (to be tested).
+A 5120x1440 display behind a USB-C to HDMI adapter drops the connection some ten
+seconds after the switch to that mode, at 10 bits per component and at 8. The
+adapter is the likely reason. The mode's pixel clock got too low a voltage
+before, which is fixed; whether that helps isn't known.
 
 The S2MM005's driver sets the sink capabilities as stock does, reports the PD
 contract, and asks a PD charger for up to 9 V and 15 W. As stock, the sink's
@@ -47,7 +46,7 @@ DisplayPort until the display is off.
 
 The DisplayPort controller powers down once the display is unplugged, and a
 display that drops its hot plug signal for a moment gets its link trained
-again (both to be tested).
+again.
 
 See also: the AOSP tree's bringup-notes/usb-c-and-displayport.md, for the other tree's side, where it has one.
 
@@ -416,3 +415,10 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-24 `dfb5d4dc4` **arm64: dts: qcom: sm8150: Describe all of the USB controllers' registers**
   The limit to 5 Gbps is a register past what the nodes described: the kernel
   crashed at boot, on the bootloader's splash.
+
+- 2026-12-24 `7ffeca47b` **extcon: sm5705: Keep USB connected when the tablet's VBUS drops out**
+  With the tablet as the device but the source of power, a phone as the host
+  lost it each time.
+
+- 2026-12-24 `2e5565812` **usb: gadget: u_ether: Don't use the gadget's device after unbind**
+  A crash as tethering is turned off, only with dynamic debug on for the file.

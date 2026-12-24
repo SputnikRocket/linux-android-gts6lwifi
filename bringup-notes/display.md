@@ -30,11 +30,11 @@ power-on, or the second, and nothing later. The freeze is gone.
 
 Android was told that a frame was on the panel before it was, and at a time
 that followed the driver rather than the panel. The driver now goes by the
-panel's TE signal for both (to be tested). It matters for how SurfaceFlinger
+panel's TE signal for both, and fewer frames are late. It matters for how SurfaceFlinger
 times frames.
 
 The panel refreshes at 60.39 Hz by its own oscillator, and its mode says so, on
-the DSI link clock of stock's 60 Hz mode (to be tested). Android has to have its
+the DSI link clock of stock's 60 Hz mode. Android has to have its
 default limit of 60 frames per second raised for that, as the AOSP tree does: it
 draws at 30 otherwise.
 

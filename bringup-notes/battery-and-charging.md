@@ -244,3 +244,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-24 `c20849918` **extcon: sm5705: Tell the partner's power from the tablet's by the power role**
   As the USB host, charging from a phone went unnoticed: the battery's
   temperature wasn't checked, and the limits stayed those of the last port.
+
+- 2026-12-24 `f30330436` **power: supply: sm5705_charger: Let the boost take 3.5 A**
+  It cut out twice a second while the tablet powered a phone. Samsung's driver
+  sets this limit, too.

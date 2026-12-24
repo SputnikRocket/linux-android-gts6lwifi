@@ -33,10 +33,9 @@ that followed the driver rather than the panel. The driver now goes by the
 panel's TE signal for both, and fewer frames are late. It matters for how SurfaceFlinger
 times frames.
 
-The panel refreshes at 60.39 Hz by its own oscillator, and its mode says so, on
-the DSI link clock of stock's 60 Hz mode. Android has to have its
-default limit of 60 frames per second raised for that, as the AOSP tree does: it
-draws at 30 otherwise.
+The panel's mode is stock's 60 Hz, though it refreshes by its own oscillator, at
+60.39 Hz. Android measures that from the vblanks. With 60.39 Hz in the mode, it
+would draw at 30 frames per second: its limit is 60, as a whole number.
 
 See also: the AOSP tree's bringup-notes/display.md, for the other tree's side, where it has one.
 
@@ -608,3 +607,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   Stopping Android with a vsync wanted left the panel's TE interrupt off for
   good, and Android sluggish from then on: no vblanks, and one time for all
   frames.
+
+- 2026-12-24 `3f1ca7772` **Revert "drm/panel: samsung-amsa05rb06: Give the mode the panel's refresh rate"**
+  60 Hz again, within Android's own limits. The frames' times still follow the
+  panel's TE.

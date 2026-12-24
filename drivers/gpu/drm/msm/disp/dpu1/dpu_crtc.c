@@ -1219,6 +1219,12 @@ static void dpu_crtc_disable(struct drm_crtc *crtc,
 	/* Disable/save vblank irq handling */
 	drm_crtc_vblank_off(crtc);
 
+	/*
+	 * The interrupt is turned off by a work item, which only finds it
+	 * through the encoder that is still assigned to this crtc.
+	 */
+	flush_workqueue(_dpu_crtc_get_kms(crtc)->base.wq);
+
 	drm_for_each_encoder_mask(encoder, crtc->dev,
 				  old_crtc_state->encoder_mask) {
 		/* in video mode, we hold an extra bandwidth reference

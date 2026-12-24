@@ -428,6 +428,20 @@ static void msm_dp_display_set_plugged(struct msm_dp_display_private *dp,
 		pm_runtime_put_sync(dev);
 }
 
+static void msm_dp_display_handle_plugged_change(struct msm_dp *msm_dp_display,
+		bool plugged)
+{
+	struct msm_dp_display_private *dp;
+
+	dp = container_of(msm_dp_display,
+			struct msm_dp_display_private, msm_dp_display);
+
+	/* notify audio subsystem only if sink supports audio */
+	if (dp->audio_supported)
+		drm_connector_hdmi_audio_plugged_notify(msm_dp_display->connector,
+							plugged);
+}
+
 static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 {
 	int ret;
@@ -457,24 +471,20 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 
 	msm_dp_display_set_plugged(dp, true);
 
+	/*
+	 * The sink was gone for a moment, and has lost the link with that, but
+	 * the display is still on. Userspace may not have noticed, so nothing
+	 * else would train the link again.
+	 */
+	if (!ret && dp->msm_dp_display.power_on) {
+		msm_dp_display_handle_irq_hpd(dp);
+		msm_dp_display_handle_plugged_change(&dp->msm_dp_display, true);
+	}
+
 	pm_runtime_put_sync(&pdev->dev);
 
 	return ret;
 };
-
-static void msm_dp_display_handle_plugged_change(struct msm_dp *msm_dp_display,
-		bool plugged)
-{
-	struct msm_dp_display_private *dp;
-
-	dp = container_of(msm_dp_display,
-			struct msm_dp_display_private, msm_dp_display);
-
-	/* notify audio subsystem only if sink supports audio */
-	if (dp->audio_supported)
-		drm_connector_hdmi_audio_plugged_notify(msm_dp_display->connector,
-							plugged);
-}
 
 static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
 {

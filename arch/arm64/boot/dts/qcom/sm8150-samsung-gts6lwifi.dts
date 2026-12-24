@@ -1761,6 +1761,26 @@
 	 */
 	gpio-reserved-ranges = <0 4>;
 
+	/*
+	 * The DisplayPort AUX lines' switch. The redriver crosses AUX over for
+	 * a reversed plug itself, so the switch stays straight through, and
+	 * on, as stock has it with its redriver; outside DisplayPort modes the
+	 * redriver keeps AUX apart from the SBU lines.
+	 */
+	dp-aux-en-hog {
+		gpio-hog;
+		gpios = <66 GPIO_ACTIVE_LOW>;
+		output-high;
+		line-name = "dp-aux-en";
+	};
+
+	dp-aux-sel-hog {
+		gpio-hog;
+		gpios = <67 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "dp-aux-sel";
+	};
+
 	cam_front_avdd_en: cam-front-avdd-en-state {
 		pins = "gpio29";
 		function = "gpio";
@@ -1831,6 +1851,13 @@
 		bias-disable;
 	};
 
+	codec_dcvdd_en: codec-dcvdd-en-state {
+		pins = "gpio60";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	codec_int_n: codec-int-n-state {
 		pins = "gpio12";
 		function = "gpio";
@@ -1838,8 +1865,8 @@
 		bias-pull-up;
 	};
 
-	codec_dcvdd_en: codec-dcvdd-en-state {
-		pins = "gpio60";
+	fuel_int_n: fuel-int-n-state {
+		pins = "gpio37";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
@@ -1850,42 +1877,6 @@
 		function = "mdp_vsync";
 		drive-strength = <2>;
 		bias-pull-down;
-	};
-
-	fuel_int_n: fuel-int-n-state {
-		pins = "gpio37";
-		function = "gpio";
-		drive-strength = <2>;
-		bias-disable;
-	};
-
-	/* Quinary MI2S, the codec's: SCK, SD0, WS, SD1 (the microphones) */
-	quin_mi2s_active: quin-mi2s-active-state {
-		pins = "gpio149", "gpio150", "gpio151", "gpio152";
-		function = "spkr_i2s";
-		drive-strength = <8>;
-		bias-disable;
-	};
-
-	sec_tdm_active: sec-tdm-active-state {
-		pins = "gpio126", "gpio127", "gpio128", "gpio129";
-		function = "sec_mi2s";
-		drive-strength = <12>;
-		bias-disable;
-	};
-
-	speaker_amp_int_n: speaker-amp-int-n-state {
-		pins = "gpio133";
-		function = "gpio";
-		drive-strength = <2>;
-		bias-disable;
-	};
-
-	speaker_amp_reset_n: speaker-amp-reset-n-state {
-		pins = "gpio148";
-		function = "gpio";
-		drive-strength = <2>;
-		bias-disable;
 	};
 
 	muic_int_n: muic-int-n-state {
@@ -1902,52 +1893,11 @@
 		bias-disable;
 	};
 
-	/*
-	 * The DisplayPort AUX lines' switch. The redriver crosses AUX over for
-	 * a reversed plug itself, so the switch stays straight through, and
-	 * on, as stock has it with its redriver; outside DisplayPort modes the
-	 * redriver keeps AUX apart from the SBU lines.
-	 */
-	dp-aux-en-hog {
-		gpio-hog;
-		gpios = <66 GPIO_ACTIVE_LOW>;
-		output-high;
-		line-name = "dp-aux-en";
-	};
-
-	dp-aux-sel-hog {
-		gpio-hog;
-		gpios = <67 GPIO_ACTIVE_HIGH>;
-		output-low;
-		line-name = "dp-aux-sel";
-	};
-
-	redriver_en: redriver-en-state {
-		pins = "gpio97";
+	panel_tcon_rdy: panel-tcon-rdy-state {
+		pins = "gpio140";
 		function = "gpio";
-		drive-strength = <2>;
-		bias-disable;
-	};
-
-	typec_cc_dir: typec-cc-dir-state {
-		pins = "gpio38";
-		function = "gpio";
-		drive-strength = <2>;
-		bias-disable;
-	};
-
-	typec_int_n: typec-int-n-state {
-		pins = "gpio123";
-		function = "gpio";
-		drive-strength = <2>;
-		bias-disable;
-	};
-
-	ts_int_n: ts-int-n-state {
-		pins = "gpio87";
-		function = "gpio";
-		drive-strength = <2>;
-		bias-disable;
+		drive-strength = <8>;
+		bias-pull-down;
 	};
 
 	panel_vdd_en: panel-vdd-en-state {
@@ -1957,27 +1907,12 @@
 		bias-disable;
 	};
 
-	panel_tcon_rdy: panel-tcon-rdy-state {
-		pins = "gpio140";
-		function = "gpio";
+	/* Quinary MI2S, the codec's: SCK, SD0, WS, SD1 (the microphones) */
+	quin_mi2s_active: quin-mi2s-active-state {
+		pins = "gpio149", "gpio150", "gpio151", "gpio152";
+		function = "spkr_i2s";
 		drive-strength = <8>;
-		bias-pull-down;
-	};
-
-	qup_uart2_default: qup-uart2-default-state {
-		tx-pins {
-			pins = "gpio85";
-			function = "qup12";
-			drive-strength = <2>;
-			bias-pull-up;
-		};
-
-		rx-pins {
-			pins = "gpio86";
-			function = "qup12";
-			drive-strength = <2>;
-			bias-pull-down;
-		};
+		bias-disable;
 	};
 
 	/*
@@ -2014,6 +1949,36 @@
 			drive-strength = <2>;
 			bias-disable;
 		};
+	};
+
+	qup_uart2_default: qup-uart2-default-state {
+		tx-pins {
+			pins = "gpio85";
+			function = "qup12";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		rx-pins {
+			pins = "gpio86";
+			function = "qup12";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	redriver_en: redriver-en-state {
+		pins = "gpio97";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	sdc2_card_det_n: sd-card-det-n-state {
+		pins = "gpio96";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
 	};
 
 	sdc2_default_state: sdc2-default-state {
@@ -2056,8 +2021,43 @@
 		};
 	};
 
-	sdc2_card_det_n: sd-card-det-n-state {
-		pins = "gpio96";
+	sec_tdm_active: sec-tdm-active-state {
+		pins = "gpio126", "gpio127", "gpio128", "gpio129";
+		function = "sec_mi2s";
+		drive-strength = <12>;
+		bias-disable;
+	};
+
+	speaker_amp_int_n: speaker-amp-int-n-state {
+		pins = "gpio133";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	speaker_amp_reset_n: speaker-amp-reset-n-state {
+		pins = "gpio148";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	ts_int_n: ts-int-n-state {
+		pins = "gpio87";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	typec_cc_dir: typec-cc-dir-state {
+		pins = "gpio38";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	typec_int_n: typec-int-n-state {
+		pins = "gpio123";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;

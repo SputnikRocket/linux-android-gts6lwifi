@@ -912,8 +912,12 @@ static void sm5705_muic_update(struct sm5705_muic *muic)
 	sink = sm5705_muic_is_sink(muic);
 
 	if (muic->role == USB_ROLE_HOST ||
-	    (muic->role == USB_ROLE_DEVICE && online && !sink)) {
-		/* The tablet's device, or the tablet's VBUS: nothing to detect */
+	    (muic->role == USB_ROLE_DEVICE && !sink)) {
+		/*
+		 * The tablet's device, or the tablet's VBUS: nothing to detect.
+		 * If the tablet's VBUS drops out, USB stays connected: the
+		 * port loses its role when the partner is gone.
+		 */
 		cancel_delayed_work_sync(&muic->attach_work);
 		muic->rescanned = false;
 		muic->attached = false;

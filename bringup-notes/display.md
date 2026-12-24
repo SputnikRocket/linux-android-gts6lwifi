@@ -603,3 +603,8 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-24 `db1492cff` **drm/msm/dpu: Register planes with the CRTCs they are for**
   Without it, the cursor planes were still offered to every CRTC, and the
   warnings went on.
+
+- 2026-12-24 `6e0a4a3c7` **drm/msm/dpu: Finish turning the vblank interrupt off with the CRTC**
+  Stopping Android with a vsync wanted left the panel's TE interrupt off for
+  good, and Android sluggish from then on: no vblanks, and one time for all
+  frames.

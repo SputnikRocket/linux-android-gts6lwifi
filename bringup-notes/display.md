@@ -28,6 +28,12 @@ half, which has the DSI link that was read from, stays frozen until the next
 power-on. Why isn't known. The driver reads the calibration at the first
 power-on, or the second, and nothing later. The freeze is gone.
 
+Android was told that a frame was on the panel before it was, and at a time
+that followed the driver rather than the panel. The driver now goes by the
+panel's TE signal for both (to be tested). It matters for how SurfaceFlinger
+times frames. The panel refreshes at 60.4 Hz rather than 60, by its own
+oscillator; Android learns that from the same times.
+
 See also: the AOSP tree's bringup-notes/display.md, for the other tree's side, where it has one.
 
 ## Changelog
@@ -574,3 +580,15 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-24 `7bde77f78` **drm/panel: samsung-amsa05rb06: Don't cut a command sequence short**
   The command to switch the panel off could come between the two halves of a
   brightness or colour setting.
+
+- 2026-12-24 `6fc621641` **drm/msm/dpu: Read the tear check's line counter for command mode**
+  The time of a vblank, and of a commit's fence, was mostly the time the
+  commit got to that point: the line counter that it came from only runs in
+  video mode.
+
+- 2026-12-24 `2e46fec58` **drm/msm/dpu: Complete a command mode commit when its transfer starts**
+  Not at the kickoff, up to a refresh before the panel starts to show it.
+
+- 2026-12-24 `a5669cd5d` **drm/msm/dpu: Offer each cursor plane to its own CRTC only**
+  drm_hwcomposer logged a warning about a second cursor plane several times
+  for each frame.

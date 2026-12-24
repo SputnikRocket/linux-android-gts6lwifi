@@ -34,10 +34,11 @@ The USB 2 PHY has Samsung's signal tuning for this board, and USB 3 stops at 5
 Gbps, which is all that the redriver does.
 
 A 5120x1440 display drops the connection some ten seconds after the switch to
-that mode, though the display engine doesn't run out of data (open). The link
-takes 4 lanes of HBR2 at 10 bits per component, and how each packet is filled
-is as stock computes it. Stock's list of display modes has no 5120x1440. The
-max_bpc module parameter of the display driver is there to try 8 bits.
+that mode, at 10 bits per component and at 8, though the display engine
+doesn't run out of data (open). The link takes 4 lanes of HBR2, and how each
+packet is filled is as stock computes it. Stock's list of display modes has no
+5120x1440. The mode's pixel clock needs a higher voltage than the driver asked
+for, which it now does: that may be the reason (to be tested).
 
 The S2MM005's driver sets the sink capabilities as stock does, reports the PD
 contract, and asks a PD charger for up to 9 V and 15 W. As stock, the sink's
@@ -408,3 +409,6 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   As the host, the tablet charged from a phone without showing it or checking
   the battery's temperature; as the device, it took the power it gave a phone
   for a charger's.
+
+- 2026-12-24 `41cc4612f` **Revert "drm/msm/dp: Add a parameter to limit the bits per component"**
+  The 5120x1440 display drops the connection at 8 bits per component as well.

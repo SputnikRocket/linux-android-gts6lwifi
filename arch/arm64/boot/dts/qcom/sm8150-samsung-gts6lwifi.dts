@@ -452,6 +452,15 @@
 			};
 		};
 
+		/* The speakers' multichannel sound, one app's at a time */
+		mm6-dai-link {
+			link-name = "MultiMedia6";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA6>;
+			};
+		};
+
 		/*
 		 * The four speakers, two at each end, on one TDM slot each in
 		 * the order of their amplifiers here, as on stock: front
@@ -1638,6 +1647,10 @@
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA5>;
 		direction = <Q6ASM_DAI_RX>;
 		is-compress-dai;
+	};
+
+	dai@5 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA6>;
 	};
 };
 

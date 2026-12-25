@@ -682,7 +682,8 @@ static int msm_dp_display_prepare_link(struct msm_dp_display_private *dp)
 	}
 
 	scoped_guard(mutex, &dp->plugged_lock) {
-		if (dp->link->sink_count == 0)
+		/* Unplugged since: the PHY's clocks are gone with the sink */
+		if (!dp->plugged || dp->link->sink_count == 0)
 			return -ENOTCONN;
 
 		dp->link_in_use = true;

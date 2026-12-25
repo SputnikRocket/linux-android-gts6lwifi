@@ -198,3 +198,8 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   played others than those written. It came to light with the new base, whose
   driver reports the position exactly: an empty stream now reaches ALSA's stop
   threshold.
+
+- 2026-12-25 `829ef173d` **drm/msm/dp: Enable audio when a stream is opened**
+  A regression of Linux 6.16, reported for other Qualcomm devices, too. The
+  maintainers want it fixed there or in the DSP's port driver, not in the
+  shared HDMI code.

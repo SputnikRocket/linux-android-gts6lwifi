@@ -431,3 +431,12 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-24 `78cce6b9e` **extcon: sm5705: Put a comment back to its function**
   The comment on what the switch does stood above another function.
+
+- 2026-12-25 `829ef173d` **drm/msm/dp: Enable audio when a stream is opened**
+  A regression of Linux 6.16, reported for other Qualcomm devices, too. The
+  maintainers want it fixed there or in the DSP's port driver, not in the
+  shared HDMI code.
+
+- 2026-12-25 `fa3dab4a8` **drm/msm/dp: Don't enable the link for a sink that is gone**
+  At each unplugging, after which the tablet and the next connection worked
+  all the same.

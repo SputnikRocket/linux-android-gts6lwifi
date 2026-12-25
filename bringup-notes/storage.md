@@ -28,3 +28,8 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   mounted vendor and product from the device tree. AOSP's first stage init no
   longer reads one (it reads the fstab in its ramdisk), and there is no
   binding for it, so dtbs_check flagged every node.
+
+- 2026-12-25 `13a027949` **phy: qcom: qmp-ufs: Add SM8150's settings for HS-G3**
+  The link repeats a damaged frame by itself, so no data was lost. That these
+  settings end it is likely, not proven: it also depends on the gear that the
+  storage runs at.

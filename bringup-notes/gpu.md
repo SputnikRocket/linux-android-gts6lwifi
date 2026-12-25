@@ -60,3 +60,6 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-25 `d78f950ec` **drm/msm: Map several pages of a buffer for each fault**
   For the CPU's reads of a screen recording's frames, and all other mappings
   of graphics buffers.
+
+- 2026-12-25 `66776f36c` **drm/msm: Map large pages of a buffer as such**
+  8 faults for such a frame, where the pages and the address allow it.

@@ -330,17 +330,63 @@ static pgprot_t msm_gem_pgprot(struct msm_gem_object *msm_obj, pgprot_t prot)
 /* The pages to map for each fault, as TTM does */
 #define MSM_GEM_NUM_PREFAULT 16
 
-static vm_fault_t msm_gem_fault(struct vm_fault *vmf)
+static vm_fault_t msm_gem_insert_pages(struct vm_fault *vmf,
+				       struct page **pages, pgoff_t num_pages)
+{
+	struct vm_area_struct *vma = vmf->vma;
+	unsigned long address = vmf->address;
+	vm_fault_t ret;
+	pgoff_t i;
+
+	ret = vmf_insert_pfn(vma, address, page_to_pfn(pages[0]));
+	if (ret & VM_FAULT_ERROR)
+		return ret;
+
+	/*
+	 * Buffers are mostly read or written as a whole: map the pages that
+	 * follow, too.  Without them, they fault on their own.
+	 */
+	num_pages = min3(num_pages, (vma->vm_end - address) >> PAGE_SHIFT,
+			 MSM_GEM_NUM_PREFAULT);
+	for (i = 1; i < num_pages; i++) {
+		address += PAGE_SIZE;
+		if (vmf_insert_pfn(vma, address, page_to_pfn(pages[i])) &
+		    VM_FAULT_ERROR)
+			break;
+	}
+
+	return ret;
+}
+
+static vm_fault_t msm_gem_insert_huge_page(struct vm_fault *vmf,
+					   struct page *page)
+{
+#ifdef CONFIG_ARCH_SUPPORTS_PMD_PFNMAP
+	struct vm_area_struct *vma = vmf->vma;
+	unsigned long start = ALIGN_DOWN(vmf->address, PMD_SIZE);
+	phys_addr_t paddr = page_to_phys(page);
+
+	if (start >= vma->vm_start && start + PMD_SIZE <= vma->vm_end &&
+	    (vmf->address & ~PMD_MASK) == (paddr & ~PMD_MASK) &&
+	    folio_test_pmd_mappable(page_folio(page)))
+		return vmf_insert_pfn_pmd(vmf, PHYS_PFN(paddr & PMD_MASK),
+					  vmf->flags & FAULT_FLAG_WRITE);
+#endif
+	return VM_FAULT_FALLBACK;
+}
+
+static vm_fault_t msm_gem_huge_fault(struct vm_fault *vmf, unsigned int order)
 {
 	struct vm_area_struct *vma = vmf->vma;
 	struct drm_gem_object *obj = vma->vm_private_data;
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
-	unsigned long address = vmf->address;
 	struct page **pages;
-	unsigned long pfn;
-	pgoff_t pgoff, i, num;
+	pgoff_t pgoff;
 	int err;
 	vm_fault_t ret;
+
+	if (order && order != PMD_ORDER)
+		return VM_FAULT_FALLBACK;
 
 	/*
 	 * vm_ops.open/drm_gem_mmap_obj and close get and put
@@ -365,35 +411,26 @@ static vm_fault_t msm_gem_fault(struct vm_fault *vmf)
 	}
 
 	/* We don't use vmf->pgoff since that has the fake offset: */
-	pgoff = linear_page_delta(vma, address);
+	pgoff = linear_page_delta(vma, vmf->address);
 
-	pfn = page_to_pfn(pages[pgoff]);
+	VERB("Inserting %p pfn %lx, order %u", (void *)vmf->address,
+	     page_to_pfn(pages[pgoff]), order);
 
-	VERB("Inserting %p pfn %lx, pa %lx", (void *)address,
-			pfn, pfn << PAGE_SHIFT);
-
-	ret = vmf_insert_pfn(vma, address, pfn);
-	if (ret & VM_FAULT_ERROR)
-		goto out_unlock;
-
-	/*
-	 * Buffers are mostly read or written as a whole: map the pages that
-	 * follow, too.  Without them, they fault on their own.
-	 */
-	num = min3((obj->size >> PAGE_SHIFT) - pgoff,
-		   (vma->vm_end - address) >> PAGE_SHIFT,
-		   MSM_GEM_NUM_PREFAULT);
-	for (i = 1; i < num; i++) {
-		address += PAGE_SIZE;
-		if (vmf_insert_pfn(vma, address, page_to_pfn(pages[pgoff + i])) &
-		    VM_FAULT_ERROR)
-			break;
-	}
+	if (order)
+		ret = msm_gem_insert_huge_page(vmf, pages[pgoff]);
+	else
+		ret = msm_gem_insert_pages(vmf, &pages[pgoff],
+					   (obj->size >> PAGE_SHIFT) - pgoff);
 
 out_unlock:
 	msm_gem_unlock(obj);
 out:
 	return ret;
+}
+
+static vm_fault_t msm_gem_fault(struct vm_fault *vmf)
+{
+	return msm_gem_huge_fault(vmf, 0);
 }
 
 
@@ -1203,6 +1240,7 @@ static enum drm_gem_object_status msm_gem_status(struct drm_gem_object *obj)
 
 static const struct vm_operations_struct vm_ops = {
 	.fault = msm_gem_fault,
+	.huge_fault = msm_gem_huge_fault,
 	.open = drm_gem_vm_open,
 	.close = drm_gem_vm_close,
 };

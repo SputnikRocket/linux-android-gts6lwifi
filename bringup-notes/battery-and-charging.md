@@ -248,3 +248,8 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-24 `f30330436` **power: supply: sm5705_charger: Let the boost take 3.5 A**
   It cut out twice a second while the tablet powered a phone. Samsung's driver
   sets this limit, too.
+
+- 2026-12-25 `eb19bd125` **power: supply: sm5705_charger: End the updates at shutdown**
+  At shutdown, the USB drivers' last changes could have the charger's settings
+  updated over a bus that was closed already: a failed transfer, and a
+  warning.

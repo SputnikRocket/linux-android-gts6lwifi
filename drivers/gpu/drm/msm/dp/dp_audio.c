@@ -265,16 +265,10 @@ static struct msm_dp_audio_private *msm_dp_audio_get_data(struct msm_dp *msm_dp_
 	return container_of(msm_dp_audio, struct msm_dp_audio_private, msm_dp_audio);
 }
 
-int msm_dp_audio_prepare(struct drm_bridge *bridge,
-			 struct drm_connector *connector,
-			 struct hdmi_codec_daifmt *daifmt,
-			 struct hdmi_codec_params *params)
+static int msm_dp_audio_setup(struct msm_dp *msm_dp_display, u32 channels)
 {
 	int rc = 0;
 	struct msm_dp_audio_private *audio;
-	struct msm_dp *msm_dp_display;
-
-	msm_dp_display = to_dp_bridge(bridge)->msm_dp_display;
 
 	/*
 	 * there could be cases where sound card can be opened even
@@ -293,7 +287,7 @@ int msm_dp_audio_prepare(struct drm_bridge *bridge,
 		goto end;
 	}
 
-	audio->channels = params->channels;
+	audio->channels = channels;
 
 	msm_dp_audio_setup_sdp(audio);
 	msm_dp_audio_setup_acr(audio);
@@ -304,6 +298,27 @@ int msm_dp_audio_prepare(struct drm_bridge *bridge,
 
 end:
 	return rc;
+}
+
+int msm_dp_audio_startup(struct drm_bridge *bridge,
+			 struct drm_connector *connector)
+{
+	/*
+	 * The audio DSP doesn't start its DisplayPort port before the
+	 * controller runs audio, and ASoC prepares the DSP's side of the link
+	 * first: with audio enabled in msm_dp_audio_prepare() only, neither
+	 * would start. The number of channels isn't known yet.
+	 */
+	return msm_dp_audio_setup(to_dp_bridge(bridge)->msm_dp_display, 2);
+}
+
+int msm_dp_audio_prepare(struct drm_bridge *bridge,
+			 struct drm_connector *connector,
+			 struct hdmi_codec_daifmt *daifmt,
+			 struct hdmi_codec_params *params)
+{
+	return msm_dp_audio_setup(to_dp_bridge(bridge)->msm_dp_display,
+				  params->channels);
 }
 
 void msm_dp_audio_shutdown(struct drm_bridge *bridge,

@@ -8,8 +8,8 @@ the driver save the GPU's state, which halted the command processor for good.
 The page faults are gone too: the CCU (colour cache) reads from the start of
 the 64 KiB block that a buffer's address is in, and nothing was mapped there
 when the buffer started further on. All buffers now start on such blocks,
-except those whose address userspace picks, as Mesa's Vulkan driver does:
-they keep their alignment of a page, and may still fault.
+except those whose address userspace picks, as Mesa's Vulkan driver does: the
+AOSP tree has a patch that aligns those too.
 
 See also: the AOSP tree's bringup-notes/gpu.md, for the other tree's side, where it has one.
 
@@ -56,3 +56,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   The GPU's and the display's buffers were made of 4 KiB pages. Take blocks of
   up to 2 MiB where the memory has them, as stock does, for fewer IOMMU table
   walks.
+
+- 2026-12-25 `d78f950ec` **drm/msm: Map several pages of a buffer for each fault**
+  For the CPU's reads of a screen recording's frames, and all other mappings
+  of graphics buffers.

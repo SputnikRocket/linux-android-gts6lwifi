@@ -193,3 +193,6 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   and fbcon can't draw while the kernel panics. A crash early in the boot
   shows as the screen going black and the bootloader's splash coming back, and
   pstore doesn't keep the log over the restart.
+
+- 2026-12-25 `fdfa757e8` **interconnect: debugfs: Leave out the test client, as mainline does**
+  Two warnings at each boot, and a tainted kernel.

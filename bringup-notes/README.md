@@ -24,5 +24,5 @@ each. Commits that only edit the documentation are left out.
 | [Storage](storage.md) | 3 |
 | [Power and thermal](power-and-thermal.md) | 6 |
 | [Platform](platform.md) | 9 |
-| [Boot and diagnostics](boot-and-diagnostics.md) | 27 |
+| [Boot and diagnostics](boot-and-diagnostics.md) | 28 |
 | [Build and CI](build-and-ci.md) | 28 |

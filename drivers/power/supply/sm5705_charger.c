@@ -966,6 +966,7 @@ static int sm5705_chg_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	chg->dev = dev;
+	i2c_set_clientdata(client, chg);
 	chg->usb_type = -1;
 	chg->zone = SM5705_ZONE_NORMAL;
 	INIT_WORK(&chg->work, sm5705_chg_work);
@@ -1085,6 +1086,15 @@ static int sm5705_chg_probe(struct i2c_client *client)
 	return 0;
 }
 
+/*
+ * The charger goes on by itself, as it is set. Another update, for what the
+ * other drivers change as they shut down, would find the bus closed.
+ */
+static void sm5705_chg_shutdown(struct i2c_client *client)
+{
+	sm5705_chg_stop(i2c_get_clientdata(client));
+}
+
 static const struct of_device_id sm5705_chg_of_match[] = {
 	{ .compatible = "siliconmitus,sm5705-charger" },
 	{ }
@@ -1103,6 +1113,7 @@ static struct i2c_driver sm5705_chg_driver = {
 		.of_match_table = sm5705_chg_of_match,
 	},
 	.probe = sm5705_chg_probe,
+	.shutdown = sm5705_chg_shutdown,
 	.id_table = sm5705_chg_id,
 };
 module_i2c_driver(sm5705_chg_driver);

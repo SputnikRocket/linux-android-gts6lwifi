@@ -359,7 +359,9 @@
 			no-map;
 		};
 
+		/* What the kernel and the secure world pass each other */
 		qseecom_mem: memory@a6000000 {
+			compatible = "shared-dma-pool";
 			reg = <0x0 0xa6000000 0x0 0x2400000>;
 			no-map;
 		};
@@ -1701,6 +1703,10 @@
 	firmware-name = "qcom/sm8150/samsung/gts6lwifi/slpi.mdt";
 
 	status = "okay";
+};
+
+&scm {
+	memory-region = <&qseecom_mem>;
 };
 
 &sdhc_2 {

@@ -333,6 +333,8 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	input_dev->open = wacom_w9000_open;
 	input_dev->close = wacom_w9000_close;
 
+	__set_bit(INPUT_PROP_DIRECT, input_dev->propbit);
+
 	input_set_capability(input_dev, EV_KEY, BTN_TOUCH);
 	input_set_capability(input_dev, EV_KEY, BTN_TOOL_PEN);
 	input_set_capability(input_dev, EV_KEY, BTN_TOOL_RUBBER);

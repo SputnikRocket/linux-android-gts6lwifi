@@ -49,9 +49,10 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   kernel logged damaged frames: in light use, and never in long reads. The
   counters in debugfs (`ufshcd/1d84000.ufshc/stats`) had far more than the
   log: some 90 a minute. With this and the four commits after it there were
-  none in 50 minutes, with long reads and writes and ten suspends, and reading
-  is as fast as before (1.1 to 1.3 GB/s). Which of them it takes wasn't tried
-  one by one. UFSHCD scales between the two levels by the load, as before.
+  none in four starts, one of them an hour long with ten suspends, with long
+  reads and writes in each, and reading is as fast as before (1.1 to 1.3
+  GB/s). Which of them it takes wasn't tried one by one. UFSHCD scales between
+  the two levels by the load, as before.
 
 - 2026-12-26 `54e10e563` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Run the UFS link at rate A**
   Mainline runs HS-G4 at rate B, with receiver settings for it that aren't in

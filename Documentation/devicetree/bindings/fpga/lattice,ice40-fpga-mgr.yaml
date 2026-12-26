@@ -32,6 +32,9 @@ properties:
       drive SCK with a clock signal potentially jamming other devices on the bus
       until the firmware is loaded.
 
+  vcc-supply:
+    description: Supply of the FPGA's core and I/O banks
+
 required:
   - compatible
   - reg

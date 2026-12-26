@@ -39,6 +39,11 @@
  * its current on CC, which the port reports instead, as it does a Power
  * Delivery contract, where more than USB Battery Charging 1.2's.
  *
+ * The MUIC also measures the resistor on its ID pin. On the Galaxy Tab S6,
+ * whose USB port has no such pin, it is wired to the connector for the
+ * keyboard cover, which has a 49.9 kOhm resistor there: the driver reports
+ * the cover as a dock (EXTCON_DOCK), whatever is on the USB port.
+ *
  * The USB controller disconnects from a computer for a system suspend. So
  * the driver keeps the system awake while it is on a computer's port, but
  * not on a charger, as stock's USB driver does.
@@ -49,6 +54,7 @@
 #include <linux/cleanup.h>
 #include <linux/delay.h>
 #include <linux/devm-helpers.h>
+#include <linux/extcon-provider.h>
 #include <linux/fwnode.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
@@ -70,6 +76,7 @@
 #define SM5705_CONTROL_MASK_INT		BIT(0)
 /* Interrupts: read to clear */
 #define SM5705_REG_INT1			0x03
+#define SM5705_INT1_ATTACH		BIT(0)
 #define SM5705_REG_INT2			0x04
 #define SM5705_REG_INT3			0x05
 #define SM5705_INT3_AFC_TA_ATTACHED	BIT(0)	/* an AFC charger answered */
@@ -82,6 +89,11 @@
 #define SM5705_INTMASK1_VALUE		0xdc
 #define SM5705_REG_INTMASK2		0x07
 #define SM5705_REG_INTMASK3		0x08
+/* The resistor on the ID pin */
+#define SM5705_REG_ADC			0x09
+#define SM5705_ADC_MASK			GENMASK(4, 0)
+#define SM5705_ADC_KEYBOARD		0x11	/* 49.9 kOhm */
+#define SM5705_ADC_OPEN			0x1f
 #define SM5705_REG_DEVICE_TYPE1		0x0a
 #define SM5705_DEVICE_TYPE1_DCP		BIT(6)
 #define SM5705_REG_DEVICE_TYPE3		0x0c
@@ -98,15 +110,22 @@
 #define SM5705_CHG_TYPE_U200		0x10
 #define SM5705_CHG_TYPE_AFC		0x11
 #define SM5705_CHG_TYPE_QC20		0x13
+#define SM5705_REG_TIMING_SET1		0x0d
+/* Stock's: measure the ID resistor for 200 ms */
+#define SM5705_TIMING_SET1_INIT		0x03
 #define SM5705_REG_MANUAL_SW1		0x13
 #define SM5705_MANUAL_SW1_DM		GENMASK(7, 5)
 #define SM5705_MANUAL_SW1_DP		GENMASK(4, 2)
 
 #define SM5705_REG_RESERVED_ID1		0x15
 #define SM5705_RESERVED_ID1_VBUS_VALID	BIT(0)
+/* Stock's: measure the ID resistor while there is VBUS too */
+#define SM5705_RESERVED_ID1_INIT	0x80
 #define SM5705_REG_RESERVED_ID2		0x16
 /* Stock's value on boards with a Type-C port (reset value: 0x24) */
 #define SM5705_RESERVED_ID2_INIT	0x26
+/* Set, then cleared: measure the ID resistor again */
+#define SM5705_RESERVED_ID2_ADC_RESCAN	BIT(0)
 /* D+ sourced, for an AFC charger to answer */
 #define SM5705_RESERVED_ID2_VDP_SRC_EN	BIT(3)
 /* Set, then cleared: detect the port again */
@@ -133,7 +152,9 @@
 #define SM5705_AFC_CNTL2_INIT		0x40	/* stock's: sync check */
 #define SM5705_REG_AFC_DMCNTL		0x37
 #define SM5705_AFC_DMCNTL_INIT		0x20	/* stock's: D- hysteresis */
-#define SM5705_REG_MAX			0x37
+#define SM5705_REG_ADC_STATUS		0x3b
+#define SM5705_ADC_STATUS_FAIL		BIT(1)
+#define SM5705_REG_MAX			0x3b
 
 #define SM5705_SW_OPEN			0x0
 #define SM5705_SW_USB			0x1
@@ -165,6 +186,9 @@
 #define SM5705_AFC_PREPARE_UA		500000
 #define SM5705_AFC_VOLTAGE_9V		4	/* as requests code it */
 
+/* How often in a row stock measures an ID resistor again that it can't tell */
+#define SM5705_ADC_RESCANS		5
+
 enum sm5705_afc_state {
 	SM5705_AFC_IDLE,	/* no dedicated charger, or not yet */
 	SM5705_AFC_DETECT,	/* D+ sourced, for a charger to answer */
@@ -178,6 +202,9 @@ struct sm5705_muic {
 	struct device *dev;
 	struct regmap *regmap;
 	struct power_supply *usb;
+	struct extcon_dev *edev;
+	/* Of the ID resistor, in a row: only the interrupt counts */
+	unsigned int adc_rescans;
 	struct delayed_work attach_work;
 	/* Serialises the cable's updates, from the interrupt and from probe */
 	struct mutex lock;
@@ -273,6 +300,20 @@ static int sm5705_muic_rescan(struct regmap *regmap)
 				 SM5705_RESERVED_ID2_BCD_RESCAN);
 }
 
+/* Have the IC measure the ID resistor again: an attach interrupt follows */
+static int sm5705_muic_rescan_adc(struct regmap *regmap)
+{
+	int ret;
+
+	ret = regmap_set_bits(regmap, SM5705_REG_RESERVED_ID2,
+			      SM5705_RESERVED_ID2_ADC_RESCAN);
+	if (ret)
+		return ret;
+
+	return regmap_clear_bits(regmap, SM5705_REG_RESERVED_ID2,
+				 SM5705_RESERVED_ID2_ADC_RESCAN);
+}
+
 static int sm5705_muic_get_online(struct sm5705_muic *muic, int *online)
 {
 	unsigned int val;
@@ -310,6 +351,23 @@ static bool sm5705_muic_is_host(unsigned int type)
 {
 	return type == SM5705_CHG_TYPE_CDP || type == SM5705_CHG_TYPE_SDP ||
 	       type == SM5705_CHG_TYPE_SDP_TIMEOUT;
+}
+
+/*
+ * Whether the port still looks like a dedicated charger that hasn't answered
+ * AFC. With the keyboard cover attached, the IC leaves the device type empty.
+ */
+static bool sm5705_muic_is_plain_dcp(struct sm5705_muic *muic)
+{
+	unsigned int val;
+
+	if (!regmap_read(muic->regmap, SM5705_REG_DEVICE_TYPE1, &val) &&
+	    val == SM5705_DEVICE_TYPE1_DCP)
+		return true;
+
+	return extcon_get_state(muic->edev, EXTCON_DOCK) > 0 &&
+	       !sm5705_muic_get_chg_type(muic, &val) &&
+	       sm5705_muic_is_charger(val);
 }
 
 static int sm5705_muic_get_usb_type(struct sm5705_muic *muic, int *type)
@@ -631,7 +689,6 @@ static void sm5705_afc_work(struct work_struct *work)
 {
 	struct sm5705_muic *muic = container_of(to_delayed_work(work),
 						struct sm5705_muic, afc_work);
-	unsigned int devt1;
 
 	guard(mutex)(&muic->lock);
 
@@ -639,8 +696,7 @@ static void sm5705_afc_work(struct work_struct *work)
 	case SM5705_AFC_DETECT:
 		/* No answer yet: a D+ reset for the charger to try again */
 		if (muic->afc_tries++ < SM5705_AFC_DETECT_TRIES &&
-		    !regmap_read(muic->regmap, SM5705_REG_DEVICE_TYPE1, &devt1) &&
-		    devt1 == SM5705_DEVICE_TYPE1_DCP) {
+		    sm5705_muic_is_plain_dcp(muic)) {
 			sm5705_afc_dp_reset(muic);
 			queue_delayed_work(system_dfl_wq, &muic->afc_work,
 					   msecs_to_jiffies(SM5705_AFC_DETECT_MS));
@@ -954,6 +1010,57 @@ static void sm5705_muic_update(struct sm5705_muic *muic)
 	power_supply_changed(muic->usb);
 }
 
+static const unsigned int sm5705_muic_cables[] = {
+	EXTCON_DOCK,
+	EXTCON_NONE,
+};
+
+/* Whether the ID resistor is the keyboard cover's */
+static int sm5705_muic_update_dock(struct sm5705_muic *muic, unsigned int *adc)
+{
+	int ret;
+
+	ret = regmap_read(muic->regmap, SM5705_REG_ADC, adc);
+	if (ret)
+		return ret;
+
+	*adc &= SM5705_ADC_MASK;
+	return extcon_set_state_sync(muic->edev, EXTCON_DOCK,
+				     *adc == SM5705_ADC_KEYBOARD);
+}
+
+/*
+ * The keyboard cover came or went. If nothing but an attach is pending and
+ * the resistor couldn't be measured, measure it again, as stock does.
+ */
+static void sm5705_muic_dock_irq(struct sm5705_muic *muic, bool attach_only)
+{
+	unsigned int adc, status;
+	int ret;
+
+	ret = sm5705_muic_update_dock(muic, &adc);
+	if (ret) {
+		dev_err(muic->dev, "cannot update the dock's state: %d\n", ret);
+		return;
+	}
+
+	if (!attach_only || adc != SM5705_ADC_OPEN) {
+		muic->adc_rescans = 0;
+		return;
+	}
+
+	if (muic->adc_rescans >= SM5705_ADC_RESCANS ||
+	    regmap_read(muic->regmap, SM5705_REG_ADC_STATUS, &status) ||
+	    !(status & SM5705_ADC_STATUS_FAIL))
+		return;
+
+	muic->adc_rescans++;
+	ret = sm5705_muic_rescan_adc(muic->regmap);
+	if (ret)
+		dev_err(muic->dev, "cannot measure the ID resistor again: %d\n",
+			ret);
+}
+
 static irqreturn_t sm5705_muic_irq(int irq, void *data)
 {
 	struct sm5705_muic *muic = data;
@@ -964,6 +1071,7 @@ static irqreturn_t sm5705_muic_irq(int irq, void *data)
 	regmap_read(muic->regmap, SM5705_REG_INT3, &int3);
 	dev_dbg(muic->dev, "interrupts %#04x %#04x %#04x\n", int1, int2, int3);
 
+	sm5705_muic_dock_irq(muic, int1 == SM5705_INT1_ATTACH && !int2 && !int3);
 	sm5705_muic_update(muic);
 	if (int3)
 		sm5705_afc_irq(muic, int3);
@@ -1102,7 +1210,7 @@ static int sm5705_muic_probe(struct i2c_client *client)
 	struct power_supply_config psy_cfg = {};
 	struct sm5705_muic *muic;
 	struct regmap *regmap;
-	unsigned int id;
+	unsigned int id, adc;
 	int ret;
 
 	muic = devm_kzalloc(dev, sizeof(*muic), GFP_KERNEL);
@@ -1130,7 +1238,11 @@ static int sm5705_muic_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to read the device ID\n");
 
-	ret = regmap_write(regmap, SM5705_REG_RESERVED_ID2,
+	ret = regmap_write(regmap, SM5705_REG_TIMING_SET1,
+			   SM5705_TIMING_SET1_INIT) ?:
+	      regmap_write(regmap, SM5705_REG_RESERVED_ID1,
+			   SM5705_RESERVED_ID1_INIT) ?:
+	      regmap_write(regmap, SM5705_REG_RESERVED_ID2,
 			   SM5705_RESERVED_ID2_INIT);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to set up detection\n");
@@ -1163,6 +1275,16 @@ static int sm5705_muic_probe(struct i2c_client *client)
 
 	i2c_set_clientdata(client, muic);
 	dev_info(dev, "device ID %#04x\n", id);
+
+	muic->edev = devm_extcon_dev_allocate(dev, sm5705_muic_cables);
+	if (IS_ERR(muic->edev))
+		return dev_err_probe(dev, PTR_ERR(muic->edev),
+				     "failed to allocate the extcon device\n");
+
+	ret = devm_extcon_dev_register(dev, muic->edev);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to register the extcon device\n");
 
 	psy_cfg.drv_data = muic;
 	psy_cfg.fwnode = dev_fwnode(dev);
@@ -1211,13 +1333,24 @@ static int sm5705_muic_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to set up the interrupt\n");
 
-	/* A cable that came before the driver */
+	/* A cable, or a keyboard cover, that came before the driver */
 	sm5705_muic_update(muic);
+	ret = sm5705_muic_update_dock(muic, &adc);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to read the ID resistor\n");
 
 	ret = regmap_clear_bits(regmap, SM5705_REG_CONTROL,
 				SM5705_CONTROL_MASK_INT);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to enable the interrupt\n");
+
+	/* Stock measures the ID resistor again once after boot */
+	if (adc != SM5705_ADC_KEYBOARD) {
+		ret = sm5705_muic_rescan_adc(regmap);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to measure the ID resistor\n");
+	}
 
 	if (device_property_present(dev, "usb-role-switch"))
 		return sm5705_muic_init_role_sw(muic);

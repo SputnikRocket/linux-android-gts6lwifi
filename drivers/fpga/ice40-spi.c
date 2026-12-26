@@ -8,9 +8,14 @@
  * Lattice iCE40 FPGAs through slave SPI.
  */
 
+#include <linux/cleanup.h>
 #include <linux/fpga/fpga-mgr.h>
 #include <linux/gpio/consumer.h>
+#include <linux/minmax.h>
+#include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/regulator/consumer.h>
+#include <linux/slab.h>
 #include <linux/spi/spi.h>
 #include <linux/stringify.h>
 
@@ -102,8 +107,32 @@ static int ice40_fpga_ops_write(struct fpga_manager *mgr,
 				const char *buf, size_t count)
 {
 	struct ice40_fpga_priv *priv = mgr->priv;
+	struct spi_message message;
+	unsigned int i, nr_xfers;
+	size_t len;
 
-	return spi_write(priv->dev, buf, count);
+	/*
+	 * An image is usually in vmalloc memory. One transfer for each of its
+	 * pages, as not every controller's DMA takes a transfer that is in
+	 * several pieces.
+	 */
+	nr_xfers = DIV_ROUND_UP(offset_in_page(buf) + count, PAGE_SIZE);
+	struct spi_transfer *xfers __free(kfree) =
+		kcalloc(nr_xfers, sizeof(*xfers), GFP_KERNEL);
+	if (!xfers)
+		return -ENOMEM;
+
+	for (i = 0; i < nr_xfers; i++) {
+		len = min(count, PAGE_SIZE - offset_in_page(buf));
+		xfers[i].tx_buf = buf;
+		xfers[i].len = len;
+		buf += len;
+		count -= len;
+	}
+
+	spi_message_init_with_transfers(&message, xfers, nr_xfers);
+
+	return spi_sync(priv->dev, &message);
 }
 
 static int ice40_fpga_ops_write_complete(struct fpga_manager *mgr,
@@ -176,6 +205,11 @@ static int ice40_fpga_probe(struct spi_device *spi)
 		dev_err(dev, "Failed to get CRESET_B GPIO: %d\n", ret);
 		return ret;
 	}
+
+	/* Powered in reset, so that it waits for its configuration over SPI */
+	ret = devm_regulator_get_enable(dev, "vcc");
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to enable VCC\n");
 
 	mgr = devm_fpga_mgr_register(dev, "Lattice iCE40 FPGA Manager",
 				     &ice40_fpga_ops, priv);

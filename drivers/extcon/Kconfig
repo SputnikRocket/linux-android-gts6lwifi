@@ -207,7 +207,8 @@ config EXTCON_SM5705
 	  It also reports the USB port as a power supply: whether a cable
 	  is plugged in, and the kind of port it leads to. With a USB
 	  Type-C port controller, it passes the USB role on to the USB
-	  controller.
+	  controller. It tells the driver of the tablet's keyboard cover
+	  when the cover is attached.
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called extcon-sm5705.

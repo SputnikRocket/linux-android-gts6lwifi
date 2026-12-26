@@ -4272,6 +4272,9 @@ static void ath10k_mac_mgmt_tx_prepare_protected(struct ath10k *ar,
 						 struct sk_buff *skb)
 {
 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
+	u32 cipher = ATH10K_SKB_CB(skb)->ucast_cipher;
+	bool gcmp = cipher == WLAN_CIPHER_SUITE_GCMP ||
+		    cipher == WLAN_CIPHER_SUITE_GCMP_256;
 
 	if (!(ieee80211_is_action(hdr->frame_control) ||
 	      ieee80211_is_deauth(hdr->frame_control) ||
@@ -4279,15 +4282,17 @@ static void ath10k_mac_mgmt_tx_prepare_protected(struct ath10k *ar,
 	    !ieee80211_has_protected(hdr->frame_control))
 		return;
 
-	skb_put_zero(skb, IEEE80211_CCMP_MIC_LEN);
+	skb_put_zero(skb, gcmp ? IEEE80211_GCMP_MIC_LEN :
+				 IEEE80211_CCMP_MIC_LEN);
 
 	/*
-	 * Qualcomm's driver leaves the CCMP header of such a frame zeroed for
-	 * WCN3990 firmware to fill in, with its own packet number, when the
-	 * peer has PMF: do the same with the header mac80211 wrote.
+	 * Qualcomm's driver leaves the CCMP or GCMP header of such a frame
+	 * zeroed for WCN3990 firmware to fill in, with its own packet number,
+	 * when the peer has PMF: do the same with the header mac80211 wrote.
+	 * Both are the same size.
 	 */
 	if (ar->hw_params.peer_pmf_support &&
-	    ATH10K_SKB_CB(skb)->ucast_cipher == WLAN_CIPHER_SUITE_CCMP)
+	    (gcmp || cipher == WLAN_CIPHER_SUITE_CCMP))
 		memset(skb->data + ieee80211_hdrlen(hdr->frame_control), 0,
 		       IEEE80211_CCMP_HDR_LEN);
 }
@@ -4307,7 +4312,7 @@ void ath10k_mgmt_over_wmi_tx_work(struct work_struct *work)
 		if (test_bit(ATH10K_FW_FEATURE_MGMT_TX_BY_REF,
 			     ar->running_fw->fw_file.fw_features)) {
 			ath10k_mac_mgmt_tx_prepare_protected(ar, skb);
-			/* the firmware may fill in the CCMP header and MIC */
+			/* the firmware may fill in the header and the MIC */
 			paddr = dma_map_single(ar->dev, skb->data,
 					       skb->len, DMA_BIDIRECTIONAL);
 			if (dma_mapping_error(ar->dev, paddr)) {

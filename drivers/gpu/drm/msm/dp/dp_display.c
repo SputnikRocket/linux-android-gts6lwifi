@@ -1530,6 +1530,9 @@ void msm_dp_display_atomic_disable(struct msm_dp *dp)
 	if (!dp->power_on)
 		return;
 
+	/* The audio DSP can only stop its port while the stream runs */
+	msm_dp_display_audio_notify_disable(msm_dp_display);
+
 	msm_dp_ctrl_push_idle(msm_dp_display->ctrl);
 }
 
@@ -1558,8 +1561,6 @@ void msm_dp_display_atomic_post_disable(struct msm_dp *dp)
 
 	if (dp->is_edp)
 		msm_dp_hpd_unplug_handle(msm_dp_display);
-
-	msm_dp_display_audio_notify_disable(msm_dp_display);
 
 	msm_dp_display_disable(msm_dp_display, msm_dp_display->panel);
 

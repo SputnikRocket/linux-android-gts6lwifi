@@ -38,7 +38,8 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Power and volume keys, cover hall sensor | Work | [keys and cover](bringup-notes/keys-and-cover.md) |
 | Suspend | Works | [power and thermal](bringup-notes/power-and-thermal.md) |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 | [boot and diagnostics](bringup-notes/boot-and-diagnostics.md) |
-| S Pen (Wacom W90xx), grip sensors, pogo keyboard, fingerprint sensor | Not yet: no mainline drivers | |
+| S Pen (Wacom W90xx), grip sensors, pogo keyboard | Not yet: no mainline drivers | |
+| Secure world (keys, fingerprint sensor, Widevine) | The kernel can load Samsung's trusted applications and talk to them; not tried on the tablet yet, and nothing in Android uses it | [secure world](bringup-notes/secure-world.md) |
 
 ## What is in the tree
 

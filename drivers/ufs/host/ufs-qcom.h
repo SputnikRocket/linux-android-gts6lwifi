@@ -225,6 +225,9 @@ enum {
 /* TX_HSG1_SYNC_LENGTH attr value */
 #define PA_TX_HSG1_SYNC_LENGTH_VAL	0x4A
 
+/* PA_PEERRXHSG4ADAPTINITIAL for a device that doesn't tell its own value */
+#define PA_PEERRXHSG4ADAPTINITIAL_DEFAULT	0x91
+
 /*
  * Some ufs device vendors need a different TSync length.
  * Enable this quirk to give an additional TX_HS_SYNC_LENGTH.

@@ -995,6 +995,28 @@ static int ufs_qcom_negotiate_pwr_mode(struct ufs_hba *hba,
 	return ufshcd_negotiate_pwr_params(host_params, dev_max_params, dev_req_params);
 }
 
+/*
+ * v4 controllers have to be told how long the device's receivers take to adapt
+ * to the link before a change to HS-G4.
+ */
+static void ufs_qcom_set_peer_adapt_initial(struct ufs_hba *hba)
+{
+	u32 sel = UIC_ARG_MPHY_RX_GEN_SEL_INDEX(0);
+	u32 cap;
+	int err;
+
+	err = ufshcd_dme_peer_get(hba, UIC_ARG_MIB_SEL(RX_HS_G4_ADAPT_INITIAL_CAP, sel),
+				  &cap);
+	if (err) {
+		dev_err(hba->dev, "Failed (%d) to get RX_HS_G4_ADAPT_INITIAL_CAP\n", err);
+		cap = PA_PEERRXHSG4ADAPTINITIAL_DEFAULT;
+	}
+
+	err = ufshcd_dme_set(hba, UIC_ARG_MIB(PA_PEERRXHSG4ADAPTINITIAL), cap);
+	if (err)
+		dev_err(hba->dev, "Failed (%d) to set PA_PEERRXHSG4ADAPTINITIAL\n", err);
+}
+
 static int ufs_qcom_pwr_change_notify(struct ufs_hba *hba,
 				      enum ufs_notify_change_status status,
 				      struct ufs_pa_layer_attr *dev_req_params)
@@ -1031,6 +1053,9 @@ static int ufs_qcom_pwr_change_notify(struct ufs_hba *hba,
 		if (!ufshcd_is_hs_mode(&hba->pwr_info) &&
 			ufshcd_is_hs_mode(dev_req_params))
 			ufs_qcom_dev_ref_clk_ctrl(host, true);
+
+		if (host->hw_ver.major == 0x4 && dev_req_params->gear_tx == UFS_HS_G4)
+			ufs_qcom_set_peer_adapt_initial(hba);
 
 		if (host->hw_ver.major >= 0x4) {
 			ufshcd_dme_configure_adapt(hba,

@@ -4307,8 +4307,9 @@ void ath10k_mgmt_over_wmi_tx_work(struct work_struct *work)
 		if (test_bit(ATH10K_FW_FEATURE_MGMT_TX_BY_REF,
 			     ar->running_fw->fw_file.fw_features)) {
 			ath10k_mac_mgmt_tx_prepare_protected(ar, skb);
+			/* the firmware may fill in the CCMP header and MIC */
 			paddr = dma_map_single(ar->dev, skb->data,
-					       skb->len, DMA_TO_DEVICE);
+					       skb->len, DMA_BIDIRECTIONAL);
 			if (dma_mapping_error(ar->dev, paddr)) {
 				ath10k_mgmt_over_wmi_tx_drop(ar, skb);
 				continue;
@@ -4321,7 +4322,7 @@ void ath10k_mgmt_over_wmi_tx_work(struct work_struct *work)
 				ath10k_wmi_cleanup_mgmt_tx_send(ar, skb);
 
 				dma_unmap_single(ar->dev, paddr, skb->len,
-						 DMA_TO_DEVICE);
+						 DMA_BIDIRECTIONAL);
 				ath10k_mgmt_over_wmi_tx_drop(ar, skb);
 			}
 		} else {

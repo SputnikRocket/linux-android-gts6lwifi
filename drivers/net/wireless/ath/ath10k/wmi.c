@@ -2445,7 +2445,7 @@ wmi_process_mgmt_tx_comp(struct ath10k *ar, struct mgmt_tx_compl_params *param)
 
 	msdu = pkt_addr->vaddr;
 	dma_unmap_single(ar->dev, pkt_addr->paddr,
-			 msdu->len, DMA_TO_DEVICE);
+			 msdu->len, DMA_BIDIRECTIONAL);
 	info = IEEE80211_SKB_CB(msdu);
 	kfree(pkt_addr);
 
@@ -9618,7 +9618,7 @@ static int ath10k_wmi_mgmt_tx_clean_up_pending(int msdu_id, void *ptr,
 
 	msdu = pkt_addr->vaddr;
 	dma_unmap_single(ar->dev, pkt_addr->paddr,
-			 msdu->len, DMA_TO_DEVICE);
+			 msdu->len, DMA_BIDIRECTIONAL);
 	ieee80211_free_txskb(ar->hw, msdu);
 	ath10k_mgmt_over_wmi_tx_done(ar);
 	kfree(pkt_addr);

@@ -384,6 +384,18 @@ static void q6afe_dai_shutdown(struct snd_pcm_substream *substream,
 
 }
 
+/*
+ * The DSP can only stop a display's port while the display's controller runs
+ * audio. It doesn't anymore at shutdown, which reaches the codec DAI first.
+ */
+static int q6hdmi_hw_free(struct snd_pcm_substream *substream,
+			  struct snd_soc_dai *dai)
+{
+	q6afe_dai_shutdown(substream, dai);
+
+	return 0;
+}
+
 static int q6afe_dai_prepare(struct snd_pcm_substream *substream,
 		struct snd_soc_dai *dai)
 {
@@ -731,7 +743,7 @@ static const struct snd_soc_dai_ops q6hdmi_ops = {
 	.remove			= msm_dai_q6_dai_remove,
 	.prepare		= q6afe_dai_prepare,
 	.hw_params		= q6hdmi_hw_params,
-	.shutdown		= q6afe_dai_shutdown,
+	.hw_free		= q6hdmi_hw_free,
 };
 
 static const struct snd_soc_dai_ops q6i2s_ops = {

@@ -667,8 +667,15 @@ from the GPL MediaTek camera sources (revision 37); its PLL and MIPI
 settings, and all of the S5K5E9's, are the ones this tablet's camera
 modules use at 19.2 MHz.
 
-Not yet: the rear autofocus actuator (CCI1 bus 1, 0x18; its chip is
-unknown), the camera modules' EEPROMs, and the flash LED (on the SM5705).
+The rear wide camera's autofocus actuator is a Dongwoon DW9808 (CCI1 bus 1,
+0x0c), which mainline's DW9768 driver runs, with stock's settings. Stock's
+kernel configuration names the chip, and its device tree gives the address as
+0x18, in 8 bits like the sensors'. It is a subdevice of its own (`dw9768`),
+linked to the sensor's: its `focus_absolute` control sets the lens position,
+from 0 (at rest) to 1023, and it powers down 1 s after its last user closes
+it. The AOSP tree's libcamera focuses with it.
+
+Not yet: the camera modules' EEPROMs, and the flash LED (on the SM5705).
 
 ## Debugging
 

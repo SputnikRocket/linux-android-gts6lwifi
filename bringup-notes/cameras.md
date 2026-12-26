@@ -87,3 +87,20 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   shifted them into the gain register, whose code is the gain times 32. An
   exposure algorithm can only move the gain in steps of up to 2x that way,
   which shows as jumps in brightness.
+
+- 2026-12-26 `816329126` **media: i2c: dw9768: Always program the prescaler and the AAC timing**
+  The driver relied on the DW9768's reset values for both, which other chips
+  with its registers need not have.
+
+- 2026-12-26 `ca44c560e` **dt-bindings: media: i2c: dw9768: Add the DW9808**
+
+- 2026-12-26 `453404b41` **media: i2c: dw9768: Add support for the DW9808**
+  The rear camera's focus chip has the DW9768's registers, but needs longer
+  after power-up and reset (10 ms and 5 ms), and a reset through power down
+  mode, as stock's kernel does it.
+
+- 2026-12-26 `a2fccce18` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the rear camera's autofocus**
+  The lens is on CCI1's second bus, at 0x0c, with the sensor's supplies and
+  stock's settings. Not tested on the tablet yet.
+
+- 2026-12-26 `3598d7544` **ANDROID: gts6lwifi: config: Enable the DW9768 lens driver**

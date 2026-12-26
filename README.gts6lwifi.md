@@ -503,8 +503,8 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
 * Userspace can hold the charging off while the port powers the system
   (`charge_behaviour` `inhibit-charge`), for a charge limit, and lower the
   float voltage (`constant_charge_voltage`), for an ageing battery.
-* Still to do: an SM5705 MFD driver with its flash LED (the camera's) and
-  haptics; loading the battery model when it is missing.
+* Still to do: an SM5705 MFD driver with its haptics; loading the battery
+  model when it is missing.
 
 ### Speakers and microphones
 
@@ -675,7 +675,13 @@ linked to the sensor's: its `focus_absolute` control sets the lens position,
 from 0 (at rest) to 1023, and it powers down 1 s after its last user closes
 it. The AOSP tree's libcamera focuses with it.
 
-Not yet: the camera modules' EEPROMs, and the flash LED (on the SM5705).
+Not yet: the camera modules' EEPROMs.
+
+There is no flash LED: the tablet has none. The PM8150L and the SM5705 can
+both drive one, but nothing in stock's device tree uses either for a camera
+(there is no `qcom,camera-flash` node), and reviews of the tablet note the
+missing flash. The PM8150L's `pm8150l_flash` node stays disabled, so that
+userspace isn't offered a torch that can't light.
 
 ## Debugging
 

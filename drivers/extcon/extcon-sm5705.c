@@ -353,6 +353,23 @@ static bool sm5705_muic_is_host(unsigned int type)
 	       type == SM5705_CHG_TYPE_SDP_TIMEOUT;
 }
 
+/*
+ * Whether the port still looks like a dedicated charger that hasn't answered
+ * AFC. With the keyboard cover attached, the IC leaves the device type empty.
+ */
+static bool sm5705_muic_is_plain_dcp(struct sm5705_muic *muic)
+{
+	unsigned int val;
+
+	if (!regmap_read(muic->regmap, SM5705_REG_DEVICE_TYPE1, &val) &&
+	    val == SM5705_DEVICE_TYPE1_DCP)
+		return true;
+
+	return extcon_get_state(muic->edev, EXTCON_DOCK) > 0 &&
+	       !sm5705_muic_get_chg_type(muic, &val) &&
+	       sm5705_muic_is_charger(val);
+}
+
 static int sm5705_muic_get_usb_type(struct sm5705_muic *muic, int *type)
 {
 	unsigned int val;
@@ -672,7 +689,6 @@ static void sm5705_afc_work(struct work_struct *work)
 {
 	struct sm5705_muic *muic = container_of(to_delayed_work(work),
 						struct sm5705_muic, afc_work);
-	unsigned int devt1;
 
 	guard(mutex)(&muic->lock);
 
@@ -680,8 +696,7 @@ static void sm5705_afc_work(struct work_struct *work)
 	case SM5705_AFC_DETECT:
 		/* No answer yet: a D+ reset for the charger to try again */
 		if (muic->afc_tries++ < SM5705_AFC_DETECT_TRIES &&
-		    !regmap_read(muic->regmap, SM5705_REG_DEVICE_TYPE1, &devt1) &&
-		    devt1 == SM5705_DEVICE_TYPE1_DCP) {
+		    sm5705_muic_is_plain_dcp(muic)) {
 			sm5705_afc_dp_reset(muic);
 			queue_delayed_work(system_dfl_wq, &muic->afc_work,
 					   msecs_to_jiffies(SM5705_AFC_DETECT_MS));

@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/samsung,ef-dt860.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung EF-DT860 keyboard cover
+
+maintainers:
+  - SputnikRocket <108942763+SputnikRocket@users.noreply.github.com>
+
+description:
+  The keyboard cover of the Samsung Galaxy Tab S6, with a touchpad, attaches
+  to pogo pins of the tablet. Its microcontroller is an I2C device. An FPGA in
+  the tablet passes the bus and the interrupt on over the pogo pins, once it
+  is configured. The cover can come and go at any time, which an extcon device
+  reports as a dock.
+
+properties:
+  compatible:
+    const: samsung,ef-dt860
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  extcon:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The extcon device that senses the cover
+
+  firmware-name:
+    maxItems: 1
+    description: The FPGA's image
+
+  fpga-mgr:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The manager of the FPGA between the bus and the pogo pins
+
+  reset-gpios:
+    maxItems: 1
+    description: Resets the design in the FPGA, not its configuration
+
+  vdd-supply:
+    description: The cover's supply, through the pogo pins (3.3 V)
+
+  wakeup-source: true
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - extcon
+  - firmware-name
+  - fpga-mgr
+  - reset-gpios
+  - vdd-supply
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        keyboard@2a {
+            compatible = "samsung,ef-dt860";
+            reg = <0x2a>;
+            interrupts-extended = <&tlmm 124 IRQ_TYPE_LEVEL_LOW>;
+            extcon = <&muic>;
+            firmware-name = "fpga/pogo_gts5l.fw";
+            fpga-mgr = <&pogo_fpga>;
+            reset-gpios = <&tlmm 57 GPIO_ACTIVE_LOW>;
+            vdd-supply = <&pogo_kbd_vdd>;
+            wakeup-source;
+        };
+    };

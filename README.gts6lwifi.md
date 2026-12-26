@@ -38,9 +38,10 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Power and volume keys, cover hall sensor | Work | [keys and cover](bringup-notes/keys-and-cover.md) |
 | Suspend | Works | [power and thermal](bringup-notes/power-and-thermal.md) |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 | [boot and diagnostics](bringup-notes/boot-and-diagnostics.md) |
+| Keyboard cover with touchpad (EF-DT860), on the pogo pins | Keys, touchpad, waking by a key, and fast charging with the cover attached (written from Samsung's driver, to be tested) | [Keys and cover](bringup-notes/keys-and-cover.md) |
 | S Pen: Wacom W9021 | To be tested: position, pressure, tilt, height, the side button, and whether the pen is on the tablet's back | [S Pen](bringup-notes/s-pen.md) |
 | Grip sensors: two A96T356 | To be tested: IIO proximity sensors with events, for the AOSP tree's sensors HAL | [sensors](bringup-notes/sensors.md) |
-| Pogo keyboard, fingerprint sensor | Not yet: no mainline drivers | |
+| Fingerprint sensor | Not yet: no mainline driver | |
 
 ## What is in the tree
 
@@ -63,8 +64,9 @@ board's configuration, documentation and boot diagnostics.
 | `drivers/phy/qualcomm/phy-qcom-qmp-ufs.c` | SM8150's settings for storage at HS-G3, and the rest of those at HS-G4 |
 | `drivers/ufs/host/ufs-qcom.c`, `drivers/ufs/core/ufshcd.c` | The adaptation time of the device's receivers, and the write booster of the tablet's UFS 3.0 device |
 | `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode |
+| `drivers/input/keyboard/samsung-ef-dt860.c`, `drivers/fpga/ice40-spi.c` | The keyboard cover's driver; the supply of the FPGA between the pogo pins and the I2C bus, and its image in transfers that the SPI controller's DMA takes |
 | `drivers/input/touchscreen/wacom_w9000.c` | The S Pen digitizer's driver: the W9021, its tilt, the pen on the tablet's back, and its power following the panel |
-| `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, the USB role on its way to the controller, Samsung AFC and Quick Charge 2.0, the port's supply with the Type-C controller's Rp or PD contract, and keeping the tablet awake on a computer's port |
+| `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, the USB role on its way to the controller, Samsung AFC and Quick Charge 2.0, the port's supply with the Type-C controller's Rp or PD contract, keeping the tablet awake on a computer's port, and whether the keyboard cover is attached |
 | `drivers/usb/typec/s2mm005.c` | The S2MM005 USB Type-C and PD controller, with DisplayPort alternate mode and the PD contract |
 | `drivers/iio/proximity/a96t356.c` | The grip sensors |
 | `drivers/power/supply/sm5705_fuel_gauge.c`, `sm5705_charger.c`, `power_supply_core.c` | The SM5705's fuel gauge and charger (whose boost powers the USB port for OTG; fast charging; a cooling device; userspace's charge behaviour and float voltage), and the battery's charging past its alert temperatures |
@@ -78,7 +80,7 @@ board's configuration, documentation and boot diagnostics.
 | `drivers/soc/qcom/socinfo.c`, `include/dt-bindings/arm/qcom,ids.h` | SoC ID 361, SM8150P |
 | `arch/arm64/include/uapi/asm/setup.h` | `COMMAND_LINE_SIZE` 4096 (see [Boot](#boot)) |
 | `drivers/misc/gts6lwifi-diag.c`, `drivers/usb/gadget/` | Boot diagnostics, and fixes for a USB serial console, for diagnostic builds only (see [Debugging](#debugging)) |
-| `Documentation/devicetree/bindings/` | Bindings for the panel, touchscreen, MUIC, fuel gauge, charger, S2MM005, SM8150's Venus, CAMSS and CCI, the S5K4HA and S5K5E9, the battery's alert-temperature charging, the board's compatible, the DSI property and the SM8150 sound card |
+| `Documentation/devicetree/bindings/` | Bindings for the panel, touchscreen, keyboard cover, the iCE40 FPGA's supply, MUIC, fuel gauge, charger, S2MM005, SM8150's Venus, CAMSS and CCI, the S5K4HA and S5K5E9, the battery's alert-temperature charging, the board's compatible, the DSI property and the SM8150 sound card |
 | `.github/` | The CI build |
 | `bringup-notes/` | Each feature's state and history |
 
@@ -158,6 +160,7 @@ limit of per-CPU variables"; the workflow builds v1.30).
   | `cfg80211`, `mac80211`, `ath10k_snoc`, `ath10k_core`, `ath`, `libarc4` | `regulatory.db`; ath10k's `firmware-5.bin` and `board.bin` |
   | `hci_uart` (with `btqca`) | The Bluetooth controller's firmware and NVM |
   | `venus-core`, `venus-dec`, `venus-enc` | The video codec's firmware |
+  | `samsung-ef-dt860` | The image of the FPGA between the pogo pins and the I2C bus |
   | `qcom-camss` | No firmware: a module so that it registers its video nodes after Venus's, which Android's V4L2 codecs look for among `/dev/video0` to `9` |
 
   The GPU's driver is built in, for the boot display: it loads the GPU's

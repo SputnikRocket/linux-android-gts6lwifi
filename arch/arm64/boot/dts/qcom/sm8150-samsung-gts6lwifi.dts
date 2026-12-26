@@ -7,9 +7,8 @@
  * sm8150-sec-gts6lwifi-overlay-r0x board overlays, which together form
  * the device tree the stock kernel runs with.
  *
- * Not described yet: the pogo-pin keyboard's controller, which has no
- * mainline driver. The fingerprint sensor's SPI bus belongs to the secure
- * world. No LED is connected to the PM8150L's flash LED driver.
+ * The fingerprint sensor's SPI bus belongs to the secure world, and isn't
+ * described. No LED is connected to the PM8150L's flash LED driver.
  */
 
 /dts-v1/;
@@ -74,6 +73,7 @@
 		i2c4 = &i2c10;
 		i2c5 = &i2c15;
 		i2c6 = &i2c14;
+		i2c7 = &i2c8;
 		serial0 = &uart2;
 		serial1 = &uart13;
 	};
@@ -312,6 +312,32 @@
 		regulator-boot-on;
 
 		pinctrl-0 = <&panel_vdd_en>;
+		pinctrl-names = "default";
+	};
+
+	/* The pogo pins' FPGA's supply: an LDO, which a GPIO turns on */
+	pogo_fpga_vcc: pogo-fpga-vcc-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "pogo_fpga_vcc";
+
+		gpio = <&tlmm 98 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+
+		pinctrl-0 = <&pogo_fpga_vcc_en>;
+		pinctrl-names = "default";
+	};
+
+	/* The keyboard cover's 3.3 V, on the pogo pins, switched by a GPIO */
+	pogo_vdd: pogo-vdd-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "pogo_vdd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+
+		gpio = <&tlmm 65 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+
+		pinctrl-0 = <&pogo_vdd_en>;
 		pinctrl-names = "default";
 	};
 
@@ -1358,6 +1384,36 @@
 	};
 };
 
+/* The pogo pins, through the FPGA on spi18 */
+&i2c8 {
+	clock-frequency = <400000>;
+
+	pinctrl-0 = <&qup_i2c8_default>;
+	pinctrl-1 = <&qup_i2c8_sleep>;
+	pinctrl-names = "default", "sleep";
+
+	status = "okay";
+
+	keyboard@2a {
+		compatible = "samsung,ef-dt860";
+		reg = <0x2a>;
+
+		interrupts-extended = <&tlmm 124 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 57 GPIO_ACTIVE_LOW>;
+
+		vdd-supply = <&pogo_vdd>;
+
+		pinctrl-0 = <&pogo_int_n>, <&pogo_fpga_reset_n>;
+		pinctrl-names = "default";
+
+		extcon = <&muic>;
+		fpga-mgr = <&pogo_fpga>;
+		firmware-name = "fpga/pogo_gts5l.fw";
+
+		wakeup-source;
+	};
+};
+
 /* The USB-C redriver, on the SuperSpeed and DisplayPort AUX lines */
 &i2c10 {
 	clock-frequency = <400000>;
@@ -1887,6 +1943,38 @@
 	};
 };
 
+&spi18 {
+	/*
+	 * The FPGA has to come out of reset with the chip select low, which the
+	 * controller's own chip select can't do: that follows its transfers
+	 */
+	cs-gpios = <&tlmm 26 GPIO_ACTIVE_LOW>;
+
+	pinctrl-0 = <&pogo_fpga_spi_default>;
+	pinctrl-1 = <&pogo_fpga_spi_sleep>;
+	pinctrl-names = "default", "sleep";
+
+	status = "okay";
+
+	/*
+	 * A Lattice iCE5LP1K (iCE40 Ultra), which passes i2c8 and the
+	 * keyboard cover's interrupt on over the pogo pins
+	 */
+	pogo_fpga: fpga@0 {
+		compatible = "lattice,ice40-fpga-mgr";
+		reg = <0>;
+		spi-max-frequency = <12000000>;
+
+		cdone-gpios = <&tlmm 108 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 58 GPIO_ACTIVE_LOW>;
+
+		vcc-supply = <&pogo_fpga_vcc>;
+
+		pinctrl-0 = <&pogo_fpga_cdone>, <&pogo_fpga_creset_n>;
+		pinctrl-names = "default";
+	};
+};
+
 &tlmm {
 	/*
 	 * GPIOs 0-3 are the secure fingerprint sensor's SPI bus (QUP SE0).
@@ -2083,7 +2171,6 @@
 		bias-disable;
 	};
 
-	/* Quinary MI2S, the codec's: SCK, SD0, WS, SD1 (the microphones) */
 	pen_flash_mode: pen-flash-mode-state {
 		pins = "gpio11";
 		function = "gpio";
@@ -2105,11 +2192,88 @@
 		bias-pull-up;
 	};
 
+	pogo_fpga_cdone: pogo-fpga-cdone-state {
+		pins = "gpio108";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	pogo_fpga_creset_n: pogo-fpga-creset-n-state {
+		pins = "gpio58";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	pogo_fpga_reset_n: pogo-fpga-reset-n-state {
+		pins = "gpio57";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	pogo_fpga_spi_default: pogo-fpga-spi-default-state {
+		spi-pins {
+			pins = "gpio23", "gpio24", "gpio25";
+			function = "qup18";
+			drive-strength = <6>;
+			bias-disable;
+		};
+
+		cs-pins {
+			pins = "gpio26";
+			function = "gpio";
+			drive-strength = <6>;
+			bias-disable;
+			output-high;
+		};
+	};
+
+	/* Once configured, the FPGA drives these pins itself */
+	pogo_fpga_spi_sleep: pogo-fpga-spi-sleep-state {
+		pins = "gpio23", "gpio24", "gpio25", "gpio26";
+		function = "gpio";
+		drive-strength = <6>;
+		bias-disable;
+		output-disable;
+	};
+
+	pogo_fpga_vcc_en: pogo-fpga-vcc-en-state {
+		pins = "gpio98";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	pogo_int_n: pogo-int-n-state {
+		pins = "gpio124";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	pogo_vdd_en: pogo-vdd-en-state {
+		pins = "gpio65";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	/* Quinary MI2S, the codec's: SCK, SD0, WS, SD1 (the microphones) */
 	quin_mi2s_active: quin-mi2s-active-state {
 		pins = "gpio149", "gpio150", "gpio151", "gpio152";
 		function = "spkr_i2s";
 		drive-strength = <8>;
 		bias-disable;
+	};
+
+	qup_i2c8_sleep: qup-i2c8-sleep-state {
+		pins = "gpio88", "gpio89";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-disable;
 	};
 
 	/*

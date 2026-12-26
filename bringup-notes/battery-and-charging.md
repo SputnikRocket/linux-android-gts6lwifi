@@ -253,3 +253,10 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   At shutdown, the USB drivers' last changes could have the charger's settings
   updated over a bus that was closed already: a failed transfer, and a
   warning.
+
+- 2026-12-26 `e547bb72b` **extcon: sm5705: Fast charge with the keyboard cover attached too**
+  While a dedicated charger doesn't answer AFC, the driver resets D+ for it to
+  try again, as long as the MUIC's device type says that it is a charger. With
+  the keyboard cover's resistor on the ID pin, the MUIC doesn't set the device
+  type, so the driver gave up after the first try. Go by the charger type that
+  BC1.2's detection found then, as Samsung's driver does.

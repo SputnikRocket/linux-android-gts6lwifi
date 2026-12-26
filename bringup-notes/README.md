@@ -14,13 +14,13 @@ each. Commits that only edit the documentation are left out.
 | [Cameras](cameras.md) | 13 |
 | [Audio](audio.md) | 34 |
 | [USB-C and DisplayPort](usb-c-and-displayport.md) | 71 |
-| [Battery and charging](battery-and-charging.md) | 42 |
+| [Battery and charging](battery-and-charging.md) | 43 |
 | [Wi-Fi](wifi.md) | 31 |
 | [Bluetooth](bluetooth.md) | 10 |
 | [Remote processors](remote-processors.md) | 7 |
 | [Sensors](sensors.md) | 3 |
 | [Vibrator](vibrator.md) | 4 |
-| [Keys and cover](keys-and-cover.md) | 3 |
+| [Keys and cover](keys-and-cover.md) | 13 |
 | [Storage](storage.md) | 13 |
 | [Power and thermal](power-and-thermal.md) | 7 |
 | [Platform](platform.md) | 12 |

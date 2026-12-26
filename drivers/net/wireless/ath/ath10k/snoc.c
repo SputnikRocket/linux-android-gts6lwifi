@@ -1493,7 +1493,8 @@ static void ath10k_msa_dump_memory(struct ath10k *ar,
 	}
 }
 
-void ath10k_snoc_fw_crashed_dump(struct ath10k *ar)
+/* The MSA memory can only be read once the firmware has given it back. */
+void ath10k_snoc_fw_crashed_dump(struct ath10k *ar, bool dump_msa)
 {
 	struct ath10k_fw_crash_data *crash_data;
 	char guid[UUID_STRING_LEN + 1];
@@ -1513,7 +1514,8 @@ void ath10k_snoc_fw_crashed_dump(struct ath10k *ar)
 
 	ath10k_err(ar, "firmware crashed! (guid %s)\n", guid);
 	ath10k_print_driver_info(ar);
-	ath10k_msa_dump_memory(ar, crash_data);
+	if (dump_msa)
+		ath10k_msa_dump_memory(ar, crash_data);
 	mutex_unlock(&ar->dump_mutex);
 }
 

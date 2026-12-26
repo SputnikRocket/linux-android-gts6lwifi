@@ -650,6 +650,45 @@ out:
 	return ret;
 }
 
+/*
+ * With this, the firmware reports an assert, and then initializes itself
+ * again, instead of having its protection domain restarted.
+ */
+static void ath10k_qmi_enable_rejuvenate(struct ath10k_qmi *qmi)
+{
+	struct wlfw_dynamic_feature_mask_resp_msg_v01 resp = {};
+	struct wlfw_dynamic_feature_mask_req_msg_v01 req = {};
+	struct ath10k *ar = qmi->ar;
+	struct qmi_txn txn;
+	int ret;
+
+	req.mask_valid = 1;
+	req.mask = QMI_WLFW_FW_REJUVENATE_V01;
+
+	ret = qmi_txn_init(&qmi->qmi_hdl, &txn,
+			   wlfw_dynamic_feature_mask_resp_msg_v01_ei, &resp);
+	if (ret < 0)
+		return;
+
+	ret = qmi_send_request(&qmi->qmi_hdl, NULL, &txn,
+			       QMI_WLFW_DYNAMIC_FEATURE_MASK_REQ_V01,
+			       WLFW_DYNAMIC_FEATURE_MASK_REQ_MSG_V01_MAX_MSG_LEN,
+			       wlfw_dynamic_feature_mask_req_msg_v01_ei, &req);
+	if (ret < 0) {
+		qmi_txn_cancel(&txn);
+		ath10k_err(ar, "failed to send feature mask request: %d\n", ret);
+		return;
+	}
+
+	ret = qmi_txn_wait(&txn, ATH10K_QMI_TIMEOUT * HZ);
+	if (ret < 0)
+		return;
+
+	/* not all firmware has it */
+	ath10k_dbg(ar, ATH10K_DBG_QMI, "qmi feature mask 0x%llx result %d\n",
+		   resp.curr_mask, resp.resp.result);
+}
+
 static int ath10k_qmi_host_cap_send_sync(struct ath10k_qmi *qmi)
 {
 	struct wlfw_host_cap_resp_msg_v01 resp = {};
@@ -763,6 +802,8 @@ ath10k_qmi_ind_register_send_sync_msg(struct ath10k_qmi *qmi)
 	req.fw_ready_enable = 1;
 	req.msa_ready_enable_valid = 1;
 	req.msa_ready_enable = 1;
+	req.rejuvenate_enable_valid = 1;
+	req.rejuvenate_enable = 1;
 
 	if (ar_snoc->xo_cal_supported) {
 		req.xo_cal_enable_valid = 1;
@@ -853,6 +894,8 @@ static void ath10k_qmi_event_server_arrive(struct ath10k_qmi *qmi)
 	if (ret)
 		goto err_setup_msa;
 
+	ath10k_qmi_enable_rejuvenate(qmi);
+
 	return;
 
 err_setup_msa:
@@ -909,7 +952,7 @@ static void ath10k_qmi_event_server_exit(struct ath10k_qmi *qmi)
 	ath10k_core_free_board_files(ar);
 	if (!test_bit(ATH10K_SNOC_FLAG_UNREGISTERING, &ar_snoc->flags) &&
 	    !test_bit(ATH10K_SNOC_FLAG_MODEM_STOPPED, &ar_snoc->flags))
-		ath10k_snoc_fw_crashed_dump(ar);
+		ath10k_snoc_fw_crashed_dump(ar, true);
 
 	ath10k_snoc_fw_indication(ar, ATH10K_QMI_EVENT_FW_DOWN_IND);
 	ath10k_dbg(ar, ATH10K_DBG_QMI, "wifi fw qmi service disconnected\n");
@@ -931,6 +974,55 @@ static void ath10k_qmi_event_msa_ready(struct ath10k_qmi *qmi)
 
 out:
 	return;
+}
+
+static int ath10k_qmi_rejuvenate_ack_send_sync_msg(struct ath10k_qmi *qmi)
+{
+	struct wlfw_rejuvenate_ack_resp_msg_v01 resp = {};
+	struct wlfw_rejuvenate_ack_req_msg_v01 req = {};
+	struct ath10k *ar = qmi->ar;
+	struct qmi_txn txn;
+	int ret;
+
+	ret = qmi_txn_init(&qmi->qmi_hdl, &txn,
+			   wlfw_rejuvenate_ack_resp_msg_v01_ei, &resp);
+	if (ret < 0)
+		return ret;
+
+	ret = qmi_send_request(&qmi->qmi_hdl, NULL, &txn,
+			       QMI_WLFW_REJUVENATE_ACK_REQ_V01,
+			       WLFW_REJUVENATE_ACK_REQ_MSG_V01_MAX_MSG_LEN,
+			       wlfw_rejuvenate_ack_req_msg_v01_ei, &req);
+	if (ret < 0) {
+		qmi_txn_cancel(&txn);
+		ath10k_err(ar, "failed to send rejuvenate ack request: %d\n", ret);
+		return ret;
+	}
+
+	ret = qmi_txn_wait(&txn, ATH10K_QMI_TIMEOUT * HZ);
+	if (ret < 0)
+		return ret;
+
+	if (resp.resp.result != QMI_RESULT_SUCCESS_V01) {
+		ath10k_err(ar, "rejuvenate ack request rejected: %d\n", resp.resp.error);
+		return -EINVAL;
+	}
+
+	ath10k_dbg(ar, ATH10K_DBG_QMI, "qmi rejuvenate ack request completed\n");
+	return 0;
+}
+
+/*
+ * The firmware is about to initialize itself again, without its QMI service
+ * going away. It is up when it says that it is ready.
+ */
+static void ath10k_qmi_event_fw_rejuvenate_ind(struct ath10k_qmi *qmi)
+{
+	struct ath10k *ar = qmi->ar;
+
+	ath10k_snoc_fw_crashed_dump(ar, false);
+	ath10k_snoc_fw_indication(ar, ATH10K_QMI_EVENT_FW_DOWN_IND);
+	ath10k_qmi_rejuvenate_ack_send_sync_msg(qmi);
 }
 
 static int ath10k_qmi_event_fw_ready_ind(struct ath10k_qmi *qmi)
@@ -961,6 +1053,21 @@ static void ath10k_qmi_msa_ready_ind(struct qmi_handle *qmi_hdl,
 	ath10k_qmi_driver_event_post(qmi, ATH10K_QMI_EVENT_MSA_READY_IND, NULL);
 }
 
+static void ath10k_qmi_rejuvenate_ind(struct qmi_handle *qmi_hdl,
+				      struct sockaddr_qrtr *sq,
+				      struct qmi_txn *txn, const void *data)
+{
+	struct ath10k_qmi *qmi = container_of(qmi_hdl, struct ath10k_qmi, qmi_hdl);
+	const struct wlfw_rejuvenate_ind_msg_v01 *ind = data;
+
+	/* fields that the firmware left out are zero */
+	ath10k_err(qmi->ar, "firmware asserted in %s:%u (cause %u subsystem %u)\n",
+		   ind->function_name, ind->line_number,
+		   ind->cause_for_rejuvenation, ind->requesting_sub_system);
+
+	ath10k_qmi_driver_event_post(qmi, ATH10K_QMI_EVENT_FW_REJUVENATE_IND, NULL);
+}
+
 static const struct qmi_msg_handler qmi_msg_handler[] = {
 	{
 		.type = QMI_INDICATION,
@@ -975,6 +1082,13 @@ static const struct qmi_msg_handler qmi_msg_handler[] = {
 		.ei = wlfw_msa_ready_ind_msg_v01_ei,
 		.decoded_size = sizeof(struct wlfw_msa_ready_ind_msg_v01),
 		.fn = ath10k_qmi_msa_ready_ind,
+	},
+	{
+		.type = QMI_INDICATION,
+		.msg_id = QMI_WLFW_REJUVENATE_IND_V01,
+		.ei = wlfw_rejuvenate_ind_msg_v01_ei,
+		.decoded_size = sizeof(struct wlfw_rejuvenate_ind_msg_v01),
+		.fn = ath10k_qmi_rejuvenate_ind,
 	},
 	{}
 };
@@ -1064,6 +1178,9 @@ static void ath10k_qmi_driver_event_work(struct work_struct *work)
 				break;
 			}
 			ath10k_qmi_event_msa_ready(qmi);
+			break;
+		case ATH10K_QMI_EVENT_FW_REJUVENATE_IND:
+			ath10k_qmi_event_fw_rejuvenate_ind(qmi);
 			break;
 		default:
 			ath10k_warn(ar, "invalid event type: %d", event->type);

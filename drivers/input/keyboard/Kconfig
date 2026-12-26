@@ -532,6 +532,18 @@ config KEYBOARD_SAMSUNG
 	  To compile this driver as a module, choose M here: the
 	  module will be called samsung-keypad.
 
+config KEYBOARD_SAMSUNG_EF_DT860
+	tristate "Samsung EF-DT860 keyboard cover"
+	depends on I2C && OF
+	depends on EXTCON && FPGA
+	select INPUT_MATRIXKMAP
+	help
+	  Say Y here if you want to use the keyboard cover of the Samsung
+	  Galaxy Tab S6, with its touchpad.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called samsung-ef-dt860.
+
 config KEYBOARD_GOLDFISH_EVENTS
 	depends on GOLDFISH || COMPILE_TEST
 	tristate "Generic Input Event device for Goldfish"

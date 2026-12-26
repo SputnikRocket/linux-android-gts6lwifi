@@ -8,30 +8,72 @@
  *	Copyright (C) 2012, Samsung Electronics Co. Ltd.
  */
 
+#include <linux/bits.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/input/touchscreen.h>
 #include <linux/interrupt.h>
+#include <linux/jiffies.h>
 #include <linux/lockdep.h>
+#include <linux/minmax.h>
 #include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
+
+#include <drm/drm_panel.h>
 
 /* Some chips have flaky firmware that requires many retries before responding. */
 #define CMD_QUERY_RETRIES	8
 
 /* Message length */
-#define CMD_QUERY_NUM_MAX	9
-#define MSG_COORD_NUM_MAX	12
+#define CMD_QUERY_POS_MAX	16
+#define CMD_QUERY_NUM_MAX	15
+#define MSG_COORD_NUM_MAX	17
 
 /* Commands */
 #define CMD_QUERY		0x2a
+#define CMD_SURVEY_EXIT		0x2d	/* scan for the pen on the screen */
+#define CMD_SURVEY_SLOT		0x3b	/* sense the pen in its slot only */
 
+/* The controller takes this long to go into the survey mode */
+#define SURVEY_DELAY_MS		300
+
+/* How long to leave the controller without power to reset it */
+#define RESET_OFF_MS		100
+
+/* Message types, where messages have one */
+#define MSG_TYPE_MASK		GENMASK(3, 0)
+#define MSG_TYPE_COORD		1
+
+/* The pressure in messages that have a type: the bits above it aren't part of it */
+#define MSG_TYPED_PRESSURE_MASK	GENMASK(11, 0)
+
+/*
+ * @cmd_query_pos: where the answer to a query starts. If not 0, it follows the
+ *		   coordinates in what the controller sends, without a command.
+ * @msg_typed: messages say what they are in their first byte's lower half
+ * @has_tilt: the query has the tilt's range, and messages have the tilt
+ * @has_survey: has a survey mode, in which it only senses the pen in its slot
+ */
 struct wacom_w9000_variant {
+	const u8 cmd_query_pos;
 	const u8 cmd_query_num;
 	const u8 msg_coord_num;
+	const bool msg_typed;
+	const bool has_tilt;
+	const bool has_survey;
 	const char *name;
+};
+
+enum wacom_w9000_mode {
+	WACOM_W9000_OFF,
+	/* Powered, sensing the pen in its slot only */
+	WACOM_W9000_SURVEY,
+	/* Scanning for the pen on the screen */
+	WACOM_W9000_SCAN,
 };
 
 struct wacom_w9000_data {
@@ -42,16 +84,44 @@ struct wacom_w9000_data {
 
 	struct touchscreen_properties prop;
 	u16 max_pressure;
+	u8 max_tilt_x;
+	u8 max_tilt_y;
 
 	struct regulator *regulator;
 
 	struct gpio_desc *flash_mode_gpio;
 	struct gpio_desc *reset_gpio;
+	struct gpio_desc *pen_inserted_gpio;
 
 	unsigned int irq;
+	unsigned int pen_inserted_irq;
 
 	bool pen_proximity;
+
+	struct drm_panel_follower panel_follower;
+	struct work_struct update_work;
+
+	/* The panel is on, or not followed */
+	bool panel_on;
+	enum wacom_w9000_mode mode;
+	/* When the controller is in the survey mode it was sent to, in jiffies */
+	unsigned long survey_time;
+	/* The controller stopped answering */
+	bool reset_pending;
+	/* Left as it is, whatever the panel and the input device do */
+	bool suspended;
 };
+
+static int wacom_w9000_recv(struct i2c_client *client, u8 len, u8 *data)
+{
+	int res;
+
+	res = i2c_master_recv(client, data, len);
+	if (res != len)
+		return res < 0 ? res : -EIO;
+
+	return 0;
+}
 
 static int wacom_w9000_read(struct i2c_client *client, u8 command, u8 len, u8 *data)
 {
@@ -83,16 +153,22 @@ static int wacom_w9000_read(struct i2c_client *client, u8 command, u8 len, u8 *d
 
 static int wacom_w9000_query(struct wacom_w9000_data *wacom_data)
 {
+	const struct wacom_w9000_variant *variant = wacom_data->variant;
 	struct i2c_client *client = wacom_data->client;
 	struct device *dev = &wacom_data->client->dev;
-	u8 data[CMD_QUERY_NUM_MAX];
+	u8 buf[CMD_QUERY_POS_MAX + CMD_QUERY_NUM_MAX];
+	u8 *data = buf + variant->cmd_query_pos;
 	int retry;
 	int error;
 
 	for (retry = 0; retry < CMD_QUERY_RETRIES; retry++) {
-		error = wacom_w9000_read(client, CMD_QUERY,
-					 wacom_data->variant->cmd_query_num,
-					 data);
+		if (variant->cmd_query_pos)
+			error = wacom_w9000_recv(client,
+						 variant->cmd_query_pos +
+						 variant->cmd_query_num, buf);
+		else
+			error = wacom_w9000_read(client, CMD_QUERY,
+						 variant->cmd_query_num, data);
 		if (!error && data[0] == 0x0f)
 			break;
 	}
@@ -103,13 +179,16 @@ static int wacom_w9000_query(struct wacom_w9000_data *wacom_data)
 	if (data[0] != 0x0f)
 		return -EIO;
 
-	dev_dbg(dev, "query: %*ph, %d\n",
-		wacom_data->variant->cmd_query_num, data, retry);
+	dev_dbg(dev, "query: %*ph, %d\n", variant->cmd_query_num, data, retry);
 
 	wacom_data->prop.max_x = get_unaligned_be16(&data[1]);
 	wacom_data->prop.max_y = get_unaligned_be16(&data[3]);
 	wacom_data->max_pressure = get_unaligned_be16(&data[5]);
 	wacom_data->fw_version = get_unaligned_be16(&data[7]);
+	if (variant->has_tilt) {
+		wacom_data->max_tilt_x = data[11];
+		wacom_data->max_tilt_y = data[12];
+	}
 
 	dev_dbg(dev, "max_x:%d, max_y:%d, max_pressure:%d, fw:%#x\n",
 		wacom_data->prop.max_x, wacom_data->prop.max_y,
@@ -118,6 +197,57 @@ static int wacom_w9000_query(struct wacom_w9000_data *wacom_data)
 	return 0;
 }
 
+static void wacom_w9000_release_pen(struct wacom_w9000_data *wacom_data)
+{
+	if (!wacom_data->pen_proximity)
+		return;
+
+	input_report_abs(wacom_data->input_dev, ABS_PRESSURE, 0);
+
+	if (wacom_data->variant->msg_coord_num > 7)
+		input_report_abs(wacom_data->input_dev, ABS_DISTANCE, 255);
+
+	input_report_key(wacom_data->input_dev, BTN_STYLUS, 0);
+	input_report_key(wacom_data->input_dev, BTN_TOUCH, 0);
+	input_report_key(wacom_data->input_dev, BTN_TOOL_PEN, 0);
+	input_report_key(wacom_data->input_dev, BTN_TOOL_RUBBER, 0);
+	input_sync(wacom_data->input_dev);
+
+	wacom_data->pen_proximity = false;
+}
+
+static void wacom_w9000_report_pen_inserted(struct wacom_w9000_data *wacom_data)
+{
+	int inserted = gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio);
+
+	if (inserted < 0) {
+		dev_err_ratelimited(&wacom_data->client->dev,
+				    "Failed to read the pen-inserted gpio: %d\n", inserted);
+		return;
+	}
+
+	input_report_switch(wacom_data->input_dev, SW_PEN_INSERTED, inserted);
+	input_sync(wacom_data->input_dev);
+}
+
+static void wacom_w9000_enable_irqs(struct wacom_w9000_data *wacom_data)
+{
+	enable_irq(wacom_data->irq);
+	if (wacom_data->pen_inserted_gpio) {
+		enable_irq(wacom_data->pen_inserted_irq);
+		/* It may have changed meanwhile */
+		wacom_w9000_report_pen_inserted(wacom_data);
+	}
+}
+
+static void wacom_w9000_disable_irqs(struct wacom_w9000_data *wacom_data)
+{
+	disable_irq(wacom_data->irq);
+	if (wacom_data->pen_inserted_gpio)
+		disable_irq(wacom_data->pen_inserted_irq);
+}
+
+/* Once powered, the controller scans */
 static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 {
 	int error;
@@ -133,20 +263,185 @@ static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 	msleep(200);
 
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 0);
-	enable_irq(wacom_data->irq);
+	wacom_data->mode = WACOM_W9000_SCAN;
+	wacom_w9000_enable_irqs(wacom_data);
 
 	return 0;
 }
 
-static int wacom_w9000_power_off(struct wacom_w9000_data *wacom_data)
+static void wacom_w9000_power_off(struct wacom_w9000_data *wacom_data)
 {
 	lockdep_assert_held(&wacom_data->input_dev->mutex);
 
-	disable_irq(wacom_data->irq);
+	wacom_w9000_disable_irqs(wacom_data);
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 1);
 	regulator_disable(wacom_data->regulator);
+	wacom_data->mode = WACOM_W9000_OFF;
+
+	wacom_w9000_release_pen(wacom_data);
+}
+
+/* Switch between the survey and the scan mode, with the controller powered */
+static int wacom_w9000_set_survey(struct wacom_w9000_data *wacom_data, bool survey)
+{
+	struct i2c_client *client = wacom_data->client;
+	u8 command = survey ? CMD_SURVEY_SLOT : CMD_SURVEY_EXIT;
+	unsigned long now = jiffies;
+	int res;
+
+	/* Not while it still goes into the survey mode */
+	if (wacom_data->mode == WACOM_W9000_SURVEY &&
+	    time_before(now, wacom_data->survey_time))
+		msleep(jiffies_to_msecs(wacom_data->survey_time - now));
+
+	disable_irq(wacom_data->irq);
+
+	res = i2c_master_send(client, &command, sizeof(command));
+	if (res == sizeof(command)) {
+		if (survey) {
+			wacom_data->mode = WACOM_W9000_SURVEY;
+			wacom_data->survey_time = jiffies + msecs_to_jiffies(SURVEY_DELAY_MS);
+			wacom_w9000_release_pen(wacom_data);
+		} else {
+			wacom_data->mode = WACOM_W9000_SCAN;
+		}
+	}
+
+	enable_irq(wacom_data->irq);
+
+	if (res != sizeof(command)) {
+		dev_err(&client->dev, "Failed to %s the survey mode: %d\n",
+			survey ? "enter" : "leave", res);
+		return res < 0 ? res : -EIO;
+	}
 
 	return 0;
+}
+
+/* On failure, the controller is left off */
+static int wacom_w9000_set_mode(struct wacom_w9000_data *wacom_data,
+				enum wacom_w9000_mode mode)
+{
+	bool survey = mode == WACOM_W9000_SURVEY;
+	bool was_off = wacom_data->mode == WACOM_W9000_OFF;
+	int error;
+
+	if (mode == wacom_data->mode)
+		return 0;
+
+	if (mode == WACOM_W9000_OFF) {
+		wacom_w9000_power_off(wacom_data);
+		return 0;
+	}
+
+	if (!was_off) {
+		error = wacom_w9000_set_survey(wacom_data, survey);
+		if (!error)
+			return 0;
+
+		/* Try again with the controller reset */
+		wacom_w9000_power_off(wacom_data);
+		msleep(RESET_OFF_MS);
+	}
+
+	error = wacom_w9000_power_on(wacom_data);
+	if (error)
+		return error;
+
+	if (survey) {
+		error = wacom_w9000_set_survey(wacom_data, true);
+		if (error)
+			wacom_w9000_power_off(wacom_data);
+	}
+
+	return error;
+}
+
+/* Bring the controller to the mode it should be in */
+static int wacom_w9000_update(struct wacom_w9000_data *wacom_data, bool open)
+{
+	enum wacom_w9000_mode mode;
+
+	lockdep_assert_held(&wacom_data->input_dev->mutex);
+
+	/* Brought up to date on resume */
+	if (wacom_data->suspended)
+		return 0;
+
+	if (READ_ONCE(wacom_data->reset_pending)) {
+		if (wacom_data->mode != WACOM_W9000_OFF) {
+			wacom_w9000_power_off(wacom_data);
+			msleep(RESET_OFF_MS);
+		}
+		wacom_data->reset_pending = false;
+	}
+
+	if (open && READ_ONCE(wacom_data->panel_on))
+		mode = WACOM_W9000_SCAN;
+	else if (wacom_data->pen_inserted_gpio)
+		mode = WACOM_W9000_SURVEY;
+	else
+		mode = WACOM_W9000_OFF;
+
+	return wacom_w9000_set_mode(wacom_data, mode);
+}
+
+static void wacom_w9000_update_work(struct work_struct *work)
+{
+	struct wacom_w9000_data *wacom_data =
+		container_of(work, struct wacom_w9000_data, update_work);
+
+	guard(mutex)(&wacom_data->input_dev->mutex);
+
+	wacom_w9000_update(wacom_data, input_device_enabled(wacom_data->input_dev));
+}
+
+/*
+ * The panel's power changes from within a display update: the controller
+ * takes too long to start to hold that up, so leave it to a work item.
+ */
+static int wacom_w9000_panel_prepared(struct drm_panel_follower *follower)
+{
+	struct wacom_w9000_data *wacom_data =
+		container_of(follower, struct wacom_w9000_data, panel_follower);
+
+	WRITE_ONCE(wacom_data->panel_on, true);
+	schedule_work(&wacom_data->update_work);
+
+	return 0;
+}
+
+static int wacom_w9000_panel_unpreparing(struct drm_panel_follower *follower)
+{
+	struct wacom_w9000_data *wacom_data =
+		container_of(follower, struct wacom_w9000_data, panel_follower);
+
+	WRITE_ONCE(wacom_data->panel_on, false);
+	schedule_work(&wacom_data->update_work);
+
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs wacom_w9000_panel_follower_funcs = {
+	.panel_prepared = wacom_w9000_panel_prepared,
+	.panel_unpreparing = wacom_w9000_panel_unpreparing,
+};
+
+/* The tilt, in degrees, turned the way the coordinates are */
+static void wacom_w9000_report_tilt(struct wacom_w9000_data *wacom_data,
+				    int tilt_x, int tilt_y)
+{
+	const struct touchscreen_properties *prop = &wacom_data->prop;
+
+	if (prop->invert_x)
+		tilt_x = -tilt_x;
+	if (prop->invert_y)
+		tilt_y = -tilt_y;
+	if (prop->swap_x_y)
+		swap(tilt_x, tilt_y);
+
+	input_report_abs(wacom_data->input_dev, ABS_TILT_X, tilt_x);
+	input_report_abs(wacom_data->input_dev, ABS_TILT_Y, tilt_y);
 }
 
 static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
@@ -159,15 +454,28 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 	u8 distance = 0;
 	int error;
 
-	error = i2c_master_recv(client, data, wacom_data->variant->msg_coord_num);
-	if (error != wacom_data->variant->msg_coord_num) {
-		if (error >= 0)
-			error = -EIO;
+	error = wacom_w9000_recv(client, wacom_data->variant->msg_coord_num, data);
+	if (error) {
 		dev_err_ratelimited(dev, "%s: i2c receive failed (%d)\n", __func__, error);
+
+		/* As Samsung's driver does for this generation */
+		if (wacom_data->variant->has_survey) {
+			WRITE_ONCE(wacom_data->reset_pending, true);
+			schedule_work(&wacom_data->update_work);
+		}
 		return;
 	}
 
 	dev_dbg(dev, "data: %*ph\n", wacom_data->variant->msg_coord_num, data);
+
+	/* The others are notices and replies to commands */
+	if (wacom_data->variant->msg_typed &&
+	    (data[0] & MSG_TYPE_MASK) != MSG_TYPE_COORD)
+		return;
+
+	/* A message from before the survey mode */
+	if (wacom_data->mode != WACOM_W9000_SCAN)
+		return;
 
 	if (data[0] & BIT(7)) {
 		wacom_data->pen_proximity = true;
@@ -179,6 +487,8 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 		x = get_unaligned_be16(&data[1]);
 		y = get_unaligned_be16(&data[3]);
 		pressure = get_unaligned_be16(&data[5]);
+		if (wacom_data->variant->msg_typed)
+			pressure &= MSG_TYPED_PRESSURE_MASK;
 
 		if (wacom_data->variant->msg_coord_num > 7)
 			distance = data[7];
@@ -199,24 +509,16 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 		if (wacom_data->variant->msg_coord_num > 7)
 			input_report_abs(wacom_data->input_dev, ABS_DISTANCE, distance);
 
+		if (wacom_data->variant->has_tilt)
+			wacom_w9000_report_tilt(wacom_data, (s8)data[8], (s8)data[9]);
+
 		input_report_key(wacom_data->input_dev, BTN_STYLUS, side_button);
 		input_report_key(wacom_data->input_dev, BTN_TOUCH, touch);
 		input_report_key(wacom_data->input_dev, BTN_TOOL_PEN, !rubber);
 		input_report_key(wacom_data->input_dev, BTN_TOOL_RUBBER, rubber);
 		input_sync(wacom_data->input_dev);
-	} else if (wacom_data->pen_proximity) {
-		input_report_abs(wacom_data->input_dev, ABS_PRESSURE, 0);
-
-		if (wacom_data->variant->msg_coord_num > 7)
-			input_report_abs(wacom_data->input_dev, ABS_DISTANCE, 255);
-
-		input_report_key(wacom_data->input_dev, BTN_STYLUS, 0);
-		input_report_key(wacom_data->input_dev, BTN_TOUCH, 0);
-		input_report_key(wacom_data->input_dev, BTN_TOOL_PEN, 0);
-		input_report_key(wacom_data->input_dev, BTN_TOOL_RUBBER, 0);
-		input_sync(wacom_data->input_dev);
-
-		wacom_data->pen_proximity = false;
+	} else {
+		wacom_w9000_release_pen(wacom_data);
 	}
 }
 
@@ -229,18 +531,38 @@ static irqreturn_t wacom_w9000_interrupt(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+static irqreturn_t wacom_w9000_pen_inserted_interrupt(int irq, void *dev_id)
+{
+	struct wacom_w9000_data *wacom_data = dev_id;
+
+	wacom_w9000_report_pen_inserted(wacom_data);
+
+	return IRQ_HANDLED;
+}
+
 static int wacom_w9000_open(struct input_dev *dev)
 {
 	struct wacom_w9000_data *wacom_data = input_get_drvdata(dev);
 
-	return wacom_w9000_power_on(wacom_data);
+	return wacom_w9000_update(wacom_data, true);
 }
 
 static void wacom_w9000_close(struct input_dev *dev)
 {
 	struct wacom_w9000_data *wacom_data = input_get_drvdata(dev);
 
-	wacom_w9000_power_off(wacom_data);
+	wacom_w9000_update(wacom_data, false);
+}
+
+/* Off for good: before the driver goes, and at shutdown */
+static void wacom_w9000_teardown(void *_wacom_data)
+{
+	struct wacom_w9000_data *wacom_data = _wacom_data;
+
+	guard(mutex)(&wacom_data->input_dev->mutex);
+
+	wacom_data->suspended = true;
+	wacom_w9000_set_mode(wacom_data, WACOM_W9000_OFF);
 }
 
 static int wacom_w9000_probe(struct i2c_client *client)
@@ -266,15 +588,17 @@ static int wacom_w9000_probe(struct i2c_client *client)
 		return -EINVAL;
 	}
 
-	if (wacom_data->variant->cmd_query_num > CMD_QUERY_NUM_MAX ||
+	if (wacom_data->variant->cmd_query_pos > CMD_QUERY_POS_MAX ||
+	    wacom_data->variant->cmd_query_num > CMD_QUERY_NUM_MAX ||
 	    wacom_data->variant->msg_coord_num > MSG_COORD_NUM_MAX) {
 		dev_err(dev, "Length of message for %s exceeds the maximum\n",
 			wacom_data->variant->name);
 		return -EINVAL;
 	}
 
-	if (wacom_data->variant->msg_coord_num < 7) {
-		dev_err(dev, "Length of coordinates message for %s too short\n",
+	if (wacom_data->variant->msg_coord_num < (wacom_data->variant->has_tilt ? 10 : 7) ||
+	    (wacom_data->variant->has_tilt && wacom_data->variant->cmd_query_num < 13)) {
+		dev_err(dev, "Length of message for %s too short\n",
 			wacom_data->variant->name);
 		return -EINVAL;
 	}
@@ -298,6 +622,14 @@ static int wacom_w9000_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(wacom_data->reset_gpio),
 				     "Failed to get reset gpio\n");
 
+	if (wacom_data->variant->has_survey) {
+		wacom_data->pen_inserted_gpio =
+			devm_gpiod_get_optional(dev, "pen-inserted", GPIOD_IN);
+		if (IS_ERR(wacom_data->pen_inserted_gpio))
+			return dev_err_probe(dev, PTR_ERR(wacom_data->pen_inserted_gpio),
+					     "Failed to get pen-inserted gpio\n");
+	}
+
 	error = regulator_enable(wacom_data->regulator);
 	if (error)
 		return dev_err_probe(dev, error, "Failed to enable regulators\n");
@@ -314,11 +646,6 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	if (error)
 		return dev_err_probe(dev, error, "Failed to query\n");
 
-	error = devm_request_threaded_irq(dev, wacom_data->irq, NULL, wacom_w9000_interrupt,
-					  IRQF_ONESHOT | IRQF_NO_AUTOEN, client->name, wacom_data);
-	if (error)
-		return dev_err_probe(dev, error, "Failed to register interrupt\n");
-
 	input_dev = devm_input_allocate_device(dev);
 	if (!input_dev)
 		return -ENOMEM;
@@ -326,12 +653,48 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	wacom_data->input_dev = input_dev;
 	input_set_drvdata(input_dev, wacom_data);
 
+	error = devm_work_autocancel(dev, &wacom_data->update_work, wacom_w9000_update_work);
+	if (error)
+		return error;
+
+	error = devm_request_threaded_irq(dev, wacom_data->irq, NULL, wacom_w9000_interrupt,
+					  IRQF_ONESHOT | IRQF_NO_AUTOEN, client->name, wacom_data);
+	if (error)
+		return dev_err_probe(dev, error, "Failed to register interrupt\n");
+
+	if (wacom_data->pen_inserted_gpio) {
+		error = gpiod_to_irq(wacom_data->pen_inserted_gpio);
+		if (error < 0)
+			return dev_err_probe(dev, error, "Failed to get pen-inserted interrupt\n");
+
+		wacom_data->pen_inserted_irq = error;
+		error = devm_request_threaded_irq(dev, wacom_data->pen_inserted_irq, NULL,
+						  wacom_w9000_pen_inserted_interrupt,
+						  IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING |
+						  IRQF_ONESHOT | IRQF_NO_AUTOEN,
+						  "wacom_w9000_pen_inserted", wacom_data);
+		if (error)
+			return dev_err_probe(dev, error,
+					     "Failed to register pen-inserted interrupt\n");
+
+		input_set_capability(input_dev, EV_SW, SW_PEN_INSERTED);
+	}
+
+	error = devm_add_action_or_reset(dev, wacom_w9000_teardown, wacom_data);
+	if (error)
+		return error;
+
+	/* Off until the panel says it is on, if there is one to follow */
+	wacom_data->panel_on = !drm_is_panel_follower(dev);
+
 	input_dev->name = wacom_data->variant->name;
 	input_dev->id.bustype = BUS_I2C;
 	input_dev->id.vendor = 0x56a;
 	input_dev->id.version = wacom_data->fw_version;
 	input_dev->open = wacom_w9000_open;
 	input_dev->close = wacom_w9000_close;
+
+	__set_bit(INPUT_PROP_DIRECT, input_dev->propbit);
 
 	input_set_capability(input_dev, EV_KEY, BTN_TOUCH);
 	input_set_capability(input_dev, EV_KEY, BTN_TOOL_PEN);
@@ -346,6 +709,19 @@ static int wacom_w9000_probe(struct i2c_client *client)
 		input_set_abs_params(input_dev, ABS_DISTANCE, 0, 255, 0, 0);
 
 	touchscreen_parse_properties(input_dev, false, &wacom_data->prop);
+
+	if (wacom_data->variant->has_tilt) {
+		if (wacom_data->prop.swap_x_y)
+			swap(wacom_data->max_tilt_x, wacom_data->max_tilt_y);
+
+		input_set_abs_params(input_dev, ABS_TILT_X, -wacom_data->max_tilt_x,
+				     wacom_data->max_tilt_x, 0, 0);
+		input_set_abs_params(input_dev, ABS_TILT_Y, -wacom_data->max_tilt_y,
+				     wacom_data->max_tilt_y, 0, 0);
+		/* Units per radian */
+		input_abs_set_res(input_dev, ABS_TILT_X, 57);
+		input_abs_set_res(input_dev, ABS_TILT_Y, 57);
+	}
 
 	dev_info(dev, "%s size X%uY%u\n", wacom_data->variant->name,
 		 wacom_data->prop.max_x, wacom_data->prop.max_y);
@@ -363,9 +739,29 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	if (error)
 		return dev_err_probe(dev, error, "Failed to register input device\n");
 
+	if (drm_is_panel_follower(dev)) {
+		wacom_data->panel_follower.funcs = &wacom_w9000_panel_follower_funcs;
+		error = devm_drm_panel_add_follower(dev, &wacom_data->panel_follower);
+		if (error)
+			return dev_err_probe(dev, error, "Failed to follow the panel\n");
+	}
+
+	/* The pen's slot is watched whether the input device is open or not */
+	if (wacom_data->pen_inserted_gpio)
+		schedule_work(&wacom_data->update_work);
+
 	return 0;
 }
 
+static void wacom_w9000_shutdown(struct i2c_client *client)
+{
+	wacom_w9000_teardown(i2c_get_clientdata(client));
+}
+
+/*
+ * With a slot for the pen, the controller stays in the survey mode, but
+ * doesn't wake the system: a pen put in or taken out shows on resume.
+ */
 static int wacom_w9000_suspend(struct device *dev)
 {
 	struct i2c_client *client = to_i2c_client(dev);
@@ -373,8 +769,12 @@ static int wacom_w9000_suspend(struct device *dev)
 
 	guard(mutex)(&wacom_data->input_dev->mutex);
 
-	if (input_device_enabled(wacom_data->input_dev))
-		return wacom_w9000_power_off(wacom_data);
+	/* Not a reason to stay awake: on failure, the controller is off */
+	wacom_w9000_update(wacom_data, false);
+
+	wacom_data->suspended = true;
+	if (wacom_data->mode != WACOM_W9000_OFF)
+		wacom_w9000_disable_irqs(wacom_data);
 
 	return 0;
 }
@@ -386,10 +786,11 @@ static int wacom_w9000_resume(struct device *dev)
 
 	guard(mutex)(&wacom_data->input_dev->mutex);
 
-	if (input_device_enabled(wacom_data->input_dev))
-		return wacom_w9000_power_on(wacom_data);
+	wacom_data->suspended = false;
+	if (wacom_data->mode != WACOM_W9000_OFF)
+		wacom_w9000_enable_irqs(wacom_data);
 
-	return 0;
+	return wacom_w9000_update(wacom_data, input_device_enabled(wacom_data->input_dev));
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(wacom_w9000_pm, wacom_w9000_suspend, wacom_w9000_resume);
@@ -412,10 +813,25 @@ static const struct wacom_w9000_variant w9007a_v1 = {
 	.name = "Wacom W9007A V1 Digitizer",
 };
 
+/*
+ * Samsung's driver reads one byte more than the 16 of a message, on each
+ * interrupt: do the same, as the controller takes its interrupt back once read
+ */
+static const struct wacom_w9000_variant w9021 = {
+	.cmd_query_pos	= 16,
+	.cmd_query_num	= 15,
+	.msg_coord_num	= 17,
+	.msg_typed	= true,
+	.has_tilt	= true,
+	.has_survey	= true,
+	.name = "Wacom W9021 Digitizer",
+};
+
 static const struct of_device_id wacom_w9000_of_match[] = {
 	{ .compatible = "wacom,w9002", .data = &w9002 },
 	{ .compatible = "wacom,w9007a-lt03", .data = &w9007a_lt03, },
 	{ .compatible = "wacom,w9007a-v1", .data = &w9007a_v1, },
+	{ .compatible = "wacom,w9021", .data = &w9021, },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wacom_w9000_of_match);
@@ -424,6 +840,7 @@ static const struct i2c_device_id wacom_w9000_id[] = {
 	{ .name = "w9002", .driver_data = (kernel_ulong_t)&w9002 },
 	{ .name = "w9007a-lt03", .driver_data = (kernel_ulong_t)&w9007a_lt03 },
 	{ .name = "w9007a-v1", .driver_data = (kernel_ulong_t)&w9007a_v1 },
+	{ .name = "w9021", .driver_data = (kernel_ulong_t)&w9021 },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, wacom_w9000_id);
@@ -435,6 +852,7 @@ static struct i2c_driver wacom_w9000_driver = {
 		.pm	= pm_sleep_ptr(&wacom_w9000_pm),
 	},
 	.probe		= wacom_w9000_probe,
+	.shutdown	= wacom_w9000_shutdown,
 	.id_table	= wacom_w9000_id,
 };
 module_i2c_driver(wacom_w9000_driver);

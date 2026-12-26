@@ -8690,7 +8690,13 @@ static void ufshcd_wb_probe(struct ufs_hba *hba, const u8 *desc_buf)
 	dev_info->ext_wb_sup =  get_unaligned_be16(desc_buf +
 						DEVICE_DESC_PARAM_EXT_WB_SUP);
 
-	dev_info->b_presrv_uspc_en =
+	/*
+	 * Devices from before UFS-2.2 and UFS-3.1 can't tell how far preserving
+	 * the user space has reduced the buffer: they don't have the attribute
+	 * dCurrentWriteBoosterBufferSize.
+	 */
+	dev_info->b_presrv_uspc_en = (dev_info->wspecversion >= 0x310 ||
+				      dev_info->wspecversion == 0x220) &&
 		desc_buf[DEVICE_DESC_PARAM_WB_PRESRV_USRSPC_EN];
 
 	if (dev_info->wb_buffer_type == WB_BUF_MODE_SHARED) {

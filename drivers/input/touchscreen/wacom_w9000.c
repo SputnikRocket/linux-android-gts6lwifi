@@ -16,6 +16,7 @@
 #include <linux/input.h>
 #include <linux/input/touchscreen.h>
 #include <linux/interrupt.h>
+#include <linux/jiffies.h>
 #include <linux/lockdep.h>
 #include <linux/minmax.h>
 #include <linux/regulator/consumer.h>
@@ -34,6 +35,14 @@
 
 /* Commands */
 #define CMD_QUERY		0x2a
+#define CMD_SURVEY_EXIT		0x2d	/* scan for the pen on the screen */
+#define CMD_SURVEY_SLOT		0x3b	/* sense the pen in its slot only */
+
+/* The controller takes this long to go into the survey mode */
+#define SURVEY_DELAY_MS		300
+
+/* How long to leave the controller without power to reset it */
+#define RESET_OFF_MS		100
 
 /* Message types, where messages have one */
 #define MSG_TYPE_MASK		GENMASK(3, 0)
@@ -47,6 +56,7 @@
  *		   coordinates in what the controller sends, without a command.
  * @msg_typed: messages say what they are in their first byte's lower half
  * @has_tilt: the query has the tilt's range, and messages have the tilt
+ * @has_survey: has a survey mode, in which it only senses the pen in its slot
  */
 struct wacom_w9000_variant {
 	const u8 cmd_query_pos;
@@ -54,7 +64,16 @@ struct wacom_w9000_variant {
 	const u8 msg_coord_num;
 	const bool msg_typed;
 	const bool has_tilt;
+	const bool has_survey;
 	const char *name;
+};
+
+enum wacom_w9000_mode {
+	WACOM_W9000_OFF,
+	/* Powered, sensing the pen in its slot only */
+	WACOM_W9000_SURVEY,
+	/* Scanning for the pen on the screen */
+	WACOM_W9000_SCAN,
 };
 
 struct wacom_w9000_data {
@@ -72,8 +91,10 @@ struct wacom_w9000_data {
 
 	struct gpio_desc *flash_mode_gpio;
 	struct gpio_desc *reset_gpio;
+	struct gpio_desc *pen_inserted_gpio;
 
 	unsigned int irq;
+	unsigned int pen_inserted_irq;
 
 	bool pen_proximity;
 
@@ -82,8 +103,12 @@ struct wacom_w9000_data {
 
 	/* The panel is on, or not followed */
 	bool panel_on;
-	bool powered;
-	/* Off, whatever the panel and the input device do */
+	enum wacom_w9000_mode mode;
+	/* When the controller is in the survey mode it was sent to, in jiffies */
+	unsigned long survey_time;
+	/* The controller stopped answering */
+	bool reset_pending;
+	/* Left as it is, whatever the panel and the input device do */
 	bool suspended;
 };
 
@@ -191,6 +216,38 @@ static void wacom_w9000_release_pen(struct wacom_w9000_data *wacom_data)
 	wacom_data->pen_proximity = false;
 }
 
+static void wacom_w9000_report_pen_inserted(struct wacom_w9000_data *wacom_data)
+{
+	int inserted = gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio);
+
+	if (inserted < 0) {
+		dev_err_ratelimited(&wacom_data->client->dev,
+				    "Failed to read the pen-inserted gpio: %d\n", inserted);
+		return;
+	}
+
+	input_report_switch(wacom_data->input_dev, SW_PEN_INSERTED, inserted);
+	input_sync(wacom_data->input_dev);
+}
+
+static void wacom_w9000_enable_irqs(struct wacom_w9000_data *wacom_data)
+{
+	enable_irq(wacom_data->irq);
+	if (wacom_data->pen_inserted_gpio) {
+		enable_irq(wacom_data->pen_inserted_irq);
+		/* It may have changed meanwhile */
+		wacom_w9000_report_pen_inserted(wacom_data);
+	}
+}
+
+static void wacom_w9000_disable_irqs(struct wacom_w9000_data *wacom_data)
+{
+	disable_irq(wacom_data->irq);
+	if (wacom_data->pen_inserted_gpio)
+		disable_irq(wacom_data->pen_inserted_irq);
+}
+
+/* Once powered, the controller scans */
 static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 {
 	int error;
@@ -206,8 +263,8 @@ static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 	msleep(200);
 
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 0);
-	enable_irq(wacom_data->irq);
-	wacom_data->powered = true;
+	wacom_data->mode = WACOM_W9000_SCAN;
+	wacom_w9000_enable_irqs(wacom_data);
 
 	return 0;
 }
@@ -216,30 +273,117 @@ static void wacom_w9000_power_off(struct wacom_w9000_data *wacom_data)
 {
 	lockdep_assert_held(&wacom_data->input_dev->mutex);
 
-	disable_irq(wacom_data->irq);
+	wacom_w9000_disable_irqs(wacom_data);
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 1);
 	regulator_disable(wacom_data->regulator);
-	wacom_data->powered = false;
+	wacom_data->mode = WACOM_W9000_OFF;
 
 	wacom_w9000_release_pen(wacom_data);
 }
 
-/* Bring the controller to the state it should be in */
+/* Switch between the survey and the scan mode, with the controller powered */
+static int wacom_w9000_set_survey(struct wacom_w9000_data *wacom_data, bool survey)
+{
+	struct i2c_client *client = wacom_data->client;
+	u8 command = survey ? CMD_SURVEY_SLOT : CMD_SURVEY_EXIT;
+	unsigned long now = jiffies;
+	int res;
+
+	/* Not while it still goes into the survey mode */
+	if (wacom_data->mode == WACOM_W9000_SURVEY &&
+	    time_before(now, wacom_data->survey_time))
+		msleep(jiffies_to_msecs(wacom_data->survey_time - now));
+
+	disable_irq(wacom_data->irq);
+
+	res = i2c_master_send(client, &command, sizeof(command));
+	if (res == sizeof(command)) {
+		if (survey) {
+			wacom_data->mode = WACOM_W9000_SURVEY;
+			wacom_data->survey_time = jiffies + msecs_to_jiffies(SURVEY_DELAY_MS);
+			wacom_w9000_release_pen(wacom_data);
+		} else {
+			wacom_data->mode = WACOM_W9000_SCAN;
+		}
+	}
+
+	enable_irq(wacom_data->irq);
+
+	if (res != sizeof(command)) {
+		dev_err(&client->dev, "Failed to %s the survey mode: %d\n",
+			survey ? "enter" : "leave", res);
+		return res < 0 ? res : -EIO;
+	}
+
+	return 0;
+}
+
+/* On failure, the controller is left off */
+static int wacom_w9000_set_mode(struct wacom_w9000_data *wacom_data,
+				enum wacom_w9000_mode mode)
+{
+	bool survey = mode == WACOM_W9000_SURVEY;
+	bool was_off = wacom_data->mode == WACOM_W9000_OFF;
+	int error;
+
+	if (mode == wacom_data->mode)
+		return 0;
+
+	if (mode == WACOM_W9000_OFF) {
+		wacom_w9000_power_off(wacom_data);
+		return 0;
+	}
+
+	if (!was_off) {
+		error = wacom_w9000_set_survey(wacom_data, survey);
+		if (!error)
+			return 0;
+
+		/* Try again with the controller reset */
+		wacom_w9000_power_off(wacom_data);
+		msleep(RESET_OFF_MS);
+	}
+
+	error = wacom_w9000_power_on(wacom_data);
+	if (error)
+		return error;
+
+	if (survey) {
+		error = wacom_w9000_set_survey(wacom_data, true);
+		if (error)
+			wacom_w9000_power_off(wacom_data);
+	}
+
+	return error;
+}
+
+/* Bring the controller to the mode it should be in */
 static int wacom_w9000_update(struct wacom_w9000_data *wacom_data, bool open)
 {
-	bool on = open && READ_ONCE(wacom_data->panel_on) && !wacom_data->suspended;
+	enum wacom_w9000_mode mode;
 
 	lockdep_assert_held(&wacom_data->input_dev->mutex);
 
-	if (on == wacom_data->powered)
+	/* Brought up to date on resume */
+	if (wacom_data->suspended)
 		return 0;
 
-	if (on)
-		return wacom_w9000_power_on(wacom_data);
+	if (READ_ONCE(wacom_data->reset_pending)) {
+		if (wacom_data->mode != WACOM_W9000_OFF) {
+			wacom_w9000_power_off(wacom_data);
+			msleep(RESET_OFF_MS);
+		}
+		wacom_data->reset_pending = false;
+	}
 
-	wacom_w9000_power_off(wacom_data);
+	if (open && READ_ONCE(wacom_data->panel_on))
+		mode = WACOM_W9000_SCAN;
+	else if (wacom_data->pen_inserted_gpio)
+		mode = WACOM_W9000_SURVEY;
+	else
+		mode = WACOM_W9000_OFF;
 
-	return 0;
+	return wacom_w9000_set_mode(wacom_data, mode);
 }
 
 static void wacom_w9000_update_work(struct work_struct *work)
@@ -313,6 +457,12 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 	error = wacom_w9000_recv(client, wacom_data->variant->msg_coord_num, data);
 	if (error) {
 		dev_err_ratelimited(dev, "%s: i2c receive failed (%d)\n", __func__, error);
+
+		/* As Samsung's driver does for this generation */
+		if (wacom_data->variant->has_survey) {
+			WRITE_ONCE(wacom_data->reset_pending, true);
+			schedule_work(&wacom_data->update_work);
+		}
 		return;
 	}
 
@@ -321,6 +471,10 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 	/* The others are notices and replies to commands */
 	if (wacom_data->variant->msg_typed &&
 	    (data[0] & MSG_TYPE_MASK) != MSG_TYPE_COORD)
+		return;
+
+	/* A message from before the survey mode */
+	if (wacom_data->mode != WACOM_W9000_SCAN)
 		return;
 
 	if (data[0] & BIT(7)) {
@@ -377,6 +531,15 @@ static irqreturn_t wacom_w9000_interrupt(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+static irqreturn_t wacom_w9000_pen_inserted_interrupt(int irq, void *dev_id)
+{
+	struct wacom_w9000_data *wacom_data = dev_id;
+
+	wacom_w9000_report_pen_inserted(wacom_data);
+
+	return IRQ_HANDLED;
+}
+
 static int wacom_w9000_open(struct input_dev *dev)
 {
 	struct wacom_w9000_data *wacom_data = input_get_drvdata(dev);
@@ -389,6 +552,17 @@ static void wacom_w9000_close(struct input_dev *dev)
 	struct wacom_w9000_data *wacom_data = input_get_drvdata(dev);
 
 	wacom_w9000_update(wacom_data, false);
+}
+
+/* Off for good: before the driver goes, and at shutdown */
+static void wacom_w9000_teardown(void *_wacom_data)
+{
+	struct wacom_w9000_data *wacom_data = _wacom_data;
+
+	guard(mutex)(&wacom_data->input_dev->mutex);
+
+	wacom_data->suspended = true;
+	wacom_w9000_set_mode(wacom_data, WACOM_W9000_OFF);
 }
 
 static int wacom_w9000_probe(struct i2c_client *client)
@@ -448,6 +622,14 @@ static int wacom_w9000_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(wacom_data->reset_gpio),
 				     "Failed to get reset gpio\n");
 
+	if (wacom_data->variant->has_survey) {
+		wacom_data->pen_inserted_gpio =
+			devm_gpiod_get_optional(dev, "pen-inserted", GPIOD_IN);
+		if (IS_ERR(wacom_data->pen_inserted_gpio))
+			return dev_err_probe(dev, PTR_ERR(wacom_data->pen_inserted_gpio),
+					     "Failed to get pen-inserted gpio\n");
+	}
+
 	error = regulator_enable(wacom_data->regulator);
 	if (error)
 		return dev_err_probe(dev, error, "Failed to enable regulators\n");
@@ -479,6 +661,28 @@ static int wacom_w9000_probe(struct i2c_client *client)
 					  IRQF_ONESHOT | IRQF_NO_AUTOEN, client->name, wacom_data);
 	if (error)
 		return dev_err_probe(dev, error, "Failed to register interrupt\n");
+
+	if (wacom_data->pen_inserted_gpio) {
+		error = gpiod_to_irq(wacom_data->pen_inserted_gpio);
+		if (error < 0)
+			return dev_err_probe(dev, error, "Failed to get pen-inserted interrupt\n");
+
+		wacom_data->pen_inserted_irq = error;
+		error = devm_request_threaded_irq(dev, wacom_data->pen_inserted_irq, NULL,
+						  wacom_w9000_pen_inserted_interrupt,
+						  IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING |
+						  IRQF_ONESHOT | IRQF_NO_AUTOEN,
+						  "wacom_w9000_pen_inserted", wacom_data);
+		if (error)
+			return dev_err_probe(dev, error,
+					     "Failed to register pen-inserted interrupt\n");
+
+		input_set_capability(input_dev, EV_SW, SW_PEN_INSERTED);
+	}
+
+	error = devm_add_action_or_reset(dev, wacom_w9000_teardown, wacom_data);
+	if (error)
+		return error;
 
 	/* Off until the panel says it is on, if there is one to follow */
 	wacom_data->panel_on = !drm_is_panel_follower(dev);
@@ -542,9 +746,22 @@ static int wacom_w9000_probe(struct i2c_client *client)
 			return dev_err_probe(dev, error, "Failed to follow the panel\n");
 	}
 
+	/* The pen's slot is watched whether the input device is open or not */
+	if (wacom_data->pen_inserted_gpio)
+		schedule_work(&wacom_data->update_work);
+
 	return 0;
 }
 
+static void wacom_w9000_shutdown(struct i2c_client *client)
+{
+	wacom_w9000_teardown(i2c_get_clientdata(client));
+}
+
+/*
+ * With a slot for the pen, the controller stays in the survey mode, but
+ * doesn't wake the system: a pen put in or taken out shows on resume.
+ */
 static int wacom_w9000_suspend(struct device *dev)
 {
 	struct i2c_client *client = to_i2c_client(dev);
@@ -552,9 +769,14 @@ static int wacom_w9000_suspend(struct device *dev)
 
 	guard(mutex)(&wacom_data->input_dev->mutex);
 
-	wacom_data->suspended = true;
+	/* Not a reason to stay awake: on failure, the controller is off */
+	wacom_w9000_update(wacom_data, false);
 
-	return wacom_w9000_update(wacom_data, input_device_enabled(wacom_data->input_dev));
+	wacom_data->suspended = true;
+	if (wacom_data->mode != WACOM_W9000_OFF)
+		wacom_w9000_disable_irqs(wacom_data);
+
+	return 0;
 }
 
 static int wacom_w9000_resume(struct device *dev)
@@ -565,6 +787,8 @@ static int wacom_w9000_resume(struct device *dev)
 	guard(mutex)(&wacom_data->input_dev->mutex);
 
 	wacom_data->suspended = false;
+	if (wacom_data->mode != WACOM_W9000_OFF)
+		wacom_w9000_enable_irqs(wacom_data);
 
 	return wacom_w9000_update(wacom_data, input_device_enabled(wacom_data->input_dev));
 }
@@ -599,6 +823,7 @@ static const struct wacom_w9000_variant w9021 = {
 	.msg_coord_num	= 17,
 	.msg_typed	= true,
 	.has_tilt	= true,
+	.has_survey	= true,
 	.name = "Wacom W9021 Digitizer",
 };
 
@@ -627,6 +852,7 @@ static struct i2c_driver wacom_w9000_driver = {
 		.pm	= pm_sleep_ptr(&wacom_w9000_pm),
 	},
 	.probe		= wacom_w9000_probe,
+	.shutdown	= wacom_w9000_shutdown,
 	.id_table	= wacom_w9000_id,
 };
 module_i2c_driver(wacom_w9000_driver);

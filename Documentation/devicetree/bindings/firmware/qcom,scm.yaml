@@ -112,7 +112,8 @@ properties:
 
   memory-region:
     description:
-      Phandle to the memory region reserved for the shared memory bridge to TZ.
+      Phandle to the memory region reserved for the memory shared with TZ,
+      through the shared memory bridge where the firmware has it.
     maxItems: 1
 
   qcom,sdi-enabled:
@@ -240,6 +241,7 @@ allOf:
               enum:
                 - qcom,scm-sa8255p
                 - qcom,scm-sa8775p
+                - qcom,scm-sm8150
     then:
       properties:
         memory-region: false

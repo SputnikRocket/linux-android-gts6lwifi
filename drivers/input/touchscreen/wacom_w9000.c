@@ -16,6 +16,7 @@
 #include <linux/input/touchscreen.h>
 #include <linux/interrupt.h>
 #include <linux/lockdep.h>
+#include <linux/minmax.h>
 #include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
 
@@ -41,12 +42,14 @@
  * @cmd_query_pos: where the answer to a query starts. If not 0, it follows the
  *		   coordinates in what the controller sends, without a command.
  * @msg_typed: messages say what they are in their first byte's lower half
+ * @has_tilt: the query has the tilt's range, and messages have the tilt
  */
 struct wacom_w9000_variant {
 	const u8 cmd_query_pos;
 	const u8 cmd_query_num;
 	const u8 msg_coord_num;
 	const bool msg_typed;
+	const bool has_tilt;
 	const char *name;
 };
 
@@ -58,6 +61,8 @@ struct wacom_w9000_data {
 
 	struct touchscreen_properties prop;
 	u16 max_pressure;
+	u8 max_tilt_x;
+	u8 max_tilt_y;
 
 	struct regulator *regulator;
 
@@ -142,6 +147,10 @@ static int wacom_w9000_query(struct wacom_w9000_data *wacom_data)
 	wacom_data->prop.max_y = get_unaligned_be16(&data[3]);
 	wacom_data->max_pressure = get_unaligned_be16(&data[5]);
 	wacom_data->fw_version = get_unaligned_be16(&data[7]);
+	if (variant->has_tilt) {
+		wacom_data->max_tilt_x = data[11];
+		wacom_data->max_tilt_y = data[12];
+	}
 
 	dev_dbg(dev, "max_x:%d, max_y:%d, max_pressure:%d, fw:%#x\n",
 		wacom_data->prop.max_x, wacom_data->prop.max_y,
@@ -179,6 +188,23 @@ static int wacom_w9000_power_off(struct wacom_w9000_data *wacom_data)
 	regulator_disable(wacom_data->regulator);
 
 	return 0;
+}
+
+/* The tilt, in degrees, turned the way the coordinates are */
+static void wacom_w9000_report_tilt(struct wacom_w9000_data *wacom_data,
+				    int tilt_x, int tilt_y)
+{
+	const struct touchscreen_properties *prop = &wacom_data->prop;
+
+	if (prop->invert_x)
+		tilt_x = -tilt_x;
+	if (prop->invert_y)
+		tilt_y = -tilt_y;
+	if (prop->swap_x_y)
+		swap(tilt_x, tilt_y);
+
+	input_report_abs(wacom_data->input_dev, ABS_TILT_X, tilt_x);
+	input_report_abs(wacom_data->input_dev, ABS_TILT_Y, tilt_y);
 }
 
 static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
@@ -235,6 +261,9 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 
 		if (wacom_data->variant->msg_coord_num > 7)
 			input_report_abs(wacom_data->input_dev, ABS_DISTANCE, distance);
+
+		if (wacom_data->variant->has_tilt)
+			wacom_w9000_report_tilt(wacom_data, (s8)data[8], (s8)data[9]);
 
 		input_report_key(wacom_data->input_dev, BTN_STYLUS, side_button);
 		input_report_key(wacom_data->input_dev, BTN_TOUCH, touch);
@@ -311,8 +340,9 @@ static int wacom_w9000_probe(struct i2c_client *client)
 		return -EINVAL;
 	}
 
-	if (wacom_data->variant->msg_coord_num < 7) {
-		dev_err(dev, "Length of coordinates message for %s too short\n",
+	if (wacom_data->variant->msg_coord_num < (wacom_data->variant->has_tilt ? 10 : 7) ||
+	    (wacom_data->variant->has_tilt && wacom_data->variant->cmd_query_num < 13)) {
+		dev_err(dev, "Length of message for %s too short\n",
 			wacom_data->variant->name);
 		return -EINVAL;
 	}
@@ -386,6 +416,19 @@ static int wacom_w9000_probe(struct i2c_client *client)
 		input_set_abs_params(input_dev, ABS_DISTANCE, 0, 255, 0, 0);
 
 	touchscreen_parse_properties(input_dev, false, &wacom_data->prop);
+
+	if (wacom_data->variant->has_tilt) {
+		if (wacom_data->prop.swap_x_y)
+			swap(wacom_data->max_tilt_x, wacom_data->max_tilt_y);
+
+		input_set_abs_params(input_dev, ABS_TILT_X, -wacom_data->max_tilt_x,
+				     wacom_data->max_tilt_x, 0, 0);
+		input_set_abs_params(input_dev, ABS_TILT_Y, -wacom_data->max_tilt_y,
+				     wacom_data->max_tilt_y, 0, 0);
+		/* Units per radian */
+		input_abs_set_res(input_dev, ABS_TILT_X, 57);
+		input_abs_set_res(input_dev, ABS_TILT_Y, 57);
+	}
 
 	dev_info(dev, "%s size X%uY%u\n", wacom_data->variant->name,
 		 wacom_data->prop.max_x, wacom_data->prop.max_y);
@@ -461,6 +504,7 @@ static const struct wacom_w9000_variant w9021 = {
 	.cmd_query_num	= 15,
 	.msg_coord_num	= 17,
 	.msg_typed	= true,
+	.has_tilt	= true,
 	.name = "Wacom W9021 Digitizer",
 };
 

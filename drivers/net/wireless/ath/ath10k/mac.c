@@ -3998,6 +3998,7 @@ static int ath10k_mac_tx_wmi_mgmt(struct ath10k *ar, struct sk_buff *skb)
 		return -ENOSPC;
 	}
 
+	atomic_inc(&ar->num_pending_mgmt_tx);
 	skb_queue_tail(q, skb);
 	ieee80211_queue_work(ar->hw, &ar->wmi_mgmt_tx_work);
 
@@ -4237,6 +4238,18 @@ void ath10k_offchan_tx_work(struct work_struct *work)
 	}
 }
 
+void ath10k_mgmt_over_wmi_tx_done(struct ath10k *ar)
+{
+	if (atomic_dec_and_test(&ar->num_pending_mgmt_tx))
+		wake_up(&ar->empty_mgmt_tx_wq);
+}
+
+static void ath10k_mgmt_over_wmi_tx_drop(struct ath10k *ar, struct sk_buff *skb)
+{
+	ieee80211_free_txskb(ar->hw, skb);
+	ath10k_mgmt_over_wmi_tx_done(ar);
+}
+
 void ath10k_mgmt_over_wmi_tx_purge(struct ath10k *ar)
 {
 	struct sk_buff *skb;
@@ -4246,7 +4259,7 @@ void ath10k_mgmt_over_wmi_tx_purge(struct ath10k *ar)
 		if (!skb)
 			break;
 
-		ieee80211_free_txskb(ar->hw, skb);
+		ath10k_mgmt_over_wmi_tx_drop(ar, skb);
 	}
 }
 
@@ -4297,7 +4310,7 @@ void ath10k_mgmt_over_wmi_tx_work(struct work_struct *work)
 			paddr = dma_map_single(ar->dev, skb->data,
 					       skb->len, DMA_TO_DEVICE);
 			if (dma_mapping_error(ar->dev, paddr)) {
-				ieee80211_free_txskb(ar->hw, skb);
+				ath10k_mgmt_over_wmi_tx_drop(ar, skb);
 				continue;
 			}
 			ret = ath10k_wmi_mgmt_tx_send(ar, skb, paddr);
@@ -4309,15 +4322,19 @@ void ath10k_mgmt_over_wmi_tx_work(struct work_struct *work)
 
 				dma_unmap_single(ar->dev, paddr, skb->len,
 						 DMA_TO_DEVICE);
-				ieee80211_free_txskb(ar->hw, skb);
+				ath10k_mgmt_over_wmi_tx_drop(ar, skb);
 			}
 		} else {
 			ret = ath10k_wmi_mgmt_tx(ar, skb);
 			if (ret) {
 				ath10k_warn(ar, "failed to transmit management frame via WMI: %d\n",
 					    ret);
-				ieee80211_free_txskb(ar->hw, skb);
+				ath10k_mgmt_over_wmi_tx_drop(ar, skb);
+				continue;
 			}
+
+			/* a copied frame has no completion event */
+			ath10k_mgmt_over_wmi_tx_done(ar);
 		}
 	}
 }
@@ -8178,6 +8195,26 @@ void ath10k_mac_wait_tx_complete(struct ath10k *ar)
 			    skip, ar->state, time_left);
 }
 
+/*
+ * Management frames sent over WMI are not in the HTT queue. A protected one
+ * that the firmware still has when its peer's key and the peer are removed
+ * can crash it. Qualcomm's driver waits just as long for a deauthentication
+ * or disassociation frame.
+ */
+static void ath10k_mac_wait_mgmt_tx_complete(struct ath10k *ar)
+{
+	long time_left;
+
+	time_left = wait_event_timeout(ar->empty_mgmt_tx_wq,
+				       !atomic_read(&ar->num_pending_mgmt_tx) ||
+				       test_bit(ATH10K_FLAG_CRASH_FLUSH,
+						&ar->dev_flags),
+				       ATH10K_MGMT_FLUSH_TIMEOUT_HZ);
+	if (!time_left)
+		ath10k_warn(ar, "failed to flush %d management frames\n",
+			    atomic_read(&ar->num_pending_mgmt_tx));
+}
+
 static void ath10k_flush(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			 u32 queues, bool drop)
 {
@@ -8197,6 +8234,9 @@ static void ath10k_flush(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		}
 		return;
 	}
+
+	/* work queued before the frames may need conf_mutex */
+	ath10k_mac_wait_mgmt_tx_complete(ar);
 
 	mutex_lock(&ar->conf_mutex);
 	ath10k_mac_wait_tx_complete(ar);

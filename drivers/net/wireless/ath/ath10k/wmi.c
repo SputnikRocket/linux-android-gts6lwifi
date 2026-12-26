@@ -2459,6 +2459,7 @@ wmi_process_mgmt_tx_comp(struct ath10k *ar, struct mgmt_tx_compl_params *param)
 	}
 
 	ieee80211_tx_status_irqsafe(ar->hw, msdu);
+	ath10k_mgmt_over_wmi_tx_done(ar);
 
 	ret = 0;
 
@@ -9619,6 +9620,7 @@ static int ath10k_wmi_mgmt_tx_clean_up_pending(int msdu_id, void *ptr,
 	dma_unmap_single(ar->dev, pkt_addr->paddr,
 			 msdu->len, DMA_TO_DEVICE);
 	ieee80211_free_txskb(ar->hw, msdu);
+	ath10k_mgmt_over_wmi_tx_done(ar);
 	kfree(pkt_addr);
 
 	return 0;

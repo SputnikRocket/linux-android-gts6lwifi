@@ -38,6 +38,7 @@
 #define ATH10K_SCAN_CHANNEL_SWITCH_WMI_EVT_OVERHEAD 10 /* msec */
 #define WMI_READY_TIMEOUT (5 * HZ)
 #define ATH10K_FLUSH_TIMEOUT_HZ (5 * HZ)
+#define ATH10K_MGMT_FLUSH_TIMEOUT_HZ (HZ / 2)
 #define ATH10K_CONNECTION_LOSS_HZ (3 * HZ)
 #define ATH10K_NUM_CHANS 41
 #define ATH10K_MAX_5G_CHAN 173
@@ -1204,6 +1205,8 @@ struct ath10k {
 
 	struct work_struct wmi_mgmt_tx_work;
 	struct sk_buff_head wmi_mgmt_tx_queue;
+	atomic_t num_pending_mgmt_tx;
+	wait_queue_head_t empty_mgmt_tx_wq;
 
 	enum ath10k_state state;
 

@@ -25,7 +25,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), without hangs or page faults | [GPU](bringup-notes/gpu.md) |
 | Video encoder and decoder: Venus (IRIS1) | H.264, HEVC, VP8 and VP9 play, with seeking, and screen recording works | [video codecs](bringup-notes/video-codecs.md) |
-| Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; no Android camera HAL yet | [cameras](bringup-notes/cameras.md) |
+| Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; the AOSP tree's camera HAL uses them, not tested on the tablet yet | [cameras](bringup-notes/cameras.md) |
 | Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from three of the ADSP's streams (fast, deep buffer and multichannel). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
 | USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. USB with a PC works after a display was unplugged, and with the screen off. While the tablet powers another phone or tablet, its boost cut out twice a second (fixed, to be tested). A 5120x1440 display drops the connection after some seconds, likely because of its adapter. The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
@@ -669,6 +669,10 @@ sensors, and the table's GPIOs each sensor's analogue supply. The CSI PHYs
 take L3C (1.2 V) and L5A (0.88 V). Stock runs all three sensors from a
 19.2 MHz MCLK; mainline's S5K3M5 driver only has settings for 24 MHz, so the
 rear wide camera's MCLK runs at 24 MHz.
+
+Relative to the panel, which is mounted in landscape, all three sensors are
+upright. Stock's angles (90 degrees for the rear cameras, 270 for the front
+one) are from portrait.
 
 The camera subsystem (CAMSS) is Titan 175: SDM845's Titan 170 blocks (CSID
 gen2, VFE 170), with a second lite CSID and IFE, and a CSIPHY v1.1, whose

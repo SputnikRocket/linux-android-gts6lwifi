@@ -4,7 +4,7 @@ SM8150's camera subsystem (Titan 175: CSIPHY, CSID and IFE, with the lite
 pair) is added to upstream's CAMSS driver, with its CCI controllers, the
 camera clock controller, and the three sensors: the rear S5K3M5 (upstream's
 driver) and ultra wide S5K5E9, and the front S5K4HA (a new driver for both).
-All three probe. There is no Android camera HAL yet.
+All three probe. The AOSP tree's camera HAL, on libcamera, uses them.
 
 See also: the AOSP tree's bringup-notes/cameras.md, for the other tree's side, where it has one.
 
@@ -104,3 +104,8 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   stock's settings. Not tested on the tablet yet.
 
 - 2026-12-26 `3598d7544` **ANDROID: gts6lwifi: config: Enable the DW9768 lens driver**
+
+- 2026-12-26 `53e1ea129` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Correct the cameras' rotation**
+  The rotations were stock's, relative to portrait. Relative to the panel's
+  own landscape orientation, which is Android's natural one here, all three
+  sensors are upright. Not tested on the tablet yet.

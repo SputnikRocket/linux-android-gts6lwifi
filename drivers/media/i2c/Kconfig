@@ -946,7 +946,8 @@ config VIDEO_DW9719
 config VIDEO_DW9768
 	tristate "DW9768 lens voice coil support"
 	help
-	  This is a driver for the DW9768 camera lens voice coil.
+	  This is a driver for the DW9768 camera lens voice coil, and
+	  the DW9808 and GT9769, which have the same registers.
 	  DW9768 is a 10 bit DAC with 100mA output current sink
 	  capability. This is designed for linear control of
 	  voice coil motors, controlled via I2C serial interface.

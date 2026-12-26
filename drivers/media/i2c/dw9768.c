@@ -5,6 +5,7 @@
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <media/v4l2-async.h>
 #include <media/v4l2-ctrls.h>
@@ -92,6 +93,18 @@
  */
 #define DW9768_MOVE_STEPS			16
 
+/**
+ * struct dw9768_chip - what differs between the chips
+ * @power_on_delay_us: time from power-up to the first I2C transfer
+ * @t_opr_us: t_OPR, the wait after leaving power down mode
+ * @power_down_reset: enter power down mode before leaving it at init
+ */
+struct dw9768_chip {
+	u32 power_on_delay_us;
+	u32 t_opr_us;
+	bool power_down_reset;
+};
+
 static const char * const dw9768_supply_names[] = {
 	"vin",	/* Digital I/O power */
 	"vdd",	/* Digital core power */
@@ -103,6 +116,7 @@ struct dw9768 {
 	struct v4l2_ctrl_handler ctrls;
 	struct v4l2_ctrl *focus;
 	struct v4l2_subdev sd;
+	const struct dw9768_chip *chip;
 
 	u32 aac_mode;
 	u32 aac_timing;
@@ -219,7 +233,16 @@ static int dw9768_set_dac(struct dw9768 *dw9768, u16 val)
 static int dw9768_init(struct dw9768 *dw9768)
 {
 	struct i2c_client *client = v4l2_get_subdevdata(&dw9768->sd);
+	const struct dw9768_chip *chip = dw9768->chip;
 	int ret, val;
+
+	if (chip->power_down_reset) {
+		ret = i2c_smbus_write_byte_data(client,
+						DW9768_RING_PD_CONTROL_REG,
+						DW9768_PD_MODE_EN);
+		if (ret < 0)
+			return ret;
+	}
 
 	/* Reset DW9768_RING_PD_CONTROL_REG to default status 0x00 */
 	ret = i2c_smbus_write_byte_data(client, DW9768_RING_PD_CONTROL_REG,
@@ -231,7 +254,7 @@ static int dw9768_init(struct dw9768 *dw9768)
 	 * DW9769 requires waiting delay time of t_OPR
 	 * after PD reset takes place.
 	 */
-	usleep_range(DW9768_T_OPR_US, DW9768_T_OPR_US + 100);
+	usleep_range(chip->t_opr_us, chip->t_opr_us + 100);
 
 	/* Set DW9768_RING_PD_CONTROL_REG to DW9768_AAC_MODE_EN(0x01) */
 	ret = i2c_smbus_write_byte_data(client, DW9768_RING_PD_CONTROL_REG,
@@ -293,7 +316,7 @@ static int dw9768_release(struct dw9768 *dw9768)
 	 * DW9769 requires waiting delay time of t_OPR
 	 * after PD reset takes place.
 	 */
-	usleep_range(DW9768_T_OPR_US, DW9768_T_OPR_US + 100);
+	usleep_range(dw9768->chip->t_opr_us, dw9768->chip->t_opr_us + 100);
 
 	return 0;
 }
@@ -325,9 +348,10 @@ static int dw9768_runtime_resume(struct device *dev)
 
 	/*
 	 * The datasheet refers to t_OPR that needs to be waited before sending
-	 * I2C commands after power-up.
+	 * I2C commands after power-up. Some chips need longer than t_OPR.
 	 */
-	usleep_range(DW9768_T_OPR_US, DW9768_T_OPR_US + 100);
+	usleep_range(dw9768->chip->power_on_delay_us,
+		     dw9768->chip->power_on_delay_us + 100);
 
 	ret = dw9768_init(dw9768);
 	if (ret < 0)
@@ -409,6 +433,8 @@ static int dw9768_probe(struct i2c_client *client)
 
 	/* Initialize subdev */
 	v4l2_i2c_subdev_init(&dw9768->sd, client, &dw9768_ops);
+
+	dw9768->chip = device_get_match_data(dev);
 
 	dw9768->aac_mode = DW9768_AAC_MODE_DEFAULT;
 	dw9768->aac_timing = DW9768_AAC_TIME_DEFAULT;
@@ -517,9 +543,21 @@ static void dw9768_remove(struct i2c_client *client)
 	}
 }
 
+static const struct dw9768_chip dw9768_chip = {
+	.power_on_delay_us = DW9768_T_OPR_US,
+	.t_opr_us = DW9768_T_OPR_US,
+};
+
+static const struct dw9768_chip dw9808_chip = {
+	.power_on_delay_us = 10000,
+	.t_opr_us = 5000,
+	.power_down_reset = true,
+};
+
 static const struct of_device_id dw9768_of_table[] = {
-	{ .compatible = "dongwoon,dw9768" },
-	{ .compatible = "giantec,gt9769" },
+	{ .compatible = "dongwoon,dw9768", .data = &dw9768_chip },
+	{ .compatible = "dongwoon,dw9808", .data = &dw9808_chip },
+	{ .compatible = "giantec,gt9769", .data = &dw9768_chip },
 	{}
 };
 MODULE_DEVICE_TABLE(of, dw9768_of_table);

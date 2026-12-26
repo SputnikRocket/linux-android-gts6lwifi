@@ -8,8 +8,9 @@
  * the device tree the stock kernel runs with.
  *
  * Not described yet: the Wacom W90xx digitizer (i2c14 @ 0x56) and the
- * A96T3X6 grip sensors, which have no mainline drivers, and the PM8150L's
- * flash LED. The fingerprint sensor's SPI bus belongs to the secure world.
+ * A96T3X6 grip sensors, which have no mainline drivers. The fingerprint
+ * sensor's SPI bus belongs to the secure world. No LED is connected to the
+ * PM8150L's flash LED driver.
  */
 
 /dts-v1/;

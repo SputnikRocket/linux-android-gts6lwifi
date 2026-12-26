@@ -30,7 +30,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
 | USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. USB with a PC works after a display was unplugged, and with the screen off. While the tablet powers another phone or tablet, its boost cut out twice a second (fixed, to be tested). A 5120x1440 display drops the connection after some seconds, likely because of its adapter. The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
 | Battery: SM5705 fuel gauge and charger | Works: level, voltage, current, charge left, stock's charge currents and temperature limits. Untested: fast charging to 15 W (3 A of charge), the charger as a cooling device, and userspace holding the charging off (`charge_behaviour`) or lowering the float voltage, for the AOSP tree's charge limit and ageing compensation | [battery and charging](bringup-notes/battery-and-charging.md) |
-| Wi-Fi: WCN3998 (ath10k) | Station, hotspot (2.4 and 5 GHz), Wi-Fi Direct. The firmware still crashes on leaving one particular access point | [Wi-Fi](bringup-notes/wifi.md) |
+| Wi-Fi: WCN3998 (ath10k) | Station, hotspot (2.4 and 5 GHz), Wi-Fi Direct. The firmware crashed on leaving one particular access point (fixed, to be tested) | [Wi-Fi](bringup-notes/wifi.md) |
 | Bluetooth: WCN3998 (hci_qca) | Works, A2DP included | [Bluetooth](bringup-notes/bluetooth.md) |
 | ADSP, CDSP, SLPI, modem | Start | [remote processors](bringup-notes/remote-processors.md) |
 | Sensors: accelerometer, gyroscope, magnetometer, light (on the SLPI) | Work, through the AOSP tree's sensors HAL | [sensors](bringup-notes/sensors.md) |
@@ -68,7 +68,7 @@ board's configuration, documentation and boot diagnostics.
 | `drivers/media/platform/qcom/camss/`, `drivers/media/i2c/s5k4ha.c` | SM8150's camera subsystem (Titan 175), and the S5K4HA and S5K5E9 sensors |
 | `sound/soc/qcom/sm8250.c`, `sound/soc/codecs/cs35l41*`, `cs48l32*` | TDM speakers and Quinary MI2S capture on the SM8250 machine driver (which now takes SM8150); the amplifiers' slot width and brownout controls; the CS48L33 and its microphone supply and bias |
 | `sound/soc/qcom/qdsp6/q6asm.c`, `q6asm-dai.c` | Compressed playback's volume and position, its pause and end while it drains, and the gapless next track's stream; a stream that starts again after an underrun |
-| `drivers/net/wireless/ath/ath10k/` | WCN3990-family fixes, most of them posted upstream |
+| `drivers/net/wireless/ath/ath10k/` | WCN3990-family fixes, some of them posted upstream: protected management frames, disconnecting, and recovering from a firmware crash |
 | `net/qrtr/`, `drivers/soc/qcom/qcom_pd_mapper.c`, `drivers/misc/fastrpc.c` | QRTR announcements, SM8150's sensor protection domain, and FastRPC buffers for SM8150's SLPI |
 | `drivers/soc/qcom/rpmh*.c`, `drivers/regulator/qcom-rpmh-regulator.c` | No RPMh reads on SM8150, where they hang (see [PMICs and regulators](#pmics-and-regulators)) |
 | `drivers/soc/qcom/socinfo.c`, `include/dt-bindings/arm/qcom,ids.h` | SoC ID 361, SM8150P |
@@ -420,15 +420,21 @@ frozen until the next power-on.
   peer flag, no vdev down for a station vdev that isn't up, a vdev down
   after a failed connection attempt, no quiet mode, and the room for a
   protected management frame's MIC, with its CCMP header left to the
-  firmware, as Qualcomm's driver has it. Also: a failed recovery no longer
-  keeps the next one from starting.
-* **Known issue**: the WLAN firmware crashes (`PDM: service 'wlan_process'
-  crash: ... cmnos_thread.c:4005`) when the station leaves one particular
+  firmware, as Qualcomm's driver has it. Also: a disconnect waits until the
+  firmware has sent its deauthentication frame; the firmware may write to
+  these frames; GCMP's longer MIC has its room; and a failed or unfinished
+  recovery no longer keeps the next one, or the next start, from working.
+* When the WLAN firmware asserts, it says where ("firmware asserted in
+  `function`:`line`"), and then initializes itself again (Qualcomm calls it
+  "rejuvenate"). ath10k then restarts, and Android connects again.
+* **To be tested**: the WLAN firmware crashed (`PDM: service 'wlan_process'
+  crash: ... cmnos_thread.c:4005`) when the station left one particular
   access point (Wi-Fi 6, a DFS channel, a hidden SSID, management frame
   protection required), but not a phone's hotspot (WPA2 or WPA3, 2.4 or 5
-  GHz). ath10k restarts it; once, the restart didn't complete, and every
+  GHz). ath10k restarted it; once, the restart didn't complete, and every
   WMI command failed until Wi-Fi was turned off and on. Leaving out the
-  commands sent around a disconnect, one by one, didn't help.
+  commands sent around a disconnect, one by one, didn't help. Waiting for
+  the deauthentication frame before the key and the peer go should.
 * ath10k's debug messages are built in, off until `ath10k_core`'s
   `debug_mask` is set (e.g. `0x300030` for boot, MAC, SNOC and QMI).
 

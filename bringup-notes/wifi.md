@@ -1,10 +1,12 @@
 # Wi-Fi
 
 The WCN3998, through ath10k over SNOC, with fixes for its firmware's crashes.
-Station, hotspot (2.4 and 5 GHz) and Wi-Fi Direct work. The firmware still
-crashes when leaving one particular access point (a DFS channel, a hidden
-SSID, Wi-Fi 6), and once it did not recover. Leaving out the commands around
-the disconnect, one by one, didn't help.
+Station, hotspot (2.4 and 5 GHz) and Wi-Fi Direct work. The firmware crashed
+when leaving one particular access point (a DFS channel, a hidden SSID, Wi-Fi
+6), and once it did not recover. The likely causes are fixed, to be tested: the
+driver removed the key and the peer while the firmware could still be sending
+the protected deauthentication frame. If the firmware still asserts, the
+kernel's log now says where.
 
 See also: the AOSP tree's bringup-notes/wifi.md, for the other tree's side, where it has one.
 
@@ -163,3 +165,40 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-24 `436685c0c` **ANDROID: gts6lwifi: ath10k: Drop the switches for the disconnect crash**
   The six temporary module parameters that changed what is sent around a
   disconnect. None of them kept the firmware from crashing.
+
+- 2026-12-26 `804327248` **wifi: ath10k: wait for management frames sent over WMI when flushing**
+  mac80211 sends the deauthentication frame, has the driver flush it, and
+  removes the key and the peer. The driver only waited for data frames, so the
+  firmware could still be sending the frame, or not have it yet. The firmware
+  resets its packet numbers with a key or a peer's queues, and asserts if a
+  frame still counts. Wait for these frames too, for at most 500 ms, as
+  Qualcomm's driver does.
+
+- 2026-12-26 `3e8d19263` **wifi: ath10k: let the firmware write to management frames sent by reference**
+  The firmware may fill in the CCMP header and the MIC of a protected frame in
+  memory, but the IOMMU only let it read there. Qualcomm's driver maps these
+  frames for both directions; and on the stock kernel, the WLAN core isn't
+  behind the IOMMU's translation at all.
+
+- 2026-12-26 `793811eb9` **wifi: ath10k: size the MIC of GCMP protected management frames**
+  GCMP's MIC is 16 bytes long, CCMP's 8: with a GCMP access point, the
+  firmware used 8 bytes past the end of the frame.
+
+- 2026-12-26 `84db65aef` **wifi: ath10k: don't lose another frame's ID when sending by reference fails**
+  With all IDs taken, a new management frame removed the entry of the one that
+  had ID 0, which was then never freed.
+
+- 2026-12-26 `fb94cd388` **wifi: ath10k: enable the interrupts after a crash of an idle WCN3990**
+  When the firmware's crash became known only after Wi-Fi was off, the next
+  start left the interrupts disabled, and failed.
+
+- 2026-12-26 `c72d761db` **wifi: ath10k: don't leave a recovery pending when the device is stopped**
+  A crash with Wi-Fi off, or Wi-Fi turned off during a recovery, left that
+  recovery pending for good. The next crash then waited for it, and didn't
+  recover: every WMI command failed until Wi-Fi was turned off and on.
+
+- 2026-12-26 `b8cdc2112` **wifi: ath10k: let WCN3990 firmware report its asserts and restart itself**
+  All asserts end in one function, which is all that the kernel's log had. As
+  on the stock kernel, the firmware now says which function and line it was
+  ("firmware asserted in ..."), and initializes itself again, instead of
+  having its protection domain restarted.

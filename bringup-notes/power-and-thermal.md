@@ -53,3 +53,8 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-02 `9f0fa5382` **ANDROID: gts6lwifi: Build the regulator haptic driver for the vibrator**
   In place of the PWM vibrator and the clock PWM: the vibrator is a coin motor
   on a regulator.
+
+- 2026-12-26 `452c4ab2b` **ANDROID: gts6lwifi: Let CX go off in suspend, and count the sleeps**
+  Not seen on the tablet yet. The statistics are in
+  `/sys/kernel/debug/qcom_stats`: `aosd` and `cxsd` should count up with each
+  longer suspend.

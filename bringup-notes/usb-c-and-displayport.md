@@ -443,3 +443,8 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-26 `4db128340` **ASoC: qcom: q6afe-dai: Stop a display's port before its controller**
   The other half of the fix above: the port started, but didn't stop.
+
+- 2026-12-26 `61649ab15` **drm/msm/dp: Wait for the end of audio before the stream stops**
+  After pulling the plug, the sound took four and a half seconds to go on from
+  the speakers, three of them this wait. Without a plug pulled, closing the
+  stream stops the port, as above.

@@ -41,14 +41,17 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   So far no device behind the global clock controller asked for a voltage, so
   nothing changes for the others. The clock controller keeps the rail on at
   its lowest level while the tablet is awake; in suspend it goes with the
-  rest.
+  rest, once the wait below ends.
 
 - 2026-12-26 `096e19337` **arm64: dts: qcom: sm8150: Vote for the UFS controller's voltage and bandwidth**
   Qualcomm's clock driver raised the rail with each clock; mainline leaves
   that to the devices, and SM8150's UFS node didn't do it. It fits when the
-  frames were damaged: in light use, and never in long reads. That this ends
-  them isn't shown yet. UFSHCD scales between the two levels by the load, as
-  before.
+  kernel logged damaged frames: in light use, and never in long reads. The
+  counters in debugfs (`ufshcd/1d84000.ufshc/stats`) had far more than the
+  log: some 90 a minute. With this and the four commits after it there were
+  none in 50 minutes, with long reads and writes and ten suspends, and reading
+  is as fast as before (1.1 to 1.3 GB/s). Which of them it takes wasn't tried
+  one by one. UFSHCD scales between the two levels by the load, as before.
 
 - 2026-12-26 `54e10e563` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Run the UFS link at rate A**
   Mainline runs HS-G4 at rate B, with receiver settings for it that aren't in
@@ -66,4 +69,15 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   the link sleeps. Samsung's kernel turned it on for large writes only; UFSHCD
   does while the clocks are at their highest, so the short ones at an idle
   link don't use it. It stays off if the device says that it can't, or that
-  the buffer is worn.
+  the buffer is worn. Writing 1 GB with a sync runs at some 400 MB/s, and the
+  buffer is empty again within a minute.
+
+- 2026-12-26 `53b6651be` **scsi: ufs: core: Don't ask older devices for the write booster's current size**
+  Three tries at each suspend of the device, some seven lines in the log every
+  few seconds. Once the buffer is used up, the device now stays awake until it
+  has moved the data on.
+
+- 2026-12-26 `452c4ab2b` **ANDROID: gts6lwifi: Let CX go off in suspend, and count the sleeps**
+  Not seen on the tablet yet. The statistics are in
+  `/sys/kernel/debug/qcom_stats`: `aosd` and `cxsd` should count up with each
+  longer suspend.

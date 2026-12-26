@@ -69,4 +69,9 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   So far no device behind the global clock controller asked for a voltage, so
   nothing changes for the others. The clock controller keeps the rail on at
   its lowest level while the tablet is awake; in suspend it goes with the
-  rest.
+  rest, once the wait below ends.
+
+- 2026-12-26 `452c4ab2b` **ANDROID: gts6lwifi: Let CX go off in suspend, and count the sleeps**
+  Not seen on the tablet yet. The statistics are in
+  `/sys/kernel/debug/qcom_stats`: `aosd` and `cxsd` should count up with each
+  longer suspend.

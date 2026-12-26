@@ -59,7 +59,7 @@ board's configuration, documentation and boot diagnostics.
 | `drivers/gpu/drm/panel/panel-samsung-amsa05rb06-*` | The panel driver, and Samsung's smart dimming; its colour mode and sunlight boost attributes |
 | `drivers/gpu/drm/msm/`, `drivers/phy/qualcomm/phy-qcom-qmp-combo.c`, `drivers/clk/qcom/dispcc-sm8250.c` | DisplayPort's lanes as the PHY has them, its power references, and training the link again; the PHY's way from DisplayPort back to USB; the DSI host's deferred continuous clock (`qcom,defer-continuous-clock`); the handover from the bootloader's display (autorefresh stopped and pipes unstaged before the IOMMU attaches, on every interface of a bonded panel; the display clock left running at registration); when a command mode panel shows a frame, by its TE |
 | `drivers/phy/qualcomm/phy-qcom-qmp-ufs.c` | SM8150's settings for storage at HS-G3, and the rest of those at HS-G4 |
-| `drivers/ufs/host/ufs-qcom.c` | The adaptation time of the device's receivers, and the write booster of the tablet's UFS 3.0 device |
+| `drivers/ufs/host/ufs-qcom.c`, `drivers/ufs/core/ufshcd.c` | The adaptation time of the device's receivers, and the write booster of the tablet's UFS 3.0 device |
 | `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode |
 | `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, the USB role on its way to the controller, Samsung AFC and Quick Charge 2.0, the port's supply with the Type-C controller's Rp or PD contract, and keeping the tablet awake on a computer's port |
 | `drivers/usb/typec/s2mm005.c` | The S2MM005 USB Type-C and PD controller, with DisplayPort alternate mode and the PD contract |
@@ -620,7 +620,8 @@ While devices still wait for a driver, the clock and power domain
 controllers keep the bootloader's state (`sync_state() pending`), and the
 interconnect providers keep every path at full bandwidth. The video and
 camera clock controllers are built in, so that these settle once the
-modules have loaded.
+modules have loaded. The GPU's management unit never gets a driver of its own,
+so the wait ends with a timeout (`CONFIG_FW_DEVLINK_SYNC_STATE_TIMEOUT`).
 
 ### Vibrator
 

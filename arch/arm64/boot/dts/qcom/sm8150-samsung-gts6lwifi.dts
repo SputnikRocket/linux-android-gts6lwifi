@@ -7,10 +7,10 @@
  * sm8150-sec-gts6lwifi-overlay-r0x board overlays, which together form
  * the device tree the stock kernel runs with.
  *
- * Not described yet: the Wacom W90xx digitizer (i2c14 @ 0x56), the
- * pogo-pin keyboard's controller and the A96T3X6 grip sensors, which have
- * no mainline drivers. The fingerprint sensor's SPI bus belongs to the
- * secure world. No LED is connected to the PM8150L's flash LED driver.
+ * Not described yet: the pogo-pin keyboard's controller and the A96T3X6
+ * grip sensors, which have no mainline drivers. The fingerprint sensor's SPI
+ * bus belongs to the secure world. No LED is connected to the PM8150L's
+ * flash LED driver.
  */
 
 /dts-v1/;
@@ -74,6 +74,7 @@
 		i2c3 = &i2c17;
 		i2c4 = &i2c10;
 		i2c5 = &i2c15;
+		i2c6 = &i2c14;
 		serial0 = &uart2;
 		serial1 = &uart13;
 	};
@@ -190,6 +191,21 @@
 		startup-delay-us = <10000>;
 
 		pinctrl-0 = <&codec_dcvdd_en>;
+		pinctrl-names = "default";
+	};
+
+	/* The S Pen digitizer's supply: an LDO, which a GPIO turns on */
+	digitizer_vdd: digitizer-vdd-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "digitizer_vdd";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+
+		gpio = <&tlmm 68 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		off-on-delay-us = <10000>;
+
+		pinctrl-0 = <&digitizer_vdd_en>;
 		pinctrl-names = "default";
 	};
 
@@ -1323,6 +1339,39 @@
 	};
 };
 
+/* The S Pen's digitizer, behind the panel */
+&i2c14 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	digitizer@56 {
+		compatible = "wacom,w9021";
+		reg = <0x56>;
+
+		interrupts-extended = <&tlmm 5 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&pen_int_n>, <&pen_inserted>, <&pen_flash_mode>;
+		pinctrl-names = "default";
+
+		vdd-supply = <&digitizer_vdd>;
+
+		flash-mode-gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
+		/* High with the pen on the magnets on the tablet's back */
+		pen-inserted-gpios = <&tlmm 53 GPIO_ACTIVE_HIGH>;
+
+		panel = <&panel>;
+
+		/*
+		 * It reports in the panel's landscape scan already, at 100
+		 * units per mm. Stock turns that into its portrait (x =
+		 * max y - raw y, y = raw x), in which the touchscreen
+		 * reports too, and which is this scan turned by a quarter.
+		 */
+		touchscreen-x-mm = <226>;
+		touchscreen-y-mm = <141>;
+	};
+};
+
 /* The USB Type-C and Power Delivery controller */
 &i2c15 {
 	clock-frequency = <400000>;
@@ -1865,6 +1914,13 @@
 		bias-pull-up;
 	};
 
+	digitizer_vdd_en: digitizer-vdd-en-state {
+		pins = "gpio68";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	fuel_int_n: fuel-int-n-state {
 		pins = "gpio37";
 		function = "gpio";
@@ -1908,6 +1964,27 @@
 	};
 
 	/* Quinary MI2S, the codec's: SCK, SD0, WS, SD1 (the microphones) */
+	pen_flash_mode: pen-flash-mode-state {
+		pins = "gpio11";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	pen_inserted: pen-inserted-state {
+		pins = "gpio53";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	pen_int_n: pen-int-n-state {
+		pins = "gpio5";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
 	quin_mi2s_active: quin-mi2s-active-state {
 		pins = "gpio149", "gpio150", "gpio151", "gpio152";
 		function = "spkr_i2s";

@@ -53,6 +53,9 @@
 
 #define QSEECOM_TEE_MAX_APP_NAME	64
 
+/* An application's name, with the directory its firmware is in. */
+#define QSEECOM_TEE_MAX_FW_PATH		192
+
 /*
  * TZ only accepts buffers it can reach, which on this interface means
  * qcom_tzmem memory -- SHM Bridge, where the platform has it. The sizes are
@@ -579,8 +582,9 @@ static bool qseecom_tee_uuid_is_null(const u8 *uuid)
 	return !memchr_inv(uuid, 0, TEE_IOCTL_UUID_LEN);
 }
 
-static int qseecom_tee_get_app_name(struct tee_param *param, char *name,
-				    size_t name_len)
+/* Copy a non-empty, NUL-terminated string from a parameter. */
+static int qseecom_tee_get_string(struct tee_param *param, char *str,
+				  size_t str_len)
 {
 	size_t size;
 	void *va;
@@ -593,7 +597,7 @@ static int qseecom_tee_get_app_name(struct tee_param *param, char *name,
 		return -EINVAL;
 
 	size = param->u.memref.size;
-	if (!size || size > name_len ||
+	if (!size || size > str_len ||
 	    size > tee_shm_get_size(param->u.memref.shm) ||
 	    param->u.memref.shm_offs > tee_shm_get_size(param->u.memref.shm) - size)
 		return -EINVAL;
@@ -603,15 +607,8 @@ static int qseecom_tee_get_app_name(struct tee_param *param, char *name,
 		return PTR_ERR(va);
 
 	/* Snapshot shared memory once before examining any string content. */
-	memcpy(name, va, size);
-	if (!memchr(name, 0, size) || !name[0])
-		return -EINVAL;
-
-	/*
-	 * The name becomes part of a firmware path, so it must name a file and
-	 * not a route out of the firmware directory.
-	 */
-	if (strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, ".."))
+	memcpy(str, va, size);
+	if (!memchr(str, 0, size) || !str[0])
 		return -EINVAL;
 
 	return 0;
@@ -636,7 +633,7 @@ static int qseecom_tee_open_session(struct tee_context *ctx,
 	if (arg->num_params != 1)
 		return -EINVAL;
 
-	ret = qseecom_tee_get_app_name(param, app_name, sizeof(app_name));
+	ret = qseecom_tee_get_string(param, app_name, sizeof(app_name));
 	if (ret)
 		return ret;
 
@@ -1413,8 +1410,9 @@ static int qseecom_tee_supp_load_app(struct tee_context *ctx,
 	struct qcom_tzmem_pool_config pool_config = {
 		.policy = QCOM_TZMEM_POLICY_STATIC,
 	};
-	char fw_name[QSEECOM_TEE_MAX_APP_NAME + sizeof(".mdt")];
-	char app_name[QSEECOM_TEE_MAX_APP_NAME];
+	char fw_name[QSEECOM_TEE_MAX_FW_PATH + sizeof(".mdt")];
+	char path[QSEECOM_TEE_MAX_FW_PATH];
+	const char *app_name;
 	size_t img_len, mdt_len, stage_len;
 	phys_addr_t stage_phys, img_phys;
 	const struct firmware *mdt;
@@ -1429,9 +1427,17 @@ static int qseecom_tee_supp_load_app(struct tee_context *ctx,
 	if (arg->num_params != 1 && !service)
 		return -EINVAL;
 
-	ret = qseecom_tee_get_app_name(&param[0], app_name, sizeof(app_name));
+	ret = qseecom_tee_get_string(&param[0], path, sizeof(path));
 	if (ret)
 		return ret;
+
+	/*
+	 * The application goes by its file's name, wherever the file is. The
+	 * firmware loader itself refuses a path with "..".
+	 */
+	app_name = kbasename(path);
+	if (!app_name[0] || strlen(app_name) >= QSEECOM_TEE_MAX_APP_NAME)
+		return -EINVAL;
 
 	if (service) {
 		if (param[1].attr != TEE_IOCTL_PARAM_ATTR_TYPE_VALUE_INPUT ||
@@ -1452,7 +1458,7 @@ static int qseecom_tee_supp_load_app(struct tee_context *ctx,
 			goto service_session;
 	}
 
-	snprintf(fw_name, sizeof(fw_name), "%s.mdt", app_name);
+	snprintf(fw_name, sizeof(fw_name), "%s.mdt", path);
 
 	ret = request_firmware(&mdt, fw_name, qtee->dev);
 	if (ret)

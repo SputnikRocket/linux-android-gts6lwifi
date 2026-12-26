@@ -17,7 +17,8 @@ description:
   controller, the switch is a USB role switch in the way from the connector
   to the USB controller, and passes the role on to it. The MUIC also asks
   Samsung Adaptive Fast Charging and Quick Charge 2.0 chargers for 9 V over
-  D+/D-.
+  D+/D-. Its ID pin senses a resistor, by which it tells that an accessory,
+  such as a keyboard cover, is attached to an accessory connector.
 
 properties:
   compatible:

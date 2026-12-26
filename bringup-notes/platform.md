@@ -61,3 +61,12 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-24 `96cb5f293` **ANDROID: gts6lwifi: Leave out the IOMMU driver for pKVM's guests**
   New in this base's gki_defconfig, for a virtual machine's guest, which this
   kernel never is.
+
+- 2026-12-26 `b606243f4` **dt-bindings: clock: qcom,gcc-sm8150: Add the CX power domain**
+  For the next two.
+
+- 2026-12-26 `e9a55b6e6` **arm64: dts: qcom: sm8150: Put the clock controller in the CX domain**
+  So far no device behind the global clock controller asked for a voltage, so
+  nothing changes for the others. The clock controller keeps the rail on at
+  its lowest level while the tablet is awake; in suspend it goes with the
+  rest.

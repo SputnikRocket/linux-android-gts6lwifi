@@ -12,8 +12,8 @@ each. Commits that only edit the documentation are left out.
 | [GPU](gpu.md) | 10 |
 | [Video codecs](video-codecs.md) | 25 |
 | [Cameras](cameras.md) | 13 |
-| [Audio](audio.md) | 32 |
-| [USB-C and DisplayPort](usb-c-and-displayport.md) | 69 |
+| [Audio](audio.md) | 33 |
+| [USB-C and DisplayPort](usb-c-and-displayport.md) | 70 |
 | [Battery and charging](battery-and-charging.md) | 42 |
 | [Wi-Fi](wifi.md) | 24 |
 | [Bluetooth](bluetooth.md) | 10 |
@@ -21,8 +21,8 @@ each. Commits that only edit the documentation are left out.
 | [Sensors](sensors.md) | 3 |
 | [Vibrator](vibrator.md) | 4 |
 | [Keys and cover](keys-and-cover.md) | 3 |
-| [Storage](storage.md) | 4 |
+| [Storage](storage.md) | 11 |
 | [Power and thermal](power-and-thermal.md) | 6 |
-| [Platform](platform.md) | 9 |
+| [Platform](platform.md) | 11 |
 | [Boot and diagnostics](boot-and-diagnostics.md) | 28 |
 | [Build and CI](build-and-ci.md) | 28 |

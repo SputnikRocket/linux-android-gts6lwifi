@@ -203,3 +203,6 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   A regression of Linux 6.16, reported for other Qualcomm devices, too. The
   maintainers want it fixed there or in the DSP's port driver, not in the
   shared HDMI code.
+
+- 2026-12-26 `4db128340` **ASoC: qcom: q6afe-dai: Stop a display's port before its controller**
+  The other half of the fix above: the port started, but didn't stop.

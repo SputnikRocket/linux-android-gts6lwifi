@@ -30,6 +30,40 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   binding for it, so dtbs_check flagged every node.
 
 - 2026-12-25 `13a027949` **phy: qcom: qmp-ufs: Add SM8150's settings for HS-G3**
-  The link repeats a damaged frame by itself, so no data was lost. That these
-  settings end it is likely, not proven: it also depends on the gear that the
-  storage runs at.
+  The settings for a device at HS-G3, which the driver lacked. The tablet's
+  own storage runs at HS-G4, so they don't concern the damaged frames there:
+  see the commits below.
+
+- 2026-12-26 `b606243f4` **dt-bindings: clock: qcom,gcc-sm8150: Add the CX power domain**
+  For the next two.
+
+- 2026-12-26 `e9a55b6e6` **arm64: dts: qcom: sm8150: Put the clock controller in the CX domain**
+  So far no device behind the global clock controller asked for a voltage, so
+  nothing changes for the others. The clock controller keeps the rail on at
+  its lowest level while the tablet is awake; in suspend it goes with the
+  rest.
+
+- 2026-12-26 `096e19337` **arm64: dts: qcom: sm8150: Vote for the UFS controller's voltage and bandwidth**
+  Qualcomm's clock driver raised the rail with each clock; mainline leaves
+  that to the devices, and SM8150's UFS node didn't do it. It fits when the
+  frames were damaged: in light use, and never in long reads. That this ends
+  them isn't shown yet. UFSHCD scales between the two levels by the load, as
+  before.
+
+- 2026-12-26 `54e10e563` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Run the UFS link at rate A**
+  Mainline runs HS-G4 at rate B, with receiver settings for it that aren't in
+  Qualcomm's SM8150 driver.
+
+- 2026-12-26 `75d9ad689` **phy: qcom: qmp-ufs: Complete SM8150's settings for HS-G4**
+  With them, all registers have the values of Samsung's kernel at HS-G4 rate
+  A, but for the four of the receiver that only rate B uses.
+
+- 2026-12-26 `d06b75589` **scsi: ufs: qcom: Set the device's adaptation time on v4 controllers**
+  One read from the device and one write for each change to HS-G4.
+
+- 2026-12-26 `9b72f4702` **scsi: ufs: qcom: Use the write booster of KLUEG8UHDB-C2D1**
+  Writes land in a part of the flash that takes them faster, and move on while
+  the link sleeps. Samsung's kernel turned it on for large writes only; UFSHCD
+  does while the clocks are at their highest, so the short ones at an idle
+  link don't use it. It stays off if the device says that it can't, or that
+  the buffer is worn.

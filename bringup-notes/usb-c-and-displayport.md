@@ -440,3 +440,6 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-25 `fa3dab4a8` **drm/msm/dp: Don't enable the link for a sink that is gone**
   At each unplugging, after which the tablet and the next connection worked
   all the same.
+
+- 2026-12-26 `4db128340` **ASoC: qcom: q6afe-dai: Stop a display's port before its controller**
+  The other half of the fix above: the port started, but didn't stop.

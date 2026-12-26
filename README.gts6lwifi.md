@@ -38,7 +38,8 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Power and volume keys, cover hall sensor | Work | [keys and cover](bringup-notes/keys-and-cover.md) |
 | Suspend | Works | [power and thermal](bringup-notes/power-and-thermal.md) |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 | [boot and diagnostics](bringup-notes/boot-and-diagnostics.md) |
-| S Pen (Wacom W90xx), grip sensors, pogo keyboard, fingerprint sensor | Not yet: no mainline drivers | |
+| Grip sensors: two A96T356 | To be tested: IIO proximity sensors with events, for the AOSP tree's sensors HAL | [sensors](bringup-notes/sensors.md) |
+| S Pen (Wacom W90xx), pogo keyboard, fingerprint sensor | Not yet: no mainline drivers | |
 
 ## What is in the tree
 
@@ -63,6 +64,7 @@ board's configuration, documentation and boot diagnostics.
 | `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode |
 | `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, the USB role on its way to the controller, Samsung AFC and Quick Charge 2.0, the port's supply with the Type-C controller's Rp or PD contract, and keeping the tablet awake on a computer's port |
 | `drivers/usb/typec/s2mm005.c` | The S2MM005 USB Type-C and PD controller, with DisplayPort alternate mode and the PD contract |
+| `drivers/iio/proximity/a96t356.c` | The grip sensors |
 | `drivers/power/supply/sm5705_fuel_gauge.c`, `sm5705_charger.c`, `power_supply_core.c` | The SM5705's fuel gauge and charger (whose boost powers the USB port for OTG; fast charging; a cooling device; userspace's charge behaviour and float voltage), and the battery's charging past its alert temperatures |
 | `drivers/media/platform/qcom/venus/` | SM8150's video encoder and decoder (IRIS1) |
 | `drivers/media/platform/qcom/camss/`, `drivers/media/i2c/s5k4ha.c` | SM8150's camera subsystem (Titan 175), and the S5K4HA and S5K5E9 sensors |
@@ -581,9 +583,20 @@ crashes as soon as hexagonrpcd attaches.
 
 Known issue: the sensor domain sometimes crashes on resume from suspend, in
 the DSP's FastRPC code; remoteproc restarts the SLPI, init restarts
-hexagonrpcd, and the AOSP tree's HAL streams again. The grip (SAR)
-sensors, ABOV A96T3x6, are on bit-banged I2C buses of the main processor,
-with no driver yet.
+hexagonrpcd, and the AOSP tree's HAL streams again.
+
+The two grip (SAR) sensors, ABOV A96T356, aren't on the SLPI but on I2C
+buses of the main processor's, made of GPIOs. Each is an IIO device, by its
+label `proximity-grip` or `proximity-wifi` (stock's `a96t3x6` and
+`a96t3x6_wifi`), with two proximity channels. **To be tested**: at boot the
+kernel's log should have, for one, "firmware model 0xcb, version 0x02" and
+for the other "firmware model 0xcc, version 0x02", or a later version. Those
+are the models of the firmware in stock's kernel for this tablet, and its
+versions; stock updates older ones, which this driver doesn't. Then, in the
+device's directory in `/sys/bus/iio/devices`, a channel's
+`in_proximityN_raw` should rise past its
+`events/in_proximityN_thresh_falling_value` with a hand on one of the
+tablet's edges.
 
 ### Video codecs
 

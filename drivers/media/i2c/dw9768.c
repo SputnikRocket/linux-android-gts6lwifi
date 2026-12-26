@@ -239,29 +239,19 @@ static int dw9768_init(struct dw9768 *dw9768)
 	if (ret < 0)
 		return ret;
 
-	/* Set AAC mode */
+	/* Set AAC mode and clock presc */
 	ret = dw9768_mod_reg(dw9768, DW9768_AAC_PRESC_REG,
-			     DW9768_AAC_MODE_SEL_MASK,
-			     dw9768->aac_mode << 5);
+			     DW9768_AAC_MODE_SEL_MASK |
+			     DW9768_CLOCK_PRE_SCALE_SEL_MASK,
+			     dw9768->aac_mode << 5 | dw9768->clock_presc);
 	if (ret < 0)
 		return ret;
 
-	/* Set clock presc */
-	if (dw9768->clock_presc != DW9768_CLOCK_PRE_SCALE_DEFAULT) {
-		ret = dw9768_mod_reg(dw9768, DW9768_AAC_PRESC_REG,
-				     DW9768_CLOCK_PRE_SCALE_SEL_MASK,
-				     dw9768->clock_presc);
-		if (ret < 0)
-			return ret;
-	}
-
 	/* Set AAC Timing */
-	if (dw9768->aac_timing != DW9768_AAC_TIME_DEFAULT) {
-		ret = i2c_smbus_write_byte_data(client, DW9768_AAC_TIME_REG,
-						dw9768->aac_timing);
-		if (ret < 0)
-			return ret;
-	}
+	ret = i2c_smbus_write_byte_data(client, DW9768_AAC_TIME_REG,
+					dw9768->aac_timing);
+	if (ret < 0)
+		return ret;
 
 	for (val = dw9768->focus->val % DW9768_MOVE_STEPS;
 	     val <= dw9768->focus->val;

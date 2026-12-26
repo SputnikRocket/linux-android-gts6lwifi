@@ -14,6 +14,7 @@
 #include <linux/minmax.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
 #include <linux/stringify.h>
@@ -204,6 +205,11 @@ static int ice40_fpga_probe(struct spi_device *spi)
 		dev_err(dev, "Failed to get CRESET_B GPIO: %d\n", ret);
 		return ret;
 	}
+
+	/* Powered in reset, so that it waits for its configuration over SPI */
+	ret = devm_regulator_get_enable(dev, "vcc");
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to enable VCC\n");
 
 	mgr = devm_fpga_mgr_register(dev, "Lattice iCE40 FPGA Manager",
 				     &ice40_fpga_ops, priv);

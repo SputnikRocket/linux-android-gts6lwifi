@@ -8,6 +8,7 @@
  *	Copyright (C) 2012, Samsung Electronics Co. Ltd.
  */
 
+#include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
@@ -22,15 +23,30 @@
 #define CMD_QUERY_RETRIES	8
 
 /* Message length */
-#define CMD_QUERY_NUM_MAX	9
-#define MSG_COORD_NUM_MAX	12
+#define CMD_QUERY_POS_MAX	16
+#define CMD_QUERY_NUM_MAX	15
+#define MSG_COORD_NUM_MAX	17
 
 /* Commands */
 #define CMD_QUERY		0x2a
 
+/* Message types, where messages have one */
+#define MSG_TYPE_MASK		GENMASK(3, 0)
+#define MSG_TYPE_COORD		1
+
+/* The pressure in messages that have a type: the bits above it aren't part of it */
+#define MSG_TYPED_PRESSURE_MASK	GENMASK(11, 0)
+
+/*
+ * @cmd_query_pos: where the answer to a query starts. If not 0, it follows the
+ *		   coordinates in what the controller sends, without a command.
+ * @msg_typed: messages say what they are in their first byte's lower half
+ */
 struct wacom_w9000_variant {
+	const u8 cmd_query_pos;
 	const u8 cmd_query_num;
 	const u8 msg_coord_num;
+	const bool msg_typed;
 	const char *name;
 };
 
@@ -52,6 +68,17 @@ struct wacom_w9000_data {
 
 	bool pen_proximity;
 };
+
+static int wacom_w9000_recv(struct i2c_client *client, u8 len, u8 *data)
+{
+	int res;
+
+	res = i2c_master_recv(client, data, len);
+	if (res != len)
+		return res < 0 ? res : -EIO;
+
+	return 0;
+}
 
 static int wacom_w9000_read(struct i2c_client *client, u8 command, u8 len, u8 *data)
 {
@@ -83,16 +110,22 @@ static int wacom_w9000_read(struct i2c_client *client, u8 command, u8 len, u8 *d
 
 static int wacom_w9000_query(struct wacom_w9000_data *wacom_data)
 {
+	const struct wacom_w9000_variant *variant = wacom_data->variant;
 	struct i2c_client *client = wacom_data->client;
 	struct device *dev = &wacom_data->client->dev;
-	u8 data[CMD_QUERY_NUM_MAX];
+	u8 buf[CMD_QUERY_POS_MAX + CMD_QUERY_NUM_MAX];
+	u8 *data = buf + variant->cmd_query_pos;
 	int retry;
 	int error;
 
 	for (retry = 0; retry < CMD_QUERY_RETRIES; retry++) {
-		error = wacom_w9000_read(client, CMD_QUERY,
-					 wacom_data->variant->cmd_query_num,
-					 data);
+		if (variant->cmd_query_pos)
+			error = wacom_w9000_recv(client,
+						 variant->cmd_query_pos +
+						 variant->cmd_query_num, buf);
+		else
+			error = wacom_w9000_read(client, CMD_QUERY,
+						 variant->cmd_query_num, data);
 		if (!error && data[0] == 0x0f)
 			break;
 	}
@@ -103,8 +136,7 @@ static int wacom_w9000_query(struct wacom_w9000_data *wacom_data)
 	if (data[0] != 0x0f)
 		return -EIO;
 
-	dev_dbg(dev, "query: %*ph, %d\n",
-		wacom_data->variant->cmd_query_num, data, retry);
+	dev_dbg(dev, "query: %*ph, %d\n", variant->cmd_query_num, data, retry);
 
 	wacom_data->prop.max_x = get_unaligned_be16(&data[1]);
 	wacom_data->prop.max_y = get_unaligned_be16(&data[3]);
@@ -159,15 +191,18 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 	u8 distance = 0;
 	int error;
 
-	error = i2c_master_recv(client, data, wacom_data->variant->msg_coord_num);
-	if (error != wacom_data->variant->msg_coord_num) {
-		if (error >= 0)
-			error = -EIO;
+	error = wacom_w9000_recv(client, wacom_data->variant->msg_coord_num, data);
+	if (error) {
 		dev_err_ratelimited(dev, "%s: i2c receive failed (%d)\n", __func__, error);
 		return;
 	}
 
 	dev_dbg(dev, "data: %*ph\n", wacom_data->variant->msg_coord_num, data);
+
+	/* The others are notices and replies to commands */
+	if (wacom_data->variant->msg_typed &&
+	    (data[0] & MSG_TYPE_MASK) != MSG_TYPE_COORD)
+		return;
 
 	if (data[0] & BIT(7)) {
 		wacom_data->pen_proximity = true;
@@ -179,6 +214,8 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 		x = get_unaligned_be16(&data[1]);
 		y = get_unaligned_be16(&data[3]);
 		pressure = get_unaligned_be16(&data[5]);
+		if (wacom_data->variant->msg_typed)
+			pressure &= MSG_TYPED_PRESSURE_MASK;
 
 		if (wacom_data->variant->msg_coord_num > 7)
 			distance = data[7];
@@ -266,7 +303,8 @@ static int wacom_w9000_probe(struct i2c_client *client)
 		return -EINVAL;
 	}
 
-	if (wacom_data->variant->cmd_query_num > CMD_QUERY_NUM_MAX ||
+	if (wacom_data->variant->cmd_query_pos > CMD_QUERY_POS_MAX ||
+	    wacom_data->variant->cmd_query_num > CMD_QUERY_NUM_MAX ||
 	    wacom_data->variant->msg_coord_num > MSG_COORD_NUM_MAX) {
 		dev_err(dev, "Length of message for %s exceeds the maximum\n",
 			wacom_data->variant->name);
@@ -414,10 +452,23 @@ static const struct wacom_w9000_variant w9007a_v1 = {
 	.name = "Wacom W9007A V1 Digitizer",
 };
 
+/*
+ * Samsung's driver reads one byte more than the 16 of a message, on each
+ * interrupt: do the same, as the controller takes its interrupt back once read
+ */
+static const struct wacom_w9000_variant w9021 = {
+	.cmd_query_pos	= 16,
+	.cmd_query_num	= 15,
+	.msg_coord_num	= 17,
+	.msg_typed	= true,
+	.name = "Wacom W9021 Digitizer",
+};
+
 static const struct of_device_id wacom_w9000_of_match[] = {
 	{ .compatible = "wacom,w9002", .data = &w9002 },
 	{ .compatible = "wacom,w9007a-lt03", .data = &w9007a_lt03, },
 	{ .compatible = "wacom,w9007a-v1", .data = &w9007a_v1, },
+	{ .compatible = "wacom,w9021", .data = &w9021, },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wacom_w9000_of_match);
@@ -426,6 +477,7 @@ static const struct i2c_device_id wacom_w9000_id[] = {
 	{ .name = "w9002", .driver_data = (kernel_ulong_t)&w9002 },
 	{ .name = "w9007a-lt03", .driver_data = (kernel_ulong_t)&w9007a_lt03 },
 	{ .name = "w9007a-v1", .driver_data = (kernel_ulong_t)&w9007a_v1 },
+	{ .name = "w9021", .driver_data = (kernel_ulong_t)&w9021 },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, wacom_w9000_id);

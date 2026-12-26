@@ -1,7 +1,8 @@
 # Sensors
 
 The sensors run on the SLPI. FastRPC fixes let hexagonrpcd serve the SLPI's
-sensor domain without crashing it.
+sensor domain without crashing it. The two grip sensors are on the main
+processor's I2C, with a driver of their own, to be tested.
 
 See also: the AOSP tree's bringup-notes/sensors.md, for the other tree's side, where it has one.
 
@@ -35,3 +36,20 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   three. It lists what is left: the Wacom digitizer, the pogo-pin keyboard's
   controller and the grip sensors, which have no mainline drivers, and the
   PMIC's flash LED; the fingerprint sensor's bus belongs to the secure world.
+
+- 2026-12-26 `1bdded560` **dt-bindings: iio: proximity: Add the ABOV A96T356**
+  A touch microcontroller with two channels of capacitive proximity sensing,
+  which Samsung's phones and tablets have as their grip sensors.
+
+- 2026-12-26 `4b06bb0a8` **iio: proximity: a96t356: Add a driver for ABOV's A96T356**
+  Each sensor tells, for two electrodes, that a hand or a body is close: an
+  IIO proximity channel for each, with threshold events. The registers and
+  the sequences are those of Samsung's driver (a96t3x6). Left out are the
+  update of the sensor's firmware and waking the system for an event.
+
+- 2026-12-26 `7b8f1c1a3` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the grip sensors**
+  Two A96T356, each on an I2C bus of two GPIOs that no serial engine has, with
+  one supply for both, as in Samsung's device tree.
+
+- 2026-12-26 `9981ec54a` **ANDROID: gts6lwifi: Build the grip sensors' driver**
+  And that of their I2C buses, which are GPIOs.

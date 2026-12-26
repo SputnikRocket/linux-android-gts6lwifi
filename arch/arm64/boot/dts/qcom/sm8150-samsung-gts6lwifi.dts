@@ -7,10 +7,9 @@
  * sm8150-sec-gts6lwifi-overlay-r0x board overlays, which together form
  * the device tree the stock kernel runs with.
  *
- * Not described yet: the Wacom W90xx digitizer (i2c14 @ 0x56) and the
- * A96T3X6 grip sensors, which have no mainline drivers. The fingerprint
- * sensor's SPI bus belongs to the secure world. No LED is connected to the
- * PM8150L's flash LED driver.
+ * Not described yet: the Wacom W90xx digitizer (i2c14 @ 0x56), which has
+ * no mainline driver. The fingerprint sensor's SPI bus belongs to the
+ * secure world. No LED is connected to the PM8150L's flash LED driver.
  */
 
 /dts-v1/;
@@ -218,6 +217,73 @@
 			debounce-interval = <15>;
 			linux,can-disable;
 			wakeup-source;
+		};
+	};
+
+	/* Both grip sensors' supply: an LDO, which a GPIO turns on */
+	grip_vdd: grip-vdd-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "grip_vdd";
+
+		gpio = <&tlmm 35 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+
+		pinctrl-0 = <&grip_vdd_en>;
+		pinctrl-names = "default";
+	};
+
+	/*
+	 * The grip sensors: stock's "a96t3x6", which its LTE sibling has for
+	 * the cellular antennas, and "a96t3x6_wifi", for the Wi-Fi ones. The
+	 * GPIOs of their buses have no serial engine.
+	 */
+	i2c-grip {
+		compatible = "i2c-gpio";
+		sda-gpios = <&tlmm 79 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&tlmm 80 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+
+		pinctrl-0 = <&grip_i2c_default>;
+		pinctrl-names = "default";
+
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		proximity@20 {
+			compatible = "abov,a96t356";
+			reg = <0x20>;
+
+			interrupts-extended = <&tlmm 91 IRQ_TYPE_LEVEL_LOW>;
+
+			vdd-supply = <&grip_vdd>;
+			label = "proximity-grip";
+
+			pinctrl-0 = <&grip_int_n>;
+			pinctrl-names = "default";
+		};
+	};
+
+	i2c-grip-wifi {
+		compatible = "i2c-gpio";
+		sda-gpios = <&tlmm 104 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&tlmm 102 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+
+		pinctrl-0 = <&grip_wifi_i2c_default>;
+		pinctrl-names = "default";
+
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		proximity@20 {
+			compatible = "abov,a96t356";
+			reg = <0x20>;
+
+			interrupts-extended = <&tlmm 90 IRQ_TYPE_LEVEL_LOW>;
+
+			vdd-supply = <&grip_vdd>;
+			label = "proximity-wifi";
+
+			pinctrl-0 = <&grip_wifi_int_n>;
+			pinctrl-names = "default";
 		};
 	};
 
@@ -1007,6 +1073,7 @@
 		pinctrl-0 = <&cam_rear_mclk>, <&cam_rear_reset_n>;
 		pinctrl-names = "default";
 
+		lens-focus = <&cam_rear_lens>;
 		orientation = <1>;
 		rotation = <90>;
 
@@ -1090,6 +1157,24 @@
 				remote-endpoint = <&camss_csiphy2_ep>;
 			};
 		};
+	};
+};
+
+&cci1_i2c1 {
+	/* Stock reads the camera modules' EEPROMs on this bus at this rate */
+	clock-frequency = <400000>;
+
+	/* Rear wide camera's autofocus actuator, with stock's AAC settings */
+	cam_rear_lens: camera-lens@c {
+		compatible = "dongwoon,dw9808";
+		reg = <0x0c>;
+
+		vin-supply = <&cam_vio>;
+		vdd-supply = <&cam_rear_avdd>;
+
+		dongwoon,aac-mode = <3>;
+		dongwoon,aac-timing = <0x1f>;
+		dongwoon,clock-presc = <1>;
 	};
 };
 
@@ -1956,6 +2041,41 @@
 
 	fuel_int_n: fuel-int-n-state {
 		pins = "gpio37";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	grip_i2c_default: grip-i2c-default-state {
+		pins = "gpio79", "gpio80";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	grip_int_n: grip-int-n-state {
+		pins = "gpio91";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	grip_vdd_en: grip-vdd-en-state {
+		pins = "gpio35";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	grip_wifi_i2c_default: grip-wifi-i2c-default-state {
+		pins = "gpio102", "gpio104";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	grip_wifi_int_n: grip-wifi-int-n-state {
+		pins = "gpio90";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;

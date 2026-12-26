@@ -39,7 +39,8 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Suspend | Works | [power and thermal](bringup-notes/power-and-thermal.md) |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 | [boot and diagnostics](bringup-notes/boot-and-diagnostics.md) |
 | Keyboard cover with touchpad (EF-DT860), on the pogo pins | Keys, touchpad, waking by a key, and fast charging with the cover attached (written from Samsung's driver, to be tested) | [Keys and cover](bringup-notes/keys-and-cover.md) |
-| S Pen (Wacom W90xx), grip sensors, fingerprint sensor | Not yet: no mainline drivers | |
+| Grip sensors: two A96T356 | To be tested: IIO proximity sensors with events, for the AOSP tree's sensors HAL | [sensors](bringup-notes/sensors.md) |
+| S Pen (Wacom W90xx), fingerprint sensor | Not yet: no mainline drivers | |
 
 ## What is in the tree
 
@@ -65,6 +66,7 @@ board's configuration, documentation and boot diagnostics.
 | `drivers/input/keyboard/samsung-ef-dt860.c`, `drivers/fpga/ice40-spi.c` | The keyboard cover's driver; the supply of the FPGA between the pogo pins and the I2C bus, and its image in transfers that the SPI controller's DMA takes |
 | `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, the USB role on its way to the controller, Samsung AFC and Quick Charge 2.0, the port's supply with the Type-C controller's Rp or PD contract, keeping the tablet awake on a computer's port, and whether the keyboard cover is attached |
 | `drivers/usb/typec/s2mm005.c` | The S2MM005 USB Type-C and PD controller, with DisplayPort alternate mode and the PD contract |
+| `drivers/iio/proximity/a96t356.c` | The grip sensors |
 | `drivers/power/supply/sm5705_fuel_gauge.c`, `sm5705_charger.c`, `power_supply_core.c` | The SM5705's fuel gauge and charger (whose boost powers the USB port for OTG; fast charging; a cooling device; userspace's charge behaviour and float voltage), and the battery's charging past its alert temperatures |
 | `drivers/media/platform/qcom/venus/` | SM8150's video encoder and decoder (IRIS1) |
 | `drivers/media/platform/qcom/camss/`, `drivers/media/i2c/s5k4ha.c` | SM8150's camera subsystem (Titan 175), and the S5K4HA and S5K5E9 sensors |
@@ -584,9 +586,20 @@ crashes as soon as hexagonrpcd attaches.
 
 Known issue: the sensor domain sometimes crashes on resume from suspend, in
 the DSP's FastRPC code; remoteproc restarts the SLPI, init restarts
-hexagonrpcd, and the AOSP tree's HAL streams again. The grip (SAR)
-sensors, ABOV A96T3x6, are on bit-banged I2C buses of the main processor,
-with no driver yet.
+hexagonrpcd, and the AOSP tree's HAL streams again.
+
+The two grip (SAR) sensors, ABOV A96T356, aren't on the SLPI but on I2C
+buses of the main processor's, made of GPIOs. Each is an IIO device, by its
+label `proximity-grip` or `proximity-wifi` (stock's `a96t3x6` and
+`a96t3x6_wifi`), with two proximity channels. **To be tested**: at boot the
+kernel's log should have, for one, "firmware model 0xcb, version 0x02" and
+for the other "firmware model 0xcc, version 0x02", or a later version. Those
+are the models of the firmware in stock's kernel for this tablet, and its
+versions; stock updates older ones, which this driver doesn't. Then, in the
+device's directory in `/sys/bus/iio/devices`, a channel's
+`in_proximityN_raw` should rise past its
+`events/in_proximityN_thresh_falling_value` with a hand on one of the
+tablet's edges.
 
 ### Video codecs
 
@@ -670,8 +683,15 @@ from the GPL MediaTek camera sources (revision 37); its PLL and MIPI
 settings, and all of the S5K5E9's, are the ones this tablet's camera
 modules use at 19.2 MHz.
 
-Not yet: the rear autofocus actuator (CCI1 bus 1, 0x18; its chip is
-unknown) and the camera modules' EEPROMs.
+The rear wide camera's autofocus actuator is a Dongwoon DW9808 (CCI1 bus 1,
+0x0c), which mainline's DW9768 driver runs, with stock's settings. Stock's
+kernel configuration names the chip, and its device tree gives the address as
+0x18, in 8 bits like the sensors'. It is a subdevice of its own (`dw9768`),
+linked to the sensor's: its `focus_absolute` control sets the lens position,
+from 0 (at rest) to 1023, and it powers down 1 s after its last user closes
+it. The AOSP tree's libcamera focuses with it.
+
+Not yet: the camera modules' EEPROMs.
 
 There is no flash LED: the tablet has none. The PM8150L and the SM5705 can
 both drive one, but nothing in stock's device tree uses either for a camera

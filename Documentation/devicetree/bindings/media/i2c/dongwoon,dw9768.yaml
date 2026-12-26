@@ -22,6 +22,7 @@ properties:
   compatible:
     enum:
       - dongwoon,dw9768 # for DW9768 VCM
+      - dongwoon,dw9808 # for DW9808 VCM
       - giantec,gt9769  # for GT9769 VCM
 
   reg:

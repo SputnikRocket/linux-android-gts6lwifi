@@ -15,15 +15,13 @@ description: |
   The firmware of controllers in different devices may differ. This can also
   affect the controller's behavior.
 
-allOf:
-  - $ref: touchscreen.yaml#
-
 properties:
   compatible:
     enum:
       - wacom,w9002
       - wacom,w9007a-lt03
       - wacom,w9007a-v1
+      - wacom,w9021
 
   reg:
     maxItems: 1
@@ -36,6 +34,13 @@ properties:
   flash-mode-gpios:
     maxItems: 1
 
+  pen-inserted-gpios:
+    maxItems: 1
+    description:
+      Output of the controller, active while it senses the pen in the slot or
+      on the holder that the device has for it. The controller senses the pen
+      there with the display off as well, and so stays powered.
+
   reset-gpios:
     maxItems: 1
 
@@ -43,6 +48,18 @@ required:
   - compatible
   - reg
   - interrupts
+
+allOf:
+  - $ref: touchscreen.yaml#
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: wacom,w9021
+    then:
+      properties:
+        pen-inserted-gpios: false
 
 unevaluatedProperties: false
 
@@ -69,5 +86,30 @@ examples:
             touchscreen-x-mm = <216>;
             touchscreen-y-mm = <135>;
             touchscreen-inverted-x;
+        };
+    };
+
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        digitizer@56 {
+            compatible = "wacom,w9021";
+            reg = <0x56>;
+            interrupts-extended = <&tlmm 5 IRQ_TYPE_LEVEL_LOW>;
+
+            vdd-supply = <&digitizer_vdd>;
+
+            flash-mode-gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
+            pen-inserted-gpios = <&tlmm 53 GPIO_ACTIVE_HIGH>;
+
+            panel = <&panel>;
+
+            touchscreen-x-mm = <226>;
+            touchscreen-y-mm = <141>;
         };
     };

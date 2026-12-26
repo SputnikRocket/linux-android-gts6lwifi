@@ -38,8 +38,9 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Power and volume keys, cover hall sensor | Work | [keys and cover](bringup-notes/keys-and-cover.md) |
 | Suspend | Works | [power and thermal](bringup-notes/power-and-thermal.md) |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 | [boot and diagnostics](bringup-notes/boot-and-diagnostics.md) |
+| S Pen: Wacom W9021 | To be tested: position, pressure, tilt, height, the side button, and whether the pen is on the tablet's back | [S Pen](bringup-notes/s-pen.md) |
 | Grip sensors: two A96T356 | To be tested: IIO proximity sensors with events, for the AOSP tree's sensors HAL | [sensors](bringup-notes/sensors.md) |
-| S Pen (Wacom W90xx), pogo keyboard, fingerprint sensor | Not yet: no mainline drivers | |
+| Pogo keyboard, fingerprint sensor | Not yet: no mainline drivers | |
 
 ## What is in the tree
 
@@ -62,6 +63,7 @@ board's configuration, documentation and boot diagnostics.
 | `drivers/phy/qualcomm/phy-qcom-qmp-ufs.c` | SM8150's settings for storage at HS-G3, and the rest of those at HS-G4 |
 | `drivers/ufs/host/ufs-qcom.c`, `drivers/ufs/core/ufshcd.c` | The adaptation time of the device's receivers, and the write booster of the tablet's UFS 3.0 device |
 | `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode |
+| `drivers/input/touchscreen/wacom_w9000.c` | The S Pen digitizer's driver: the W9021, its tilt, the pen on the tablet's back, and its power following the panel |
 | `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, the USB role on its way to the controller, Samsung AFC and Quick Charge 2.0, the port's supply with the Type-C controller's Rp or PD contract, and keeping the tablet awake on a computer's port |
 | `drivers/usb/typec/s2mm005.c` | The S2MM005 USB Type-C and PD controller, with DisplayPort alternate mode and the PD contract |
 | `drivers/iio/proximity/a96t356.c` | The grip sensors |

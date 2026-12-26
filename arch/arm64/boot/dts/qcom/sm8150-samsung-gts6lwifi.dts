@@ -980,6 +980,7 @@
 		pinctrl-0 = <&cam_rear_mclk>, <&cam_rear_reset_n>;
 		pinctrl-names = "default";
 
+		lens-focus = <&cam_rear_lens>;
 		orientation = <1>;
 		rotation = <90>;
 
@@ -1063,6 +1064,24 @@
 				remote-endpoint = <&camss_csiphy2_ep>;
 			};
 		};
+	};
+};
+
+&cci1_i2c1 {
+	/* Stock reads the camera modules' EEPROMs on this bus at this rate */
+	clock-frequency = <400000>;
+
+	/* Rear wide camera's autofocus actuator, with stock's AAC settings */
+	cam_rear_lens: camera-lens@c {
+		compatible = "dongwoon,dw9808";
+		reg = <0x0c>;
+
+		vin-supply = <&cam_vio>;
+		vdd-supply = <&cam_rear_avdd>;
+
+		dongwoon,aac-mode = <3>;
+		dongwoon,aac-timing = <0x1f>;
+		dongwoon,clock-presc = <1>;
 	};
 };
 

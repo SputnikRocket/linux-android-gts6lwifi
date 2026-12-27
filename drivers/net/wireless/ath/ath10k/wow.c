@@ -470,6 +470,44 @@ static int ath10k_vif_wow_arp_ns_offload(struct ath10k_vif *arvif, bool enable)
 					 arvif->vif->addr);
 }
 
+/*
+ * Have the firmware answer the AP's group key handshakes, and take the new
+ * keys. Not with PMF: the host checks protected broadcast management frames
+ * itself, for which it needs the IGTK that comes with the GTK.
+ */
+static int ath10k_vif_wow_gtk_offload(struct ath10k_vif *arvif, bool enable)
+{
+	struct ath10k *ar = arvif->ar;
+	struct ieee80211_sta *sta;
+	bool pmf;
+	int ret;
+
+	if (!arvif->gtk_rekey_data.valid ||
+	    !test_bit(WMI_SERVICE_GTK_OFFLOAD, ar->wmi.svc_map))
+		return 0;
+
+	rcu_read_lock();
+	sta = ieee80211_find_sta(arvif->vif, arvif->bssid);
+	pmf = !sta || sta->mfp;
+	rcu_read_unlock();
+	if (pmf)
+		return 0;
+
+	if (enable)
+		return ath10k_wmi_gtk_offload(ar, arvif->vdev_id,
+					      WMI_GTK_OFFLOAD_OP_ENABLE,
+					      &arvif->gtk_rekey_data);
+
+	/* the counter for the supplicant, before it is lost */
+	ret = ath10k_wmi_gtk_offload(ar, arvif->vdev_id,
+				     WMI_GTK_OFFLOAD_OP_GET_STATUS, NULL);
+	if (ret)
+		return ret;
+
+	return ath10k_wmi_gtk_offload(ar, arvif->vdev_id,
+				      WMI_GTK_OFFLOAD_OP_DISABLE, NULL);
+}
+
 static int ath10k_wow_protocol_offload(struct ath10k *ar, bool enable)
 {
 	struct ath10k_vif *arvif;
@@ -484,6 +522,14 @@ static int ath10k_wow_protocol_offload(struct ath10k *ar, bool enable)
 		ret = ath10k_vif_wow_arp_ns_offload(arvif, enable);
 		if (ret && ret != -EOPNOTSUPP) {
 			ath10k_warn(ar, "failed to %s arp and ns offload on vdev %i: %d\n",
+				    enable ? "enable" : "disable",
+				    arvif->vdev_id, ret);
+			return ret;
+		}
+
+		ret = ath10k_vif_wow_gtk_offload(arvif, enable);
+		if (ret && ret != -EOPNOTSUPP) {
+			ath10k_warn(ar, "failed to %s gtk offload on vdev %i: %d\n",
 				    enable ? "enable" : "disable",
 				    arvif->vdev_id, ret);
 			return ret;

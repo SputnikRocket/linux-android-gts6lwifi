@@ -3219,6 +3219,7 @@ static void ath10k_bss_disassoc(struct ieee80211_hw *hw,
 	}
 
 	arvif->def_wep_key_idx = -1;
+	memzero_explicit(&arvif->gtk_rekey_data, sizeof(arvif->gtk_rekey_data));
 
 	ret = ath10k_mac_vif_recalc_txbf(ar, vif, vht_cap);
 	if (ret) {
@@ -9609,6 +9610,29 @@ exit:
 	return ret;
 }
 
+static void ath10k_mac_op_set_rekey_data(struct ieee80211_hw *hw,
+					 struct ieee80211_vif *vif,
+					 struct cfg80211_gtk_rekey_data *data)
+{
+	struct ath10k *ar = hw->priv;
+	struct ath10k_vif *arvif = (void *)vif->drv_priv;
+	struct ath10k_gtk_rekey_data *rekey = &arvif->gtk_rekey_data;
+
+	mutex_lock(&ar->conf_mutex);
+
+	rekey->valid = data->kek_len == sizeof(rekey->kek) &&
+		       data->kck_len == sizeof(rekey->kck);
+	if (rekey->valid) {
+		memcpy(rekey->kek, data->kek, sizeof(rekey->kek));
+		memcpy(rekey->kck, data->kck, sizeof(rekey->kck));
+		/* big endian from the supplicant, little endian for the firmware */
+		rekey->replay_ctr =
+			cpu_to_le64(get_unaligned_be64(data->replay_ctr));
+	}
+
+	mutex_unlock(&ar->conf_mutex);
+}
+
 #if IS_ENABLED(CONFIG_IPV6)
 static void ath10k_mac_add_ns_offload(struct ath10k_arp_ns_offload *offload,
 				      const struct in6_addr *addr, bool anycast)
@@ -9714,6 +9738,7 @@ static const struct ieee80211_ops ath10k_ops = {
 	.sta_add_debugfs		= ath10k_sta_add_debugfs,
 #endif
 	.set_sar_specs			= ath10k_mac_set_sar_specs,
+	.set_rekey_data			= ath10k_mac_op_set_rekey_data,
 #if IS_ENABLED(CONFIG_IPV6)
 	.ipv6_addr_change		= ath10k_mac_op_ipv6_addr_change,
 #endif

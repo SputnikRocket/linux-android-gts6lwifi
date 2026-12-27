@@ -2720,4 +2720,20 @@ struct wmi_tlv_set_arp_ns_offload_cmd {
 	 */
 } __packed;
 
+struct wmi_tlv_gtk_offload_cmd {
+	__le32 vdev_id;
+	__le32 flags; /* enum wmi_gtk_offload_op */
+	u8 kek[NL80211_KEK_LEN];
+	u8 kck[NL80211_KCK_LEN];
+	__le64 replay_ctr;
+} __packed;
+
+/* The keys follow, which the host doesn't use */
+struct wmi_tlv_gtk_offload_status_ev {
+	__le32 vdev_id;
+	__le32 flags;
+	__le32 refresh_cnt;
+	__le64 replay_ctr;
+} __packed;
+
 #endif

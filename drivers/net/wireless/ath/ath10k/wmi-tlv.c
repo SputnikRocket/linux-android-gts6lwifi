@@ -27,6 +27,8 @@ struct wmi_tlv_policy {
 };
 
 static const struct wmi_tlv_policy wmi_tlv_policies[] = {
+	[WMI_TLV_TAG_STRUCT_GTK_OFFLOAD_STATUS_EVENT]
+		= { .min_len = sizeof(struct wmi_tlv_gtk_offload_status_ev) },
 	[WMI_TLV_TAG_ARRAY_BYTE]
 		= { .min_len = 0 },
 	[WMI_TLV_TAG_ARRAY_UINT32]
@@ -633,6 +635,49 @@ static int ath10k_wmi_tlv_event_peer_delete_resp(struct ath10k *ar,
 	return 0;
 }
 
+/* Tells the supplicant the replay counter that the firmware got to */
+static void ath10k_wmi_tlv_event_gtk_offload_status(struct ath10k *ar,
+						    struct sk_buff *skb)
+{
+	const struct wmi_tlv_gtk_offload_status_ev *ev;
+	struct ath10k_vif *arvif;
+	__be64 replay_ctr;
+	const void **tb;
+
+	tb = ath10k_wmi_tlv_parse_alloc(ar, skb->data, skb->len, GFP_ATOMIC);
+	if (IS_ERR(tb)) {
+		ath10k_warn(ar, "failed to parse gtk offload status event: %ld\n",
+			    PTR_ERR(tb));
+		return;
+	}
+
+	ev = tb[WMI_TLV_TAG_STRUCT_GTK_OFFLOAD_STATUS_EVENT];
+	if (!ev) {
+		ath10k_warn(ar, "failed to fetch gtk offload status event\n");
+		goto out;
+	}
+
+	ath10k_dbg(ar, ATH10K_DBG_WMI,
+		   "wmi tlv gtk offload status vdev_id %u refresh_cnt %u\n",
+		   __le32_to_cpu(ev->vdev_id), __le32_to_cpu(ev->refresh_cnt));
+
+	/* without a rekey, the supplicant's counter is still right */
+	if (!ev->refresh_cnt)
+		goto out;
+
+	rcu_read_lock();
+	arvif = ath10k_get_arvif(ar, __le32_to_cpu(ev->vdev_id));
+	if (arvif) {
+		replay_ctr = cpu_to_be64(le64_to_cpu(ev->replay_ctr));
+		ieee80211_gtk_rekey_notify(arvif->vif, arvif->bssid,
+					   (const u8 *)&replay_ctr, GFP_ATOMIC);
+	}
+	rcu_read_unlock();
+
+out:
+	kfree(tb);
+}
+
 /***********/
 /* TLV ops */
 /***********/
@@ -744,7 +789,7 @@ static void ath10k_wmi_tlv_op_rx(struct ath10k *ar, struct sk_buff *skb)
 		ath10k_wmi_event_pdev_ftm_intg(ar, skb);
 		break;
 	case WMI_TLV_GTK_OFFLOAD_STATUS_EVENTID:
-		ath10k_wmi_event_gtk_offload_status(ar, skb);
+		ath10k_wmi_tlv_event_gtk_offload_status(ar, skb);
 		break;
 	case WMI_TLV_GTK_REKEY_FAIL_EVENTID:
 		ath10k_wmi_event_gtk_rekey_fail(ar, skb);
@@ -3961,6 +4006,38 @@ ath10k_wmi_tlv_op_gen_arp_ns_offload(struct ath10k *ar, u32 vdev_id,
 	return skb;
 }
 
+static struct sk_buff *
+ath10k_wmi_tlv_op_gen_gtk_offload(struct ath10k *ar, u32 vdev_id,
+				  enum wmi_gtk_offload_op op,
+				  const struct ath10k_gtk_rekey_data *rekey)
+{
+	struct wmi_tlv_gtk_offload_cmd *cmd;
+	struct wmi_tlv *tlv;
+	struct sk_buff *skb;
+
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(*tlv) + sizeof(*cmd));
+	if (!skb)
+		return ERR_PTR(-ENOMEM);
+
+	tlv = (struct wmi_tlv *)skb->data;
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_GTK_OFFLOAD_CMD);
+	tlv->len = __cpu_to_le16(sizeof(*cmd));
+	cmd = (void *)tlv->value;
+	cmd->vdev_id = __cpu_to_le32(vdev_id);
+	cmd->flags = __cpu_to_le32(op);
+
+	if (op == WMI_GTK_OFFLOAD_OP_ENABLE) {
+		memcpy(cmd->kek, rekey->kek, sizeof(cmd->kek));
+		memcpy(cmd->kck, rekey->kck, sizeof(cmd->kck));
+		cmd->replay_ctr = rekey->replay_ctr;
+	}
+
+	ath10k_dbg(ar, ATH10K_DBG_WMI,
+		   "wmi tlv gtk offload vdev_id %u op 0x%x\n", vdev_id, op);
+
+	return skb;
+}
+
 /* Request FW to start PNO operation */
 static struct sk_buff *
 ath10k_wmi_tlv_op_gen_config_pno_start(struct ath10k *ar,
@@ -4706,6 +4783,7 @@ static const struct wmi_ops wmi_tlv_ops = {
 	.gen_wow_del_pattern = ath10k_wmi_tlv_op_gen_wow_del_pattern,
 	.gen_wow_config_pno = ath10k_wmi_tlv_op_gen_config_pno,
 	.gen_arp_ns_offload = ath10k_wmi_tlv_op_gen_arp_ns_offload,
+	.gen_gtk_offload = ath10k_wmi_tlv_op_gen_gtk_offload,
 	.gen_update_fw_tdls_state = ath10k_wmi_tlv_op_gen_update_fw_tdls_state,
 	.gen_tdls_peer_update = ath10k_wmi_tlv_op_gen_tdls_peer_update,
 	.gen_adaptive_qcs = ath10k_wmi_tlv_op_gen_adaptive_qcs,

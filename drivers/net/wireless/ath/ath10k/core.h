@@ -585,6 +585,14 @@ struct ath10k_arp_ns_offload {
 	u32 ipv6_count;
 };
 
+/* What the firmware needs to answer the AP's group key handshakes */
+struct ath10k_gtk_rekey_data {
+	u8 kek[NL80211_KEK_LEN];
+	u8 kck[NL80211_KCK_LEN];
+	__le64 replay_ctr;
+	bool valid;
+};
+
 struct ath10k_vif {
 	struct list_head list;
 
@@ -659,6 +667,9 @@ struct ath10k_vif {
 
 	/* protected by data_lock */
 	struct ath10k_arp_ns_offload arp_ns_offload;
+
+	/* protected by conf_mutex */
+	struct ath10k_gtk_rekey_data gtk_rekey_data;
 };
 
 struct ath10k_vif_iter {

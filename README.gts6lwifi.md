@@ -769,7 +769,11 @@ linked to the sensor's: its `focus_absolute` control sets the lens position,
 from 0 (at rest) to 1023, and it powers down 1 s after its last user closes
 it. The AOSP tree's libcamera focuses with it.
 
-Not yet: the camera modules' EEPROMs.
+Not yet: the camera modules' EEPROMs, with each module's calibration. Stock's
+device tree has them, with 16-bit word addresses, at 0x58 on CCI1 bus 1 (rear
+wide; it needs GPIOs 22 and 54 for its supplies), at 0x50 on the same bus
+(rear ultra wide) and at 0x51 on the I2C bus of QUPv3 SE9 (front). What is in
+them is only in stock's camera libraries.
 
 There is no flash LED: the tablet has none. The PM8150L and the SM5705 can
 both drive one, but nothing in stock's device tree uses either for a camera

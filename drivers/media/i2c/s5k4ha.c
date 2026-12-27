@@ -17,6 +17,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/iopoll.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
@@ -624,7 +625,8 @@ static int s5k4ha_disable_streams(struct v4l2_subdev *sd,
 				  u64 streams_mask)
 {
 	struct s5k4ha *s5k4ha = to_s5k4ha(sd);
-	u64 val = 0;
+	const struct s5k4ha_mode *mode = s5k4ha->mode;
+	u64 frame_us, val = 0;
 	int ret;
 
 	ret = cci_write(s5k4ha->regmap, S5K4HA_REG_MODE_SELECT, 0, NULL);
@@ -633,10 +635,17 @@ static int s5k4ha_disable_streams(struct v4l2_subdev *sd,
 		goto out;
 	}
 
-	/* As Samsung's driver: the frame ends, and the sensor is in standby */
+	/*
+	 * As Samsung's driver: the frame ends, and the sensor is in standby.
+	 * Long exposures make frames of close to a second.
+	 */
+	frame_us = div64_u64((u64)(mode->height + s5k4ha->vblank->val) *
+			     mode->hts * USEC_PER_SEC,
+			     s5k4ha->model->pixel_rate);
 	ret = read_poll_timeout(cci_read, ret,
 				ret || val == S5K4HA_FRAME_COUNT_STANDBY,
-				USEC_PER_MSEC, 200 * USEC_PER_MSEC, false,
+				USEC_PER_MSEC,
+				frame_us + 200 * USEC_PER_MSEC, false,
 				s5k4ha->regmap, S5K4HA_REG_FRAME_COUNT, &val,
 				NULL);
 	if (ret)
@@ -679,6 +688,10 @@ static int s5k4ha_set_pad_format(struct v4l2_subdev *sd,
 	const struct s5k4ha_model *model = s5k4ha->model;
 	s64 hblank, vblank, exposure_max;
 	const struct s5k4ha_mode *mode;
+
+	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE &&
+	    v4l2_subdev_is_streaming(sd))
+		return -EBUSY;
 
 	mode = v4l2_find_nearest_size(model->modes, model->num_modes,
 				      width, height,

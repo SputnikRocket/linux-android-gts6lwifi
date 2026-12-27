@@ -3342,7 +3342,9 @@ static int ath10k_htt_rx_in_ord_ind(struct ath10k *ar, struct sk_buff *skb)
 			fallthrough;
 		default:
 			/* Should not happen. */
-			ath10k_warn(ar, "failed to extract amsdu: %d\n", ret);
+			ath10k_warn(ar, "failed to extract amsdu: %d (peer %u tid %u frag %d, %u of %u msdus left)\n",
+				    ret, peer_id, tid, frag,
+				    skb_queue_len(&list), msdu_count);
 			htt->rx_confused = true;
 			__skb_queue_purge(&list);
 			ath10k_core_start_recovery(ar);

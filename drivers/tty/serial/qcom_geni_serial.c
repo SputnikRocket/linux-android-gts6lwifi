@@ -794,6 +794,15 @@ static unsigned int qcom_geni_serial_tx_empty(struct uart_port *uport)
 	return !readl(uport->membase + SE_GENI_TX_FIFO_STATUS);
 }
 
+/*
+ * A cancelled command can leave data in the FIFO, which is only discarded by
+ * the next one. So look at the command instead: it ends with its last byte.
+ */
+static unsigned int qcom_geni_serial_tx_empty_dma(struct uart_port *uport)
+{
+	return qcom_geni_serial_main_active(uport) ? 0 : TIOCSER_TEMT;
+}
+
 static void qcom_geni_serial_flush_buffer_dma(struct uart_port *uport)
 {
 	struct qcom_geni_serial_port *port = to_dev_port(uport);
@@ -1846,7 +1855,7 @@ static const struct uart_ops qcom_geni_console_pops = {
 };
 
 static const struct uart_ops qcom_geni_uart_pops = {
-	.tx_empty = qcom_geni_serial_tx_empty,
+	.tx_empty = qcom_geni_serial_tx_empty_dma,
 	.stop_tx = qcom_geni_serial_stop_tx_dma,
 	.start_tx = qcom_geni_serial_start_tx_dma,
 	.start_rx = qcom_geni_serial_start_rx_dma,

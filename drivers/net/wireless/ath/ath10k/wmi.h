@@ -6653,6 +6653,7 @@ enum wmi_sta_keepalive_method {
 };
 
 #define WMI_STA_KEEPALIVE_INTERVAL_DISABLE 0
+#define WMI_STA_KEEPALIVE_INTERVAL_DEFAULT 30
 
 /* Firmware crashes if keepalive interval exceeds this limit */
 #define WMI_STA_KEEPALIVE_INTERVAL_MAX_SECONDS 0xffff

@@ -510,6 +510,8 @@ static int ath10k_vif_wow_gtk_offload(struct ath10k_vif *arvif, bool enable)
 
 static int ath10k_wow_protocol_offload(struct ath10k *ar, bool enable)
 {
+	u32 keepalive = enable ? WMI_STA_KEEPALIVE_INTERVAL_DEFAULT :
+				 WMI_STA_KEEPALIVE_INTERVAL_DISABLE;
 	struct ath10k_vif *arvif;
 	int ret;
 
@@ -534,6 +536,10 @@ static int ath10k_wow_protocol_offload(struct ath10k *ar, bool enable)
 				    arvif->vdev_id, ret);
 			return ret;
 		}
+
+		ret = ath10k_mac_vif_set_keepalive(arvif, keepalive);
+		if (ret)
+			return ret;
 	}
 
 	return 0;

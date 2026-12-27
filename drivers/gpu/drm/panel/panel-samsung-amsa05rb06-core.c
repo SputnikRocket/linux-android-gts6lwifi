@@ -49,6 +49,17 @@
 #define ANA38401_GP_TSP_SYNC	0x7f
 #define ANA38401_GP_GAMMA_IDX	0xbc
 
+/*
+ * Samsung's automatic current limit (ACL): when the average of the last
+ * frames is above 60% of a white screen, the panel is dimmed gradually, by
+ * at most the percentage set. Stock has it on, at 15%, and at 8% in the high
+ * brightness mode.
+ */
+#define ANA38401_ACL_15_PERCENT		0x12
+#define ANA38401_ACL_8_PERCENT		0x11
+#define ANA38401_ACL_START_60_PERCENT	0x99
+#define ANA38401_ACL_32_FRAMES		0x05
+
 /* Samsung's "TSP_HTE, TSP_VTE Setting" */
 #define ANA38401_TSP_SYNC_ON	0x15
 
@@ -616,9 +627,8 @@ static unsigned int amsa05rb06_level_now(struct amsa05rb06 *ctx)
  * Gamma, AOR and ELVSS for a backlight value, latched together. They go in
  * the order of Samsung's brightness packets: for HBM, gamma, AOR, ELVSS
  * setting, ELVSS, update; otherwise the ELVSS setting back if leaving HBM,
- * then AOR, ELVSS, gamma, update. Its ACL settings in HBM are those of
- * amsa05rb06_on() (Samsung's, with its adaptive control off), so they
- * aren't sent again.
+ * then AOR, ELVSS, gamma, update. Of the ACL settings, only the limit
+ * differs in HBM; the others are from amsa05rb06_on().
  */
 static void amsa05rb06_set_brightness(struct amsa05rb06 *ctx,
 				      struct mipi_dsi_multi_context *dsi_ctx,
@@ -636,6 +646,8 @@ static void amsa05rb06_set_brightness(struct amsa05rb06 *ctx,
 				     ctx->hbm_elvss_on);
 		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ELVSS,
 				     ana38401_hbm_levels[hbm].elvss);
+		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ACL,
+				     ANA38401_ACL_8_PERCENT);
 		ana38401_gpara_write(dsi_ctx, ANA38401_GP_UPDATE, 0x01);
 		return;
 	}
@@ -643,6 +655,8 @@ static void amsa05rb06_set_brightness(struct amsa05rb06 *ctx,
 	if (ctx->hbm_on) {
 		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ELVSS_SET,
 				     ctx->hbm_elvss_off);
+		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ACL,
+				     ANA38401_ACL_15_PERCENT);
 		if (!dsi_ctx->accum_err)
 			ctx->hbm_on = false;
 	}
@@ -668,12 +682,14 @@ static int amsa05rb06_on(struct amsa05rb06 *ctx)
 	ctx->hbm_on = false;
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_TSP_SYNC, ANA38401_TSP_SYNC_ON);
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_GAMMA_IDX, 0x04);
+	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL_FRAMES,
+			     ANA38401_ACL_32_FRAMES);
+	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL_START,
+			     ANA38401_ACL_START_60_PERCENT);
+	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL,
+			     ANA38401_ACL_15_PERCENT);
+	/* Latches the above, too, and sets the limit for HBM if it is on */
 	amsa05rb06_set_brightness(ctx, &dsi_ctx, amsa05rb06_level_now(ctx));
-	/* ACL off: 16 frame average, 60% start */
-	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL_FRAMES, 0x04);
-	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL_START, 0x99);
-	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL, 0x10);
-	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_UPDATE, 0x01);
 	amsa05rb06_set_screen_mode(ctx, &dsi_ctx);
 	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
 

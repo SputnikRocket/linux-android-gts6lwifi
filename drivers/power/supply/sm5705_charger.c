@@ -185,12 +185,20 @@ static const struct {
 #define SM5705_CHG_RECHARGE_UV		70000
 #define SM5705_CHG_RECHARGE_ALERT_UV	150000
 
+/*
+ * In the cool region, a battery is charged to a lower voltage too below
+ * this: Samsung's (swelling_low_temp_block_2nd, swelling_drop_float_voltage)
+ */
+#define SM5705_CHG_VERY_COOL_DECIDEG	50
+#define SM5705_CHG_VERY_COOL_UV		4150000
+
 /* How long the charging is off for the charger to start it again */
 #define SM5705_CHG_TOGGLE_MS		10
 
 /* The battery's temperature regions, coldest first */
 enum sm5705_chg_zone {
 	SM5705_ZONE_COLD,	/* below the operating range: no charging */
+	SM5705_ZONE_VERY_COOL,	/* well below the low alert temperature */
 	SM5705_ZONE_COOL,	/* below the low alert temperature */
 	SM5705_ZONE_NORMAL,
 	SM5705_ZONE_WARM,	/* above the high alert temperature */
@@ -199,6 +207,7 @@ enum sm5705_chg_zone {
 
 static const char * const sm5705_chg_zone_names[] = {
 	[SM5705_ZONE_COLD] = "cold",
+	[SM5705_ZONE_VERY_COOL] = "very cool",
 	[SM5705_ZONE_COOL] = "cool",
 	[SM5705_ZONE_NORMAL] = "normal",
 	[SM5705_ZONE_WARM] = "warm",
@@ -423,6 +432,10 @@ static enum sm5705_chg_zone sm5705_chg_zone(struct sm5705_chg *chg, int temp)
 		    (zone >= SM5705_ZONE_WARM ? SM5705_CHG_HYST_WARM_DECIDEG : 0))
 		return SM5705_ZONE_WARM;
 	if (info->temp_alert_min != INT_MIN &&
+	    temp <= SM5705_CHG_VERY_COOL_DECIDEG +
+		    (zone <= SM5705_ZONE_VERY_COOL ? SM5705_CHG_HYST_DECIDEG : 0))
+		return SM5705_ZONE_VERY_COOL;
+	if (info->temp_alert_min != INT_MIN &&
 	    temp < info->temp_alert_min * 10 +
 		    (zone <= SM5705_ZONE_COOL ? SM5705_CHG_HYST_DECIDEG : 0))
 		return SM5705_ZONE_COOL;
@@ -445,11 +458,14 @@ static int sm5705_chg_set_charging(struct sm5705_chg *chg,
 	unsigned int ma;
 	int ret;
 
-	if (zone == SM5705_ZONE_COOL) {
+	if (zone == SM5705_ZONE_COOL || zone == SM5705_ZONE_VERY_COOL) {
 		if (info->alert_low_temp_charge_current_ua > 0)
 			ua = info->alert_low_temp_charge_current_ua;
 		if (info->alert_low_temp_charge_voltage_uv > 0)
 			uv = info->alert_low_temp_charge_voltage_uv;
+		if (zone == SM5705_ZONE_VERY_COOL &&
+		    (uv <= 0 || uv > SM5705_CHG_VERY_COOL_UV))
+			uv = SM5705_CHG_VERY_COOL_UV;
 	} else if (zone == SM5705_ZONE_WARM) {
 		if (info->alert_high_temp_charge_current_ua > 0)
 			ua = info->alert_high_temp_charge_current_ua;

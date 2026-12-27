@@ -13,21 +13,28 @@
 #include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/interrupt.h>
 #include <linux/iopoll.h>
+#include <linux/irq.h>
 #include <linux/ktime.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
+#include <linux/ratelimit.h>
 #include <linux/regulator/consumer.h>
 #include <linux/string.h>
 #include <linux/workqueue.h>
 
 #include <video/mipi_display.h>
 
+#include <drm/drm_atomic_helper.h>
+#include <drm/drm_connector.h>
+#include <drm/drm_drv.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
+#include <drm/drm_modeset_lock.h>
 #include <drm/drm_panel.h>
 #include <drm/drm_probe_helper.h>
 
@@ -167,6 +174,10 @@ static const u8 ana38401_gamma_nominal[ANA38401_GAMMA_LEN] = {
  */
 #define AMSA05RB06_MIN_OFF_MS		1000
 
+/* Restarts of the panel after an error, at most 3 in a minute */
+#define AMSA05RB06_RESTART_INTERVAL	(60 * HZ)
+#define AMSA05RB06_RESTART_BURST	3
+
 /*
  * The DDI's colour engine (Samsung's mDNIe), with Samsung's modes. auto is
  * Samsung's default ("Vivid"): the panel's native wide gamut, which shows
@@ -202,6 +213,13 @@ struct amsa05rb06 {
 	struct gpio_desc *err_fg_gpio;
 	struct delayed_work display_on_work;
 	struct delayed_work calib_work;
+	/* Raised by ERR_FG, on from Display On until Display Off */
+	int err_irq;
+	bool err_irq_on;
+	struct work_struct restart_work;
+	struct ratelimit_state restart_limit;
+	/* From get_modes(), for the restart to find the CRTC */
+	struct drm_connector *connector;
 	/* Command sequences (0xb0 offset, then a write or read) stay whole */
 	struct mutex cmd_lock;
 	/* The gamma for 360 nits, from the calibration */
@@ -970,12 +988,70 @@ static void amsa05rb06_display_on_work(struct work_struct *work)
 		return;
 
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-	if (dsi_ctx.accum_err)
+	if (dsi_ctx.accum_err) {
 		dev_err(&ctx->dsi[0]->dev, "Failed to switch the display on: %d\n",
 			dsi_ctx.accum_err);
-	else
-		schedule_delayed_work(&ctx->calib_work,
-				      msecs_to_jiffies(AMSA05RB06_CALIB_DELAY_MS));
+		return;
+	}
+
+	schedule_delayed_work(&ctx->calib_work,
+			      msecs_to_jiffies(AMSA05RB06_CALIB_DELAY_MS));
+	if (ctx->err_irq && !ctx->err_irq_on) {
+		ctx->err_irq_on = true;
+		enable_irq(ctx->err_irq);
+	}
+}
+
+/*
+ * The DDI raises its error flag when it has lost its state, to a static
+ * discharge for one, and then shows garbage or nothing until it is reset. As
+ * Samsung's driver does, have the display go off and on again.
+ */
+static irqreturn_t amsa05rb06_err_irq(int irq, void *data)
+{
+	struct amsa05rb06 *ctx = data;
+
+	if (gpiod_get_value_cansleep(ctx->err_fg_gpio) > 0)
+		schedule_work(&ctx->restart_work);
+
+	return IRQ_HANDLED;
+}
+
+static int amsa05rb06_restart(struct drm_connector *connector)
+{
+	struct drm_device *drm = connector->dev;
+	struct drm_modeset_acquire_ctx acquire_ctx;
+	int ret;
+
+	DRM_MODESET_LOCK_ALL_BEGIN(drm, acquire_ctx, 0, ret);
+	/* Switched off meanwhile, the panel starts afresh as it is */
+	if (connector->state && connector->state->crtc &&
+	    connector->state->crtc->state->active)
+		ret = drm_atomic_helper_reset_crtc(connector->state->crtc,
+						   &acquire_ctx);
+	DRM_MODESET_LOCK_ALL_END(drm, acquire_ctx, ret);
+
+	return ret;
+}
+
+static void amsa05rb06_restart_work(struct work_struct *work)
+{
+	struct amsa05rb06 *ctx = container_of(work, struct amsa05rb06, restart_work);
+	struct device *dev = &ctx->dsi[0]->dev;
+	int ret;
+
+	if (!ctx->connector)
+		return;
+
+	if (!__ratelimit(&ctx->restart_limit)) {
+		dev_err(dev, "The panel keeps reporting errors, leaving it\n");
+		return;
+	}
+
+	dev_warn(dev, "The panel reports an error, restarting it\n");
+	ret = amsa05rb06_restart(ctx->connector);
+	if (ret)
+		dev_err(dev, "Failed to restart the panel: %d\n", ret);
 }
 
 /*
@@ -1002,6 +1078,11 @@ static int amsa05rb06_disable(struct drm_panel *panel)
 
 	cancel_delayed_work_sync(&ctx->display_on_work);
 	cancel_delayed_work_sync(&ctx->calib_work);
+	/* The restart ends up here: leave its work item alone */
+	if (ctx->err_irq_on) {
+		disable_irq(ctx->err_irq);
+		ctx->err_irq_on = false;
+	}
 
 	/* Not in the middle of a brightness change */
 	scoped_guard(mutex, &ctx->cmd_lock)
@@ -1050,6 +1131,10 @@ static const struct drm_display_mode amsa05rb06_mode = {
 static int amsa05rb06_get_modes(struct drm_panel *panel,
 				struct drm_connector *connector)
 {
+	struct amsa05rb06 *ctx = to_amsa05rb06(panel);
+
+	ctx->connector = connector;
+
 	return drm_connector_helper_get_modes_fixed(connector, &amsa05rb06_mode);
 }
 
@@ -1183,6 +1268,32 @@ static void amsa05rb06_put_boot_power(void *data)
 				       ctx->supplies);
 }
 
+static int amsa05rb06_request_err_irq(struct amsa05rb06 *ctx)
+{
+	struct device *dev = &ctx->dsi[0]->dev;
+	unsigned long trigger = gpiod_is_active_low(ctx->err_fg_gpio) ?
+				IRQF_TRIGGER_FALLING : IRQF_TRIGGER_RISING;
+	int irq, ret;
+
+	irq = gpiod_to_irq(ctx->err_fg_gpio);
+	if (irq < 0)
+		return dev_err_probe(dev, irq, "Failed to get the err-fg interrupt\n");
+
+	/*
+	 * The flag also changes as the panel goes off: mask the interrupt while
+	 * it is disabled, rather than have it come once enabled again.
+	 */
+	irq_set_status_flags(irq, IRQ_DISABLE_UNLAZY);
+	ret = devm_request_threaded_irq(dev, irq, NULL, amsa05rb06_err_irq,
+					trigger | IRQF_ONESHOT | IRQF_NO_AUTOEN,
+					"amsa05rb06-err-fg", ctx);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to request the err-fg interrupt\n");
+	ctx->err_irq = irq;
+
+	return 0;
+}
+
 static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 {
 	static const struct mipi_dsi_device_info dsi1_info = {
@@ -1199,6 +1310,8 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 				   DRM_MODE_CONNECTOR_DSI);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
+
+	ctx->dsi[0] = dsi;
 
 	ret = devm_regulator_bulk_get_const(dev,
 					    ARRAY_SIZE(amsa05rb06_supplies),
@@ -1245,6 +1358,10 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 	ret = devm_mutex_init(dev, &ctx->cmd_lock);
 	if (ret)
 		return ret;
+	INIT_WORK(&ctx->restart_work, amsa05rb06_restart_work);
+	ratelimit_state_init(&ctx->restart_limit, AMSA05RB06_RESTART_INTERVAL,
+			     AMSA05RB06_RESTART_BURST);
+	ratelimit_set_flags(&ctx->restart_limit, RATELIMIT_MSG_ON_RELEASE);
 	memcpy(ctx->gamma, ana38401_gamma_nominal, ANA38401_GAMMA_LEN);
 
 	ctx->white = -1;
@@ -1253,6 +1370,12 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 		dev_warn(dev, "unknown screen_mode %s, using %s\n", screen_mode,
 			 ana38401_mdnie_modes[0].name);
 		ctx->screen_mode = 0;
+	}
+
+	if (ctx->err_fg_gpio) {
+		ret = amsa05rb06_request_err_irq(ctx);
+		if (ret)
+			return ret;
 	}
 
 	dsi1_node = of_graph_get_remote_node(dev->of_node, 1, -1);
@@ -1272,7 +1395,6 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, PTR_ERR(ctx->dsi[1]),
 				     "Cannot register secondary DSI device\n");
 
-	ctx->dsi[0] = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
 	mipi_dsi_set_drvdata(ctx->dsi[1], ctx);
 
@@ -1309,6 +1431,9 @@ static void amsa05rb06_remove(struct mipi_dsi_device *dsi)
 
 	cancel_delayed_work_sync(&ctx->display_on_work);
 	cancel_delayed_work_sync(&ctx->calib_work);
+	if (ctx->err_irq_on)
+		disable_irq(ctx->err_irq);
+	cancel_work_sync(&ctx->restart_work);
 	drm_panel_remove(&ctx->panel);
 }
 

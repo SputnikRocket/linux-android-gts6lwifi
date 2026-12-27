@@ -794,6 +794,7 @@ int ath10k_htt_rx_alloc(struct ath10k_htt *htt)
 		return 0;
 
 	htt->rx_confused = false;
+	htt->rx_partial.pending = false;
 
 	/* XXX: The fill level could be changed during runtime in response to
 	 * the host processing latency. Is this really worth it?
@@ -3188,6 +3189,39 @@ static int ath10k_htt_rx_extract_amsdu(struct ath10k_hw_params *hw,
 	return 0;
 }
 
+static bool ath10k_htt_rx_msdu_is_first(struct ath10k_hw_params *hw,
+					struct sk_buff *msdu)
+{
+	struct rx_msdu_end_common *rxd_msdu_end_common;
+	struct htt_rx_desc *rxd;
+
+	rxd = HTT_RX_BUF_TO_RX_DESC(hw,
+				    (void *)msdu->data - hw->rx_desc_ops->rx_desc_size);
+	rxd_msdu_end_common = ath10k_htt_rx_desc_get_msdu_end(hw, rxd);
+
+	return rxd_msdu_end_common->info0 &
+	       __cpu_to_le32(RX_MSDU_END_INFO0_FIRST_MSDU);
+}
+
+/* Whether this is the rest of an A-MSDU whose beginning was dropped. It has no
+ * 802.11 header of its own, so it can't be used either.
+ */
+static bool ath10k_htt_rx_is_partial_rest(struct ath10k_htt *htt,
+					  struct sk_buff_head *amsdu,
+					  u16 peer_id, u8 tid)
+{
+	lockdep_assert_held(&htt->rx_ring.lock);
+
+	if (!htt->rx_partial.pending || htt->rx_partial.peer_id != peer_id ||
+	    htt->rx_partial.tid != tid)
+		return false;
+
+	htt->rx_partial.pending = false;
+
+	return !ath10k_htt_rx_msdu_is_first(&htt->ar->hw_params,
+					    skb_peek(amsdu));
+}
+
 static void ath10k_htt_rx_h_rx_offload_prot(struct ieee80211_rx_status *status,
 					    struct sk_buff *skb)
 {
@@ -3326,6 +3360,11 @@ static int ath10k_htt_rx_in_ord_ind(struct ath10k *ar, struct sk_buff *skb)
 		ret = ath10k_htt_rx_extract_amsdu(&ar->hw_params, &list, &amsdu);
 		switch (ret) {
 		case 0:
+			if (ath10k_htt_rx_is_partial_rest(htt, &amsdu, peer_id, tid)) {
+				__skb_queue_purge(&amsdu);
+				break;
+			}
+
 			/* Note: The in-order indication may report interleaved
 			 * frames from different PPDUs meaning reported rx rate
 			 * to mac80211 isn't accurate/reliable. It's still
@@ -3339,12 +3378,29 @@ static int ath10k_htt_rx_in_ord_ind(struct ath10k *ar, struct sk_buff *skb)
 			ath10k_htt_rx_h_enqueue(ar, &amsdu, status);
 			break;
 		case -EAGAIN:
-			fallthrough;
+			/* The last MSDU doesn't end its A-MSDU. WCN3998 does
+			 * this now and then with the frame that woke the host
+			 * from WoWLAN. The buffers were all found in the ring,
+			 * so there is nothing to recover from. But the flags
+			 * for the whole MPDU are in the MSDU that is missing:
+			 * drop the frame, rather than trust it.
+			 */
+			if (net_ratelimit())
+				ath10k_warn(ar, "dropping a partial amsdu (peer %u tid %u frag %d first %d len %u, %u of %u msdus left)\n",
+					    peer_id, tid, frag,
+					    ath10k_htt_rx_msdu_is_first(&ar->hw_params,
+									skb_peek(&list)),
+					    skb_peek(&list)->len,
+					    skb_queue_len(&list), msdu_count);
+			__skb_queue_purge(&list);
+			htt->rx_partial.pending = true;
+			htt->rx_partial.peer_id = peer_id;
+			htt->rx_partial.tid = tid;
+			ret = 0;
+			break;
 		default:
 			/* Should not happen. */
-			ath10k_warn(ar, "failed to extract amsdu: %d (peer %u tid %u frag %d, %u of %u msdus left)\n",
-				    ret, peer_id, tid, frag,
-				    skb_queue_len(&list), msdu_count);
+			ath10k_warn(ar, "failed to extract amsdu: %d\n", ret);
 			htt->rx_confused = true;
 			__skb_queue_purge(&list);
 			ath10k_core_start_recovery(ar);

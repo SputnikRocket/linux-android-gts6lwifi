@@ -1155,6 +1155,8 @@ static int cs35l41_handle_pdata(struct device *dev, struct cs35l41_hw_cfg *hw_cf
 		gpio2->valid = true;
 	}
 
+	hw_cfg->dsp_classh_input = device_property_read_bool(dev, "cirrus,dsp-classh-input");
+
 	hw_cfg->valid = true;
 
 	return 0;
@@ -1163,7 +1165,7 @@ static int cs35l41_handle_pdata(struct device *dev, struct cs35l41_hw_cfg *hw_cf
 static int cs35l41_dsp_init(struct cs35l41_private *cs35l41)
 {
 	struct wm_adsp *dsp;
-	uint32_t dsp1rx5_src;
+	uint32_t dsp1rx5_src, dsp1rx6_src;
 	int ret;
 
 	dsp = &cs35l41->dsp;
@@ -1203,9 +1205,15 @@ static int cs35l41_dsp_init(struct cs35l41_private *cs35l41)
 		dev_err(cs35l41->dev, "Write DSP1RX5_SRC: %d failed: %d\n", dsp1rx5_src, ret);
 		goto err_dsp;
 	}
-	ret = regmap_write(cs35l41->regmap, CS35L41_DSP1_RX6_SRC, CS35L41_INPUT_SRC_VBSTMON);
+
+	if (cs35l41->hw_cfg.dsp_classh_input)
+		dsp1rx6_src = CS35L41_INPUT_SRC_CLASSH;
+	else
+		dsp1rx6_src = CS35L41_INPUT_SRC_VBSTMON;
+
+	ret = regmap_write(cs35l41->regmap, CS35L41_DSP1_RX6_SRC, dsp1rx6_src);
 	if (ret < 0) {
-		dev_err(cs35l41->dev, "Write CS35L41_INPUT_SRC_VBSTMON failed: %d\n", ret);
+		dev_err(cs35l41->dev, "Write DSP1RX6_SRC: %d failed: %d\n", dsp1rx6_src, ret);
 		goto err_dsp;
 	}
 	ret = regmap_write(cs35l41->regmap, CS35L41_DSP1_RX7_SRC,

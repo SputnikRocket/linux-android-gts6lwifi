@@ -775,6 +775,8 @@ static int csid_set_stream(struct v4l2_subdev *sd, int enable)
 		if (!csid->testgen.enabled &&
 		    !media_pad_remote_pad_first(&csid->pads[MSM_CSID_PAD_SINK]))
 			return -ENOLINK;
+	} else if (csid->res->hw_ops->log_rx) {
+		csid->res->hw_ops->log_rx(csid);
 	}
 
 	if (csid->phy.need_vc_update) {

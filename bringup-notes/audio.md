@@ -222,3 +222,14 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-27 `070dd24b3` **ASoC: qcom: q6asm-dai: Don't miss a volume set as a compressed stream opens**
   Set in between, it was kept for the next stream only.
+
+- 2026-12-27 `414143efe` **ASoC: dt-bindings: cirrus,cs35l41: Add the Class H DSP input**
+  For the next one.
+
+- 2026-12-27 `86a46af90` **ASoC: cs35l41: Support firmware that takes the Class H level**
+  Mainline gives the amplifiers' DSPs the boost voltage on their sixth input,
+  stock's driver the Class H level.
+
+- 2026-12-27 `774cbf993` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Give the amplifiers' DSPs stock's input**
+  Found by comparing with stock's driver, for clicks at volume steps 14 and 15.
+  Whether it is their cause is to be tested.

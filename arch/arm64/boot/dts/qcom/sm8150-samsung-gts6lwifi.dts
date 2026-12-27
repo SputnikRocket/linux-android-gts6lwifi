@@ -1586,6 +1586,9 @@
 		avdd-supply = <&vreg_l17a_3p3>;
 		vdd-supply = <&vreg_l14a_1p8>;
 
+		/* Whether a charger, and its noise, is on the USB port */
+		power-supplies = <&muic>;
+
 		/* Off with the panel, or watching for a double tap to wake */
 		panel = <&panel>;
 		wakeup-source;

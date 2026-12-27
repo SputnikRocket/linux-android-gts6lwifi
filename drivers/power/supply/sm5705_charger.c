@@ -97,6 +97,9 @@
 #define SM5705_CHGCNTL4_AUTOSTOP	BIT(6)	/* off once charged */
 #define SM5705_CHGCNTL4_BATREG		GENMASK(5, 0)
 #define SM5705_REG_CHGCNTL5		0x13
+#define SM5705_CHGCNTL5_FREQSEL		GENMASK(5, 4)
+#define SM5705_FREQSEL_3MHZ		0
+#define SM5705_FREQSEL_1_5MHZ		2
 #define SM5705_CHGCNTL5_TOPOFF		GENMASK(3, 0)	/* 100 mA + 25 mA steps */
 #define SM5705_TOPOFF_BASE_MA		100
 #define SM5705_TOPOFF_STEP_MA		25
@@ -396,6 +399,31 @@ static int sm5705_chg_set_termination(struct sm5705_chg *chg)
 			       SM5705_CHGCNTL4_AUTOSTOP);
 }
 
+/*
+ * As Samsung's: the converter switches at 3 MHz to charge or to power the
+ * port, and at 1.5 MHz, which loses less, to only power the system
+ */
+static int sm5705_chg_set_freq(struct sm5705_chg *chg, bool fast)
+{
+	return regmap_update_bits(chg->regmap, SM5705_REG_CHGCNTL5,
+				  SM5705_CHGCNTL5_FREQSEL,
+				  FIELD_PREP(SM5705_CHGCNTL5_FREQSEL,
+					     fast ? SM5705_FREQSEL_3MHZ :
+						    SM5705_FREQSEL_1_5MHZ));
+}
+
+/* The charge enable pin, and the converter's frequency for it */
+static int sm5705_chg_set_enable(struct sm5705_chg *chg, bool enable)
+{
+	int ret;
+
+	ret = sm5705_chg_set_freq(chg, enable);
+	if (ret)
+		return ret;
+
+	return gpiod_direction_output(chg->enable, enable);
+}
+
 /* The battery's temperature, in tenths of a degree */
 static int sm5705_chg_get_temp(struct sm5705_chg *chg, int *decidegrees)
 {
@@ -487,7 +515,7 @@ static int sm5705_chg_set_charging(struct sm5705_chg *chg,
 	if (!ret && uv > 0)
 		ret = sm5705_chg_set_batreg(chg, uv / 1000);
 	if (!ret && chg->enable)
-		ret = gpiod_direction_output(chg->enable, enable);
+		ret = sm5705_chg_set_enable(chg, enable);
 	if (ret)
 		return ret;
 
@@ -712,7 +740,7 @@ static bool sm5705_chg_update(struct sm5705_chg *chg)
 		/* With no thermistor, the charge current for the port */
 		ret = sm5705_chg_set_fastchg(chg, chg->charge_ma);
 		if (!ret && chg->enable)
-			ret = gpiod_direction_output(chg->enable, !chg->inhibit);
+			ret = sm5705_chg_set_enable(chg, !chg->inhibit);
 		if (ret)
 			dev_err(chg->dev, "cannot set the charging: %d\n", ret);
 		chg->charging_set = !ret;
@@ -988,8 +1016,11 @@ static int sm5705_otg_enable(struct regulator_dev *rdev)
 	if (chg->opmode == SM5705_OPMODE_USB_OTG)
 		chg->opmode = SM5705_OPMODE_CHG_ON;
 
-	ret = regmap_update_bits(chg->regmap, SM5705_REG_FLEDCNTL6,
-				 SM5705_FLEDCNTL6_BSTOUT, SM5705_BSTOUT_5100MV);
+	ret = sm5705_chg_set_freq(chg, true);
+	if (!ret)
+		ret = regmap_update_bits(chg->regmap, SM5705_REG_FLEDCNTL6,
+					 SM5705_FLEDCNTL6_BSTOUT,
+					 SM5705_BSTOUT_5100MV);
 	if (!ret)
 		ret = regmap_update_bits(chg->regmap, SM5705_REG_CHGCNTL6,
 					 SM5705_CHGCNTL6_OTG_CURRENT,

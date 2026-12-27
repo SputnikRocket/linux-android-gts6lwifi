@@ -109,3 +109,9 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   The rotations were stock's, relative to portrait. Relative to the panel's
   own landscape orientation, which is Android's natural one here, all three
   sensors are upright. Not tested on the tablet yet.
+
+- 2026-12-27 `e4af16114` **media: i2c: s5k4ha: Wait out long frames when stopping**
+  A frame can take most of a second in the dark, but the driver only waited
+  200 ms for the sensor to finish it. Builds; not run on the tablet yet.
+
+- 2026-12-27 `47a52e88c` **media: i2c: s5k4ha: Refuse to change the format while streaming**

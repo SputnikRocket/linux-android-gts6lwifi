@@ -12,6 +12,8 @@
 #include <linux/of.h>
 #include <linux/property.h>
 #include <linux/dmi.h>
+#include <linux/etherdevice.h>
+#include <linux/hex.h>
 #include <linux/ctype.h>
 #include <linux/pm_qos.h>
 #include <linux/nvmem-consumer.h>
@@ -44,6 +46,31 @@ unsigned int ath10k_frame_mode = ATH10K_HW_TXRX_NATIVE_WIFI;
 unsigned long ath10k_coredump_mask = BIT(ATH10K_FW_CRASH_DUMP_REGISTERS) |
 				     BIT(ATH10K_FW_CRASH_DUMP_CE_DATA);
 
+/* protected by kernel_param_lock() */
+static u8 ath10k_mac_addr[ETH_ALEN];
+
+static int ath10k_mac_addr_set(const char *val, const struct kernel_param *kp)
+{
+	u8 addr[ETH_ALEN];
+
+	if (!mac_pton(val, addr) || !is_valid_ether_addr(addr))
+		return -EINVAL;
+
+	ether_addr_copy(kp->arg, addr);
+
+	return 0;
+}
+
+static int ath10k_mac_addr_get(char *buffer, const struct kernel_param *kp)
+{
+	return sysfs_emit(buffer, "%pM\n", kp->arg);
+}
+
+static const struct kernel_param_ops ath10k_mac_addr_ops = {
+	.set = ath10k_mac_addr_set,
+	.get = ath10k_mac_addr_get,
+};
+
 /* FIXME: most of these should be readonly */
 module_param_named(debug_mask, ath10k_debug_mask, uint, 0644);
 module_param_named(cryptmode, ath10k_cryptmode_param, uint, 0644);
@@ -52,6 +79,7 @@ module_param(skip_otp, bool, 0644);
 module_param(fw_diag_log, bool, 0644);
 module_param_named(frame_mode, ath10k_frame_mode, uint, 0644);
 module_param_named(coredump_mask, ath10k_coredump_mask, ulong, 0444);
+module_param_cb(mac_address, &ath10k_mac_addr_ops, ath10k_mac_addr, 0600);
 
 MODULE_PARM_DESC(debug_mask, "Debugging mask");
 MODULE_PARM_DESC(uart_print, "Uart target debugging");
@@ -61,6 +89,8 @@ MODULE_PARM_DESC(frame_mode,
 		 "Datapath frame mode (0: raw, 1: native wifi (default), 2: ethernet)");
 MODULE_PARM_DESC(coredump_mask, "Bitfield of what to include in firmware crash file");
 MODULE_PARM_DESC(fw_diag_log, "Diag based fw log debugging");
+MODULE_PARM_DESC(mac_address,
+		 "MAC address of a WCN3990 without one in its firmware node, read when its firmware starts first");
 
 static const struct ath10k_hw_params ath10k_hw_params_list[] = {
 	{
@@ -3353,6 +3383,20 @@ EXPORT_SYMBOL(ath10k_core_stop);
  * necessary to load the firmware (and tear it down immediately since start
  * hook will try to init it again) before registering
  */
+static void ath10k_core_get_mac_address(struct ath10k *ar)
+{
+	if (!device_get_mac_address(ar->dev, ar->mac_addr))
+		return;
+
+	/* integrated: there is only one, so the parameter is for this one */
+	if (!QCA_REV_WCN3990(ar))
+		return;
+
+	kernel_param_lock(THIS_MODULE);
+	ether_addr_copy(ar->mac_addr, ath10k_mac_addr);
+	kernel_param_unlock(THIS_MODULE);
+}
+
 static int ath10k_core_probe_fw(struct ath10k *ar)
 {
 	struct bmi_target_info target_info = {};
@@ -3452,7 +3496,7 @@ static int ath10k_core_probe_fw(struct ath10k *ar)
 		ath10k_debug_print_board_info(ar);
 	}
 
-	device_get_mac_address(ar->dev, ar->mac_addr);
+	ath10k_core_get_mac_address(ar);
 
 	ret = ath10k_core_init_firmware_features(ar);
 	if (ret) {

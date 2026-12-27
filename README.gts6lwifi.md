@@ -494,6 +494,14 @@ frozen until the next power-on.
   management frame protection), without waking it, if it says it can. With
   `ath10k_core`'s `debug_mask` at `0x2` (WMI), the log then has "wmi tlv
   arp ns offload" and "wmi tlv gtk offload" lines at each suspend.
+* Also in sleep, and **to be tested**: the firmware sends a frame after 30
+  idle seconds, so that the access point doesn't drop the tablet, and
+  listens to every third DTIM beacon, at least once a second, as stock has
+  it (unless it says that it chooses the interval itself).
+* The factory's MAC address is in a file on stock's `efs` partition. The
+  AOSP build gives it to ath10k (`ath10k_core`'s `mac_address` parameter)
+  before it starts the modem. Without it, ath10k takes the firmware's, or a
+  random one at each boot.
 * ath10k's debug messages are built in, off until `ath10k_core`'s
   `debug_mask` is set (e.g. `0x300030` for boot, MAC, SNOC and QMI).
 
@@ -761,7 +769,11 @@ linked to the sensor's: its `focus_absolute` control sets the lens position,
 from 0 (at rest) to 1023, and it powers down 1 s after its last user closes
 it. The AOSP tree's libcamera focuses with it.
 
-Not yet: the camera modules' EEPROMs.
+Not yet: the camera modules' EEPROMs, with each module's calibration. Stock's
+device tree has them, with 16-bit word addresses, at 0x58 on CCI1 bus 1 (rear
+wide; it needs GPIOs 22 and 54 for its supplies), at 0x50 on the same bus
+(rear ultra wide) and at 0x51 on the I2C bus of QUPv3 SE9 (front). What is in
+them is only in stock's camera libraries.
 
 There is no flash LED: the tablet has none. The PM8150L and the SM5705 can
 both drive one, but nothing in stock's device tree uses either for a camera

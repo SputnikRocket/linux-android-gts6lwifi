@@ -633,8 +633,6 @@ static const struct cci_reg_sequence s5k3m5_4208x3120_30fps_mode[] = {
 	{ CCI_REG16(0x0b30), 0x0000 },
 	{ CCI_REG16(0x0b32), 0x0000 },
 	{ CCI_REG16(0x0b34), 0x0001 },
-	{ CCI_REG16(0x0804), 0x0200 },
-	{ CCI_REG16(0x0810), 0x0020 },
 };
 
 static const struct cci_reg_sequence s5k3m5_2104x1184_60fps_mode[] = {
@@ -695,8 +693,6 @@ static const struct cci_reg_sequence s5k3m5_2104x1184_60fps_mode[] = {
 	{ CCI_REG16(0x0b30), 0x0000 },
 	{ CCI_REG16(0x0b32), 0x0000 },
 	{ CCI_REG16(0x0b34), 0x0001 },
-	{ CCI_REG16(0x0804), 0x0200 },
-	{ CCI_REG16(0x0810), 0x0020 },
 };
 
 static const struct s5k3m5_mode s5k3m5_supported_modes[] = {

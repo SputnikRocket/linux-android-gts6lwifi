@@ -20,6 +20,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/panic_notifier.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
 #include <linux/platform_device.h>
@@ -2005,6 +2006,15 @@ static int qcom_geni_serial_probe(struct platform_device *pdev)
 			ida_free(&port_ida, uport->line);
 			goto error;
 		}
+
+		/*
+		 * The interrupt is on the RX pin, and requesting it muxed the
+		 * pin to GPIO behind pinctrl's back. pinctrl only applies a
+		 * state that isn't the current one: change to the sleep state
+		 * and back, to give RX back to the UART.
+		 */
+		pinctrl_pm_select_sleep_state(&pdev->dev);
+		pinctrl_pm_select_default_state(&pdev->dev);
 	}
 
 	devm_pm_runtime_enable(port->se.dev);

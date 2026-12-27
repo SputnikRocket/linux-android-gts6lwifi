@@ -2680,4 +2680,44 @@ struct wmi_tlv_mgmt_tx_cmd {
 	__le32 frame_len;
 	__le32 buf_len;
 } __packed;
+
+#define WMI_TLV_MAX_ARP_OFFLOADS	2
+#define WMI_TLV_MAX_NS_OFFLOADS		2
+#define WMI_TLV_NS_MAX_TARGET_IPS	2
+
+#define WMI_TLV_ARP_OFFLOAD_VALID	BIT(0)
+
+#define WMI_TLV_NS_OFFLOAD_VALID	BIT(0)
+#define WMI_TLV_NS_OFFLOAD_MAC_VALID	BIT(1)
+#define WMI_TLV_NS_OFFLOAD_ANYCAST	BIT(3)
+
+/* Each tuple is a TLV of its own, within the array's */
+struct wmi_tlv_arp_offload_tuple {
+	struct wmi_tlv tlv;
+	__le32 flags;
+	__be32 target_ipaddr;
+	__be32 remote_ipaddr;
+	struct wmi_mac_addr target_mac;
+} __packed;
+
+struct wmi_tlv_ns_offload_tuple {
+	struct wmi_tlv tlv;
+	__le32 flags;
+	struct in6_addr target_ipaddr[WMI_TLV_NS_MAX_TARGET_IPS];
+	struct in6_addr solicitation_ipaddr;
+	struct in6_addr remote_ipaddr;
+	struct wmi_mac_addr target_mac;
+} __packed;
+
+struct wmi_tlv_set_arp_ns_offload_cmd {
+	__le32 flags;
+	__le32 vdev_id;
+	__le32 num_ns_ext_tuples;
+	/* The TLVs follow:
+	 * wmi_tlv_ns_offload_tuple ns_tuples[WMI_TLV_MAX_NS_OFFLOADS];
+	 * wmi_tlv_arp_offload_tuple arp_tuples[WMI_TLV_MAX_ARP_OFFLOADS];
+	 * wmi_tlv_ns_offload_tuple ns_ext_tuples[num_ns_ext_tuples];
+	 */
+} __packed;
+
 #endif

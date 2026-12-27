@@ -16,6 +16,7 @@
 #include "testmode.h"
 #include "txrx.h"
 #include <linux/bitfield.h>
+#include <net/addrconf.h>
 
 /***************/
 /* TLV helpers */
@@ -3857,6 +3858,109 @@ ath10k_wmi_tlv_op_gen_wow_del_pattern(struct ath10k *ar, u32 vdev_id,
 	return skb;
 }
 
+/* Writes an array of @num tuples, from the address at @first on */
+static void *
+ath10k_wmi_tlv_put_ns_offload(void *ptr,
+			      const struct ath10k_arp_ns_offload *offload,
+			      const u8 *macaddr, u32 first, u32 num)
+{
+	struct wmi_tlv_ns_offload_tuple *ns;
+	struct wmi_tlv *tlv = ptr;
+	u32 flags;
+	u32 i;
+
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_STRUCT);
+	tlv->len = __cpu_to_le16(num * sizeof(*ns));
+	ns = (void *)tlv->value;
+
+	for (i = first; i < first + num; i++, ns++) {
+		ns->tlv.tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_NS_OFFLOAD_TUPLE);
+		ns->tlv.len = __cpu_to_le16(sizeof(*ns) - sizeof(ns->tlv));
+
+		if (i >= offload->ipv6_count)
+			continue;
+
+		flags = WMI_TLV_NS_OFFLOAD_VALID | WMI_TLV_NS_OFFLOAD_MAC_VALID;
+		if (offload->ipv6_anycast[i])
+			flags |= WMI_TLV_NS_OFFLOAD_ANYCAST;
+
+		ns->flags = __cpu_to_le32(flags);
+		ns->target_ipaddr[0] = offload->ipv6_addr[i];
+		addrconf_addr_solict_mult(&offload->ipv6_addr[i],
+					  &ns->solicitation_ipaddr);
+		ether_addr_copy(ns->target_mac.addr, macaddr);
+	}
+
+	return ns;
+}
+
+static struct sk_buff *
+ath10k_wmi_tlv_op_gen_arp_ns_offload(struct ath10k *ar, u32 vdev_id,
+				     const struct ath10k_arp_ns_offload *offload,
+				     const u8 *macaddr)
+{
+	struct wmi_tlv_set_arp_ns_offload_cmd *cmd;
+	struct wmi_tlv_arp_offload_tuple *arp;
+	struct wmi_tlv *tlv;
+	struct sk_buff *skb;
+	u32 num_ns_ext = 0;
+	size_t len;
+	void *ptr;
+	int i;
+
+	if (offload->ipv6_count > WMI_TLV_MAX_NS_OFFLOADS)
+		num_ns_ext = offload->ipv6_count - WMI_TLV_MAX_NS_OFFLOADS;
+
+	len = sizeof(*tlv) + sizeof(*cmd) +
+	      sizeof(*tlv) + WMI_TLV_MAX_NS_OFFLOADS *
+			     sizeof(struct wmi_tlv_ns_offload_tuple) +
+	      sizeof(*tlv) + WMI_TLV_MAX_ARP_OFFLOADS * sizeof(*arp);
+	if (num_ns_ext)
+		len += sizeof(*tlv) +
+		       num_ns_ext * sizeof(struct wmi_tlv_ns_offload_tuple);
+
+	skb = ath10k_wmi_alloc_skb(ar, len);
+	if (!skb)
+		return ERR_PTR(-ENOMEM);
+
+	tlv = (struct wmi_tlv *)skb->data;
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_SET_ARP_NS_OFFLOAD_CMD);
+	tlv->len = __cpu_to_le16(sizeof(*cmd));
+	cmd = (void *)tlv->value;
+	cmd->vdev_id = __cpu_to_le32(vdev_id);
+	cmd->num_ns_ext_tuples = __cpu_to_le32(num_ns_ext);
+
+	ptr = ath10k_wmi_tlv_put_ns_offload(cmd + 1, offload, macaddr, 0,
+					    WMI_TLV_MAX_NS_OFFLOADS);
+
+	tlv = ptr;
+	tlv->tag = __cpu_to_le16(WMI_TLV_TAG_ARRAY_STRUCT);
+	tlv->len = __cpu_to_le16(WMI_TLV_MAX_ARP_OFFLOADS * sizeof(*arp));
+	arp = (void *)tlv->value;
+
+	for (i = 0; i < WMI_TLV_MAX_ARP_OFFLOADS; i++, arp++) {
+		arp->tlv.tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_ARP_OFFLOAD_TUPLE);
+		arp->tlv.len = __cpu_to_le16(sizeof(*arp) - sizeof(arp->tlv));
+
+		if (i >= offload->ipv4_count)
+			continue;
+
+		arp->flags = __cpu_to_le32(WMI_TLV_ARP_OFFLOAD_VALID);
+		arp->target_ipaddr = offload->ipv4_addr[i];
+	}
+
+	if (num_ns_ext)
+		ath10k_wmi_tlv_put_ns_offload(arp, offload, macaddr,
+					      WMI_TLV_MAX_NS_OFFLOADS,
+					      num_ns_ext);
+
+	ath10k_dbg(ar, ATH10K_DBG_WMI,
+		   "wmi tlv arp ns offload vdev_id %u ipv4 %u ipv6 %u\n",
+		   vdev_id, offload->ipv4_count, offload->ipv6_count);
+
+	return skb;
+}
+
 /* Request FW to start PNO operation */
 static struct sk_buff *
 ath10k_wmi_tlv_op_gen_config_pno_start(struct ath10k *ar,
@@ -4601,6 +4705,7 @@ static const struct wmi_ops wmi_tlv_ops = {
 	.gen_wow_add_pattern = ath10k_wmi_tlv_op_gen_wow_add_pattern,
 	.gen_wow_del_pattern = ath10k_wmi_tlv_op_gen_wow_del_pattern,
 	.gen_wow_config_pno = ath10k_wmi_tlv_op_gen_config_pno,
+	.gen_arp_ns_offload = ath10k_wmi_tlv_op_gen_arp_ns_offload,
 	.gen_update_fw_tdls_state = ath10k_wmi_tlv_op_gen_update_fw_tdls_state,
 	.gen_tdls_peer_update = ath10k_wmi_tlv_op_gen_tdls_peer_update,
 	.gen_adaptive_qcs = ath10k_wmi_tlv_op_gen_adaptive_qcs,

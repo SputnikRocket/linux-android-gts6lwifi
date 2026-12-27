@@ -13,6 +13,7 @@
 #include <linux/if_ether.h>
 #include <linux/types.h>
 #include <linux/pci.h>
+#include <linux/in6.h>
 #include <linux/uuid.h>
 #include <linux/time.h>
 #include <linux/leds.h>
@@ -572,6 +573,18 @@ enum ath10k_beacon_state {
 	ATH10K_BEACON_SENT,
 };
 
+#define ATH10K_IPV4_OFFLOAD_MAX	2
+#define ATH10K_IPV6_OFFLOAD_MAX	16
+
+/* The addresses that the firmware answers ARP and NS for in WoWLAN */
+struct ath10k_arp_ns_offload {
+	__be32 ipv4_addr[ATH10K_IPV4_OFFLOAD_MAX];
+	u32 ipv4_count;
+	struct in6_addr ipv6_addr[ATH10K_IPV6_OFFLOAD_MAX];
+	bool ipv6_anycast[ATH10K_IPV6_OFFLOAD_MAX];
+	u32 ipv6_count;
+};
+
 struct ath10k_vif {
 	struct list_head list;
 
@@ -643,6 +656,9 @@ struct ath10k_vif {
 	u32 rate_code[ATH10K_TID_MAX];
 	int rtscts[ATH10K_TID_MAX];
 	u32 tids_rst;
+
+	/* protected by data_lock */
+	struct ath10k_arp_ns_offload arp_ns_offload;
 };
 
 struct ath10k_vif_iter {

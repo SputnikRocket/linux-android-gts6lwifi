@@ -11,6 +11,8 @@
 #include <linux/export.h>
 #include <net/cfg80211.h>
 #include <net/mac80211.h>
+#include <net/if_inet6.h>
+#include <net/ipv6.h>
 #include <linux/etherdevice.h>
 #include <linux/acpi.h>
 #include <linux/of.h>
@@ -6428,6 +6430,17 @@ static void ath10k_bss_info_changed(struct ieee80211_hw *hw,
 	    !ath10k_mac_vif_chan(arvif->vif, &def))
 		ath10k_recalculate_mgmt_rate(ar, vif, &def);
 
+	if (changed & BSS_CHANGED_ARP_FILTER) {
+		struct ath10k_arp_ns_offload *offload = &arvif->arp_ns_offload;
+
+		spin_lock_bh(&ar->data_lock);
+		offload->ipv4_count = min_t(u32, vif->cfg.arp_addr_cnt,
+					    ATH10K_IPV4_OFFLOAD_MAX);
+		memcpy(offload->ipv4_addr, vif->cfg.arp_addr_list,
+		       offload->ipv4_count * sizeof(offload->ipv4_addr[0]));
+		spin_unlock_bh(&ar->data_lock);
+	}
+
 	mutex_unlock(&ar->conf_mutex);
 }
 
@@ -9596,6 +9609,53 @@ exit:
 	return ret;
 }
 
+#if IS_ENABLED(CONFIG_IPV6)
+static void ath10k_mac_add_ns_offload(struct ath10k_arp_ns_offload *offload,
+				      const struct in6_addr *addr, bool anycast)
+{
+	int scope = ipv6_addr_src_scope(addr);
+
+	if (offload->ipv6_count >= ATH10K_IPV6_OFFLOAD_MAX)
+		return;
+
+	if (scope != IPV6_ADDR_SCOPE_LINKLOCAL &&
+	    scope != IPV6_ADDR_SCOPE_GLOBAL)
+		return;
+
+	offload->ipv6_addr[offload->ipv6_count] = *addr;
+	offload->ipv6_anycast[offload->ipv6_count] = anycast;
+	offload->ipv6_count++;
+}
+
+/* Called in an RCU read-side critical section, and must not sleep */
+static void ath10k_mac_op_ipv6_addr_change(struct ieee80211_hw *hw,
+					   struct ieee80211_vif *vif,
+					   struct inet6_dev *idev)
+{
+	struct ath10k *ar = hw->priv;
+	struct ath10k_vif *arvif = (void *)vif->drv_priv;
+	struct ath10k_arp_ns_offload *offload = &arvif->arp_ns_offload;
+	struct inet6_ifaddr *ifa6;
+	struct ifacaddr6 *ifaca6;
+
+	spin_lock_bh(&ar->data_lock);
+	offload->ipv6_count = 0;
+
+	read_lock_bh(&idev->lock);
+	list_for_each_entry(ifa6, &idev->addr_list, if_list) {
+		if (!(ifa6->flags & IFA_F_DADFAILED))
+			ath10k_mac_add_ns_offload(offload, &ifa6->addr, false);
+	}
+
+	for (ifaca6 = rcu_dereference(idev->ac_list); ifaca6;
+	     ifaca6 = rcu_dereference(ifaca6->aca_next))
+		ath10k_mac_add_ns_offload(offload, &ifaca6->aca_addr, true);
+	read_unlock_bh(&idev->lock);
+
+	spin_unlock_bh(&ar->data_lock);
+}
+#endif
+
 static const struct ieee80211_ops ath10k_ops = {
 	.tx				= ath10k_mac_op_tx,
 	.wake_tx_queue			= ath10k_mac_op_wake_tx_queue,
@@ -9654,6 +9714,9 @@ static const struct ieee80211_ops ath10k_ops = {
 	.sta_add_debugfs		= ath10k_sta_add_debugfs,
 #endif
 	.set_sar_specs			= ath10k_mac_set_sar_specs,
+#if IS_ENABLED(CONFIG_IPV6)
+	.ipv6_addr_change		= ath10k_mac_op_ipv6_addr_change,
+#endif
 };
 
 #define CHAN2G(_channel, _freq, _flags) { \

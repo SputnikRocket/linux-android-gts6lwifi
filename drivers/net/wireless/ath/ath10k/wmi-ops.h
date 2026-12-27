@@ -215,6 +215,9 @@ struct wmi_ops {
 	struct sk_buff *(*gen_wow_config_pno)(struct ath10k *ar,
 					      u32 vdev_id,
 					      struct wmi_pno_scan_req *pno_scan);
+	struct sk_buff *(*gen_arp_ns_offload)(struct ath10k *ar, u32 vdev_id,
+					      const struct ath10k_arp_ns_offload *offload,
+					      const u8 *macaddr);
 	struct sk_buff *(*gen_pdev_bss_chan_info_req)
 					(struct ath10k *ar,
 					 enum wmi_bss_survey_req_type type);
@@ -1479,6 +1482,25 @@ ath10k_wmi_wow_config_pno(struct ath10k *ar, u32 vdev_id,
 
 	cmd_id = ar->wmi.cmd->network_list_offload_config_cmdid;
 	return ath10k_wmi_cmd_send(ar, skb, cmd_id);
+}
+
+/* An @offload without addresses turns it off */
+static inline int
+ath10k_wmi_arp_ns_offload(struct ath10k *ar, u32 vdev_id,
+			  const struct ath10k_arp_ns_offload *offload,
+			  const u8 *macaddr)
+{
+	struct sk_buff *skb;
+
+	if (!ar->wmi.ops->gen_arp_ns_offload)
+		return -EOPNOTSUPP;
+
+	skb = ar->wmi.ops->gen_arp_ns_offload(ar, vdev_id, offload, macaddr);
+	if (IS_ERR(skb))
+		return PTR_ERR(skb);
+
+	return ath10k_wmi_cmd_send(ar, skb,
+				   ar->wmi.cmd->set_arp_ns_offload_cmdid);
 }
 
 static inline int

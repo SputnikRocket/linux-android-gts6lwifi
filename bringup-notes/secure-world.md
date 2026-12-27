@@ -24,9 +24,9 @@ See also: the AOSP tree's bringup-notes/secure-world.md, for the other tree's si
 * **All of them**: a supplicant in Android that serves the applications' file
   requests, and a first test that an application loads.
 * **Keys**: KeyMint and Gatekeeper HALs for Samsung's application, `skeymast`,
-  which does both. Its messages and Gatekeeper's commands are known (the AOSP
-  tree's bringup-notes/trusted-app-protocols.md). Keymaster's commands are in
-  stock's libkeymaster_helper, still to be read. KeyMint runs before /data is
+  which does both. Its messages and commands are known (the AOSP tree's
+  bringup-notes/trusted-app-protocols.md). It is a keymaster 4 application, so
+  KeyMint's newer parts can't be in it. KeyMint runs before /data is
   mounted, so what the application stores can't be only there. Moving to it
   means erasing /data, whose keys the software KeyMint holds. StrongBox is
   probably out: it is the SoC's secure processor, whose partition (spu)

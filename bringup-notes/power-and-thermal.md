@@ -76,3 +76,9 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-27 `0bcc55bd9` **ANDROID: gts6lwifi: Save power on background work**
   Power-efficient work queues, and RCU's lazy callbacks.
+
+- 2026-12-27 `e7e46a36a` **arm64: dts: qcom: sm8150: Give the bandwidth monitors stock's steps**
+  From stock's `/vendor/bin/init.qcom.post_boot.sh` (`mbps_zones` and
+  `max_freq`). Not run on the tablet yet. The rest of what the script sets
+  for the CPUs is for Qualcomm's scheduler (core_ctl, WALT, hispeed_freq),
+  which mainline doesn't have.

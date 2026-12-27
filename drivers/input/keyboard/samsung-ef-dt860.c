@@ -990,9 +990,22 @@ static void dt860_remove(struct i2c_client *client)
 }
 
 /*
+ * The handler needs the I2C controller, which resumes after the interrupts
+ * are back: keep the interrupt disabled until then. A key still wakes the
+ * system, and holds the line low until its event is read.
+ */
+static int dt860_suspend(struct device *dev)
+{
+	struct dt860 *kbd = dev_get_drvdata(dev);
+
+	disable_irq(kbd->client->irq);
+
+	return 0;
+}
+
+/*
  * As Samsung's driver does, keep the design in the FPGA in reset while the
- * system is suspended. A key still wakes the system: the interrupt handler
- * runs once the interrupts are back, so the reset has to end before that.
+ * system is suspended.
  */
 static int dt860_suspend_noirq(struct device *dev)
 {
@@ -1017,6 +1030,8 @@ static int dt860_resume(struct device *dev)
 {
 	struct dt860 *kbd = dev_get_drvdata(dev);
 
+	enable_irq(kbd->client->irq);
+
 	/* Runs once user space is thawed. Does nothing if there is no cover. */
 	mod_delayed_work(system_freezable_wq, &kbd->check_work, 0);
 
@@ -1024,7 +1039,7 @@ static int dt860_resume(struct device *dev)
 }
 
 static const struct dev_pm_ops dt860_pm_ops = {
-	SYSTEM_SLEEP_PM_OPS(NULL, dt860_resume)
+	SYSTEM_SLEEP_PM_OPS(dt860_suspend, dt860_resume)
 	NOIRQ_SYSTEM_SLEEP_PM_OPS(dt860_suspend_noirq, dt860_resume_noirq)
 };
 

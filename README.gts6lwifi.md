@@ -776,13 +776,14 @@ driver exposes read-only, to root, in `/sys/bus/nvmem/devices/`: `cam-rear`
 (0x50 on the same bus) and `cam-front` (0x51 on the I2C bus of QUPv3 SE9).
 Nothing uses them yet. Stock's camera data (`com.samsung.sensormodule.*.bin`)
 describes what is in them, in little endian. One tablet's EEPROMs have the
-lens positions and the shading where it says, but not the white balance, so
-that is left out here. Shading is 4095 at its brightest:
+lens positions and the shading where it says, but not the white balance,
+whose place here is a guess from the contents. Shading is 4095 at its brightest:
 
 | Calibration | Rear wide | Rear ultra wide | Front |
 |---|---|---|---|
 | Size read by stock | 0x1e00 | 0xb00 | 0xa00 |
 | Lens positions, far and near (171 and 259 on that tablet) | 0x104, 0x110 | - | - |
+| White balance, probably: two sets of three 16-bit values | 0x220 | 0x110 | 0x110 |
 | Lens shading, 17x13 (R, Gr, Gb, B) | 0x30c, 0x4c6, 0x680, 0x83a | 0x20c, 0x3c6, 0x580, 0x73a | 0x20c, 0x3c6, 0x580, 0x73a |
 | Phase detection | 0xb00 | - | - |
 

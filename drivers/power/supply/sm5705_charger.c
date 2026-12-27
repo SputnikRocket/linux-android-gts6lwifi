@@ -198,7 +198,7 @@ struct sm5705_chg {
 	int usb_type;		/* that the charger was set for, or -1 */
 	unsigned int limit_ma;	/* the input current limit for the port */
 	unsigned int charge_ma;	/* the fast charge current for the port */
-	enum sm5705_chg_zone zone;	/* the temperature region set for */
+	enum sm5705_chg_zone zone;	/* the temperature region, plugged in */
 	bool charging_set;	/* the charging was set for the port and zone */
 	bool inhibit;		/* charge_behaviour is inhibit-charge */
 	int float_max_uv;	/* userspace's float voltage, 0 for none */
@@ -346,14 +346,13 @@ static int sm5705_chg_get_temp(struct sm5705_chg *chg, int *decidegrees)
 
 /*
  * The temperature region, from the battery's limits (in degrees; INT_MIN or
- * INT_MAX if it has none), coming back from the one the charging was set
- * for only once past its limit by the hysteresis
+ * INT_MAX if it has none), coming back from the one before only once past
+ * its limit by the hysteresis, whatever else changed the charging meanwhile
  */
 static enum sm5705_chg_zone sm5705_chg_zone(struct sm5705_chg *chg, int temp)
 {
 	const struct power_supply_battery_info *info = chg->info;
-	enum sm5705_chg_zone zone = chg->charging_set ? chg->zone :
-							SM5705_ZONE_NORMAL;
+	enum sm5705_chg_zone zone = chg->zone;
 
 	if (info->temp_max != INT_MAX &&
 	    temp > info->temp_max * 10 -
@@ -425,7 +424,7 @@ static int sm5705_chg_set_charging(struct sm5705_chg *chg,
 			 sm5705_chg_zone_names[zone], temp < 0 ? "-" : "",
 			 abs(temp) / 10, abs(temp) % 10,
 			 enable ? "charging slower" : "not charging");
-	else if (chg->charging_set && chg->zone != SM5705_ZONE_NORMAL)
+	else if (chg->zone != SM5705_ZONE_NORMAL)
 		dev_info(chg->dev, "battery back to normal (%s%d.%d C)\n",
 			 temp < 0 ? "-" : "", abs(temp) / 10, abs(temp) % 10);
 	return 0;
@@ -564,6 +563,9 @@ static bool sm5705_chg_update(struct sm5705_chg *chg)
 				dev_info(chg->dev,
 					 "input limit %u mA, fast charge %u mA\n",
 					 in.limit_ma, in.charge_ma);
+		} else {
+			/* Nor does it go by the temperature until then */
+			chg->zone = SM5705_ZONE_NORMAL;
 		}
 	}
 

@@ -207,6 +207,8 @@ enum wmi_service {
 	WMI_SERVICE_PEER_TID_CONFIGS_SUPPORT,
 	WMI_SERVICE_EXT_PEER_TID_CONFIGS_SUPPORT,
 
+	WMI_SERVICE_LISTEN_INTERVAL_OFFLOAD,
+
 	/* Remember to add the new value to wmi_service_name()! */
 
 	/* keep last */
@@ -508,6 +510,7 @@ static inline char *wmi_service_name(enum wmi_service service_id)
 	SVCSTR(WMI_SERVICE_SUPPORT_EXTEND_ADDRESS);
 	SVCSTR(WMI_SERVICE_PEER_TID_CONFIGS_SUPPORT);
 	SVCSTR(WMI_SERVICE_EXT_PEER_TID_CONFIGS_SUPPORT);
+	SVCSTR(WMI_SERVICE_LISTEN_INTERVAL_OFFLOAD);
 
 	case WMI_SERVICE_MAX:
 		return NULL;

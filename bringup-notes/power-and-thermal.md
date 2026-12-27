@@ -94,3 +94,9 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   never come ends (the crypto engine's isn't built). To see what still holds
   the SoC awake: `interconnect/interconnect_summary`, `clk/clk_summary` and
   `pm_genpd/pm_genpd_summary` in debugfs.
+
+- 2026-12-27 `190e0dad5` **Revert "interconnect: qcom: sm8150: Drop the boot votes once the users are there"**
+  Build 163 died 45 seconds after every start, as the last boot votes went.
+  Which vote was missing isn't known yet. Until it is, the memory and the
+  buses run at their highest speed again, and the SoC doesn't enter its sleep
+  states.

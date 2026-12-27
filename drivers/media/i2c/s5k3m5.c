@@ -95,10 +95,10 @@ static const char * const s5k3m5_test_pattern_menu[] = {
 };
 
 static const char * const s5k3m5_supply_names[] = {
-	"afvdd",	/* Autofocus power */
+	"vddio",	/* Digital I/O power */
 	"vdda",		/* Analog power */
 	"vddd",		/* Digital core power */
-	"vddio",	/* Digital I/O power */
+	"afvdd",	/* Autofocus power */
 };
 
 #define S5K3M5_NUM_SUPPLIES	ARRAY_SIZE(s5k3m5_supply_names)
@@ -1192,23 +1192,33 @@ static int s5k3m5_power_on(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct s5k3m5 *s5k3m5 = to_s5k3m5(sd);
+	unsigned int i;
 	int ret;
 
-	ret = regulator_bulk_enable(S5K3M5_NUM_SUPPLIES, s5k3m5->supplies);
-	if (ret)
-		return ret;
+	for (i = 0; i < S5K3M5_NUM_SUPPLIES; i++) {
+		ret = regulator_enable(s5k3m5->supplies[i].consumer);
+		if (ret)
+			goto disable_regulators;
+		usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
+	}
+
+	/* The sensor leaves reset before its clock starts, as in stock */
+	gpiod_set_value_cansleep(s5k3m5->reset_gpio, 0);
+	usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
 
 	ret = clk_prepare_enable(s5k3m5->mclk);
 	if (ret)
-		goto disable_regulators;
+		goto assert_reset;
 
-	gpiod_set_value_cansleep(s5k3m5->reset_gpio, 0);
 	usleep_range(10 * USEC_PER_MSEC, 15 * USEC_PER_MSEC);
 
 	return 0;
 
+assert_reset:
+	gpiod_set_value_cansleep(s5k3m5->reset_gpio, 1);
 disable_regulators:
-	regulator_bulk_disable(S5K3M5_NUM_SUPPLIES, s5k3m5->supplies);
+	while (i--)
+		regulator_disable(s5k3m5->supplies[i].consumer);
 
 	return ret;
 }
@@ -1218,9 +1228,9 @@ static int s5k3m5_power_off(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct s5k3m5 *s5k3m5 = to_s5k3m5(sd);
 
-	gpiod_set_value_cansleep(s5k3m5->reset_gpio, 1);
-
 	clk_disable_unprepare(s5k3m5->mclk);
+
+	gpiod_set_value_cansleep(s5k3m5->reset_gpio, 1);
 
 	regulator_bulk_disable(S5K3M5_NUM_SUPPLIES, s5k3m5->supplies);
 

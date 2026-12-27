@@ -172,8 +172,9 @@ limit of per-CPU variables"; the workflow builds v1.30).
   [Debugging](#debugging)).
 * The kernel log is 2 MiB, so the early boot survives Android's first
   SELinux messages.
-* `CONFIG_CMDLINE_FROM_BOOTLOADER`: GKI's built-in command line (with
-  `arm64.no32bit_el0`) is ignored, as the bootloader always passes one.
+* The built-in command line, which comes before the bootloader's, has only
+  `arm64.no32bit_el0` of GKI's: no 32-bit programs, as Android is built for
+  64 bits alone.
 
 ## Boot
 

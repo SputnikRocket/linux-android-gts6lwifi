@@ -31,7 +31,7 @@
 #define S5K3M5_REG_EXPOSURE		CCI_REG16(0x0202)
 #define S5K3M5_EXPOSURE_MIN		8
 #define S5K3M5_EXPOSURE_STEP		1
-#define S5K3M5_EXPOSURE_MARGIN		4
+#define S5K3M5_EXPOSURE_MARGIN		28
 
 #define S5K3M5_REG_AGAIN		CCI_REG16(0x0204)
 /* Analogue gain code: gain times 32, from 1x to 16x */

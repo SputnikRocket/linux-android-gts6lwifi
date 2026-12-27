@@ -732,6 +732,34 @@ static const struct msm_mmu_funcs funcs = {
 		.set_stall = msm_iommu_set_stall,
 };
 
+/*
+ * Map the device's direct regions one to one, as the IOMMU core does for a
+ * default domain: memory the firmware left the device using, such as a
+ * bootloader's framebuffer, which the display may still be fetching from
+ * once the domain is attached. Without the mapping those fetches fault, but
+ * the device works, so failing to make it isn't an error.
+ */
+static void msm_iommu_map_direct(struct iommu_domain *domain, struct device *dev)
+{
+	struct iommu_resv_region *region;
+	LIST_HEAD(regions);
+	int ret;
+
+	iommu_get_resv_regions(dev, &regions);
+	list_for_each_entry(region, &regions, list) {
+		if (region->type != IOMMU_RESV_DIRECT &&
+		    region->type != IOMMU_RESV_DIRECT_RELAXABLE)
+			continue;
+
+		ret = iommu_map(domain, region->start, region->start,
+				region->length, region->prot, GFP_KERNEL);
+		if (ret)
+			dev_warn(dev, "cannot map %pa+%#zx: %d\n",
+				 &region->start, region->length, ret);
+	}
+	iommu_put_resv_regions(dev, &regions);
+}
+
 struct msm_mmu *msm_iommu_new(struct device *dev, unsigned long quirks)
 {
 	struct iommu_domain *domain;
@@ -777,6 +805,9 @@ struct msm_mmu *msm_iommu_new(struct device *dev, unsigned long quirks)
 		kfree(iommu);
 		return ERR_PTR(ret);
 	}
+
+	/* An arm-smmu domain has no page tables until it is attached */
+	msm_iommu_map_direct(iommu->domain, dev);
 
 	return &iommu->base;
 }

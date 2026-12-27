@@ -33,6 +33,12 @@ properties:
   vdd-supply:
     description: Digital supply (1.8V)
 
+  power-supplies:
+    maxItems: 1
+    description:
+      The power supply of the device's charger or USB port. The controller is
+      told while it is online, as a charger's noise disturbs its sensing.
+
   wakeup-source:
     description:
       With the panel off, a double tap on it wakes the system. Needs the
@@ -63,6 +69,7 @@ examples:
             interrupts = <87 IRQ_TYPE_LEVEL_LOW>;
             avdd-supply = <&vreg_l17a_3p3>;
             vdd-supply = <&vreg_l14a_1p8>;
+            power-supplies = <&muic>;
             panel = <&panel>;
             wakeup-source;
             touchscreen-size-x = <1600>;

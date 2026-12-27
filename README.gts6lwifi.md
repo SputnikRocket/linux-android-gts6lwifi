@@ -21,8 +21,8 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 |---|---|---|
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works | [platform](bringup-notes/platform.md), [power and thermal](bringup-notes/power-and-thermal.md) |
 | Storage: UFS, microSD | Works, with the UFS controller's inline crypto engine (ICE) for Android's file encryption | [storage](bringup-notes/storage.md) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). No white bars at boot. The handover still shows SMMU faults and coloured stripes | [display](bringup-notes/display.md) |
-| Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again | [touchscreen](bringup-notes/touchscreen.md) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). White corrected for each panel, and the current of bright pictures limited, as stock. No white bars at boot. The SMMU faults and coloured stripes of the handover are fixed, to be tested | [display](bringup-notes/display.md) |
+| Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again. Its charger mode, palms told from fingers, and starting it again after an error are to be tested | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), without hangs or page faults | [GPU](bringup-notes/gpu.md) |
 | Video encoder and decoder: Venus (IRIS1) | H.264, HEVC, VP8 and VP9 play, with seeking, and screen recording works | [video codecs](bringup-notes/video-codecs.md) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; the AOSP tree's camera HAL uses them, not tested on the tablet yet | [cameras](bringup-notes/cameras.md) |
@@ -365,9 +365,11 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
     framebuffer's last frame reach the panel, stops autorefresh on every
     interface (disconnecting the panel's TE first), and unstages the
     bootloader's pipes from every mixer;
-  * a fetch that still comes later faults in the display's IOMMU, which
-    doesn't map the framebuffer (stock maps it one to one until its first
-    frame): the faults and coloured stripes that remain;
+  * the framebuffer is a direct region of the display's IOMMU
+    (`iommu-addresses`), which the MSM driver maps one to one, as stock
+    does, for a fetch that still comes later. It can only do so right after
+    attaching its address space: an arm-smmu domain has no page tables
+    before that;
   * the panel driver's first prepare goes from the bootloader's panel
     straight into the power sequence, supplies on, after Display Off: held
     in reset while lit, the panel shows white bars.
@@ -391,8 +393,15 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
   sRGB mode at boot, or the one the `screen_mode` module parameter names.
   The panel device's `screen_mode` attribute switches it at run time
   (`srgb`, Samsung's `auto`, `natural`, `standard`, `dynamic`, `movie`,
-  `natural_cool`, or `off`), for Android's colour modes. ACL and Samsung's
-  per-panel white point correction aren't implemented.
+  `natural_cool`, or `off`), for Android's colour modes. White is
+  corrected for each panel, as stock: with one of nine corrections, from the
+  white point measured in the factory, which is read with the calibration.
+* **Current limit** (Samsung's ACL), as stock: with the last 32 frames'
+  average above 60% of a white screen, the DDI dims the panel gradually, by
+  up to 15%, or 8% in the high brightness mode.
+* **Errors**: when the DDI raises its error flag while the panel is on, after
+  a static discharge for one, the driver restarts the display, as stock does,
+  at most three times a minute.
 * **Sunlight boost**: with the panel device's `sunlight_boost` attribute
   at 1, the top of the normal range (where Android stays outside bright
   light) goes on to the high brightness mode's top, 500 nits, as a manual
@@ -412,8 +421,11 @@ the panel off, it is off, or, while it may wake the tablet
 (`power/wakeup`), in its low power mode watching for Samsung's double tap
 (the low power operating mode, the wakeup gesture, and bit 5 of its gesture
 library's mode). A double tap comes as a gesture event, reported as
-`KEY_WAKEUP`. When the controller resets itself or reports an error, the
-driver starts it again, as stock does; it powers it off at shutdown. When
+`KEY_WAKEUP`. When the controller resets itself, reports an error or no longer
+answers, the driver starts it again, as stock does; it powers it off at
+shutdown. While the USB-C port has a charger (`power-supplies`), the
+controller is in its charger mode, against the noise. Contacts that it takes
+for a palm are reported as `MT_TOOL_PALM`, which Android cancels. When
 the panel goes off and on while the controller scans, the driver starts the
 controller again.
 

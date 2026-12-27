@@ -13,21 +13,28 @@
 #include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
+#include <linux/interrupt.h>
 #include <linux/iopoll.h>
+#include <linux/irq.h>
 #include <linux/ktime.h>
 #include <linux/minmax.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_graph.h>
+#include <linux/ratelimit.h>
 #include <linux/regulator/consumer.h>
 #include <linux/string.h>
 #include <linux/workqueue.h>
 
 #include <video/mipi_display.h>
 
+#include <drm/drm_atomic_helper.h>
+#include <drm/drm_connector.h>
+#include <drm/drm_drv.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
+#include <drm/drm_modeset_lock.h>
 #include <drm/drm_panel.h>
 #include <drm/drm_probe_helper.h>
 
@@ -48,6 +55,17 @@
 #define ANA38401_GP_ELVSS_SET	0x70	/* set for HBM on, and back for off */
 #define ANA38401_GP_TSP_SYNC	0x7f
 #define ANA38401_GP_GAMMA_IDX	0xbc
+
+/*
+ * Samsung's automatic current limit (ACL): when the average of the last
+ * frames is above 60% of a white screen, the panel is dimmed gradually, by
+ * at most the percentage set. Stock has it on, at 15%, and at 8% in the high
+ * brightness mode.
+ */
+#define ANA38401_ACL_15_PERCENT		0x12
+#define ANA38401_ACL_8_PERCENT		0x11
+#define ANA38401_ACL_START_60_PERCENT	0x99
+#define ANA38401_ACL_32_FRAMES		0x05
 
 /* Samsung's "TSP_HTE, TSP_VTE Setting" */
 #define ANA38401_TSP_SYNC_ON	0x15
@@ -107,6 +125,10 @@
 #define ANA38401_ELVSS			0xd2
 #define ANA38401_ELVSS_OFFSET		0x70
 
+/* The white point measured in the factory: CIE x and y, in 1/10000 */
+#define ANA38401_COORD			0xd8
+#define ANA38401_COORD_OFFSET		0x7b
+
 /*
  * Samsung's init commands carry this placeholder gamma, which its driver
  * replaces right after with one from the panel's calibration (with the
@@ -152,19 +174,24 @@ static const u8 ana38401_gamma_nominal[ANA38401_GAMMA_LEN] = {
  */
 #define AMSA05RB06_MIN_OFF_MS		1000
 
+/* Restarts of the panel after an error, at most 3 in a minute */
+#define AMSA05RB06_RESTART_INTERVAL	(60 * HZ)
+#define AMSA05RB06_RESTART_BURST	3
+
 /*
  * The DDI's colour engine (Samsung's mDNIe), with Samsung's modes. auto is
  * Samsung's default ("Vivid"): the panel's native wide gamut, which shows
  * sRGB content too saturated, and on this tablet the same as the DDI's
  * own state after reset. natural maps it to sRGB, but also moves the white
- * point to a warmer one, which Samsung's driver then corrects for each
- * panel from its measured colour coordinates (not done here), so it looks
- * tinted. natural_cool is natural's sRGB gamut with the panel's own white
- * point, as in auto; on the tablet it looks darker than auto rather than
- * less saturated. srgb, the default, is the default mode of the stock
- * display calibration instead (Qualcomm's QDCM, in the stock vendor
- * partition), which maps sRGB onto the panel's gamut without darkening the
- * primaries as much, and leaves white and the greys alone.
+ * point to a warmer one, so it looks tinted. natural_cool is natural's sRGB
+ * gamut with the panel's own white point, as in auto; on the tablet it looks
+ * darker than auto rather than less saturated. srgb, the default, is the
+ * default mode of the stock display calibration instead (Qualcomm's QDCM, in
+ * the stock vendor partition), which maps sRGB onto the panel's gamut without
+ * darkening the primaries as much, and leaves white and the greys alone.
+ *
+ * As in Samsung's driver, each mode's white is then corrected for this
+ * panel, from the white point measured in the factory (ana38401_white).
  *
  * The panel device's screen_mode attribute changes it at run time, as
  * userspace's colour modes do.
@@ -186,6 +213,13 @@ struct amsa05rb06 {
 	struct gpio_desc *err_fg_gpio;
 	struct delayed_work display_on_work;
 	struct delayed_work calib_work;
+	/* Raised by ERR_FG, on from Display On until Display Off */
+	int err_irq;
+	bool err_irq_on;
+	struct work_struct restart_work;
+	struct ratelimit_state restart_limit;
+	/* From get_modes(), for the restart to find the CRTC */
+	struct drm_connector *connector;
 	/* Command sequences (0xb0 offset, then a write or read) stay whole */
 	struct mutex cmd_lock;
 	/* The gamma for 360 nits, from the calibration */
@@ -209,6 +243,8 @@ struct amsa05rb06 {
 	bool powered;
 	/* Still as the bootloader left it, until the first prepare */
 	bool from_bootloader;
+	/* The correction of white (ana38401_white), or -1 until it is known */
+	int white;
 	/* The colour mode: an ana38401_mdnie_modes index, or ..._OFF */
 	int screen_mode;
 	bool sunlight_boost;
@@ -449,6 +485,7 @@ static const struct ana38401_mdnie_mode {
 	const u8 *ctrl;
 	size_t ctrl_len;
 	bool panel_white;	/* keep the panel's white point (ff ff ff) */
+	bool warm_white;	/* Samsung's warmer white (ana38401_white[1]) */
 	const u8 *scr_override;	/* other SCR corners */
 } ana38401_mdnie_modes[] = {
 	{ "srgb",
@@ -461,16 +498,60 @@ static const struct ana38401_mdnie_mode {
 	ANA38401_MDNIE_MODE(auto),
 	{ "natural_cool",
 	  ana38401_mdnie_natural_1, sizeof(ana38401_mdnie_natural_1),
-	  ana38401_mdnie_natural_2, sizeof(ana38401_mdnie_natural_2), true },
-	ANA38401_MDNIE_MODE(natural),
-	ANA38401_MDNIE_MODE(standard),
-	ANA38401_MDNIE_MODE(dynamic),
+	  ana38401_mdnie_natural_2, sizeof(ana38401_mdnie_natural_2),
+	  .panel_white = true },
+	ANA38401_MDNIE_MODE(natural, .warm_white = true),
+	ANA38401_MDNIE_MODE(standard, .warm_white = true),
+	ANA38401_MDNIE_MODE(dynamic, .warm_white = true),
 	ANA38401_MDNIE_MODE(movie),
 #undef ANA38401_MDNIE_MODE
 };
 
 static_assert(ANA38401_MDNIE_SCR + ANA38401_MDNIE_SCR_LEN <=
 	      sizeof(ana38401_mdnie_natural_1));
+
+/*
+ * White as red, green and blue, for each of the nine areas that Samsung's
+ * driver divides the panels' white points into (its coordinate_data_1 and
+ * _2): for the modes with the panel's white, and for those with a warmer one.
+ */
+static const u8 ana38401_white[2][9][3] = {
+	{
+		{ 0xff, 0xfb, 0xfb }, { 0xff, 0xfc, 0xff }, { 0xfb, 0xf9, 0xff },
+		{ 0xff, 0xfe, 0xfc }, { 0xff, 0xff, 0xff }, { 0xfb, 0xfc, 0xff },
+		{ 0xfd, 0xff, 0xfa }, { 0xfc, 0xff, 0xfc }, { 0xfb, 0xff, 0xff },
+	}, {
+		{ 0xff, 0xf4, 0xec }, { 0xff, 0xf5, 0xef }, { 0xff, 0xf6, 0xf2 },
+		{ 0xff, 0xf6, 0xed }, { 0xff, 0xf7, 0xef }, { 0xff, 0xf8, 0xf2 },
+		{ 0xff, 0xf9, 0xed }, { 0xff, 0xf9, 0xef }, { 0xff, 0xfa, 0xf2 },
+	},
+};
+
+/*
+ * The area of a white point. Two lines along the locus of white light divide
+ * the points by their tint (green, neutral, magenta), and two across it by
+ * their temperature (cool, neutral, warm); the rounding is Samsung's.
+ */
+static int ana38401_white_area(int x, int y)
+{
+	int tint, temperature;
+
+	if (y - 353 * x / 326 + 30 > 0)
+		tint = 0;
+	else if (y - 20 * x / 19 - 14 < 0)
+		tint = 2;
+	else
+		tint = 1;
+
+	if (y + 185 * x / 42 - 16412 > 0)
+		temperature = 2;
+	else if (y + 337 * x / 106 - 12601 < 0)
+		temperature = 0;
+	else
+		temperature = 1;
+
+	return 3 * tint + temperature;
+}
 
 /* A colour mode by name: an ana38401_mdnie_modes index, ..._OFF, or -EINVAL */
 static int amsa05rb06_find_screen_mode(const char *name)
@@ -507,6 +588,10 @@ static void amsa05rb06_set_screen_mode(struct amsa05rb06 *ctx,
 	if (mode->panel_white)
 		for (i = 0; i < 3; i++)
 			scr[ANA38401_MDNIE_WHITE + 2 * i] = 0xff;
+	if (ctx->white >= 0)
+		for (i = 0; i < 3; i++)
+			scr[ANA38401_MDNIE_WHITE + 2 * i] =
+				ana38401_white[mode->warm_white][ctx->white][i];
 
 	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, sel_scr, sizeof(sel_scr));
 	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, scr,
@@ -560,9 +645,8 @@ static unsigned int amsa05rb06_level_now(struct amsa05rb06 *ctx)
  * Gamma, AOR and ELVSS for a backlight value, latched together. They go in
  * the order of Samsung's brightness packets: for HBM, gamma, AOR, ELVSS
  * setting, ELVSS, update; otherwise the ELVSS setting back if leaving HBM,
- * then AOR, ELVSS, gamma, update. Its ACL settings in HBM are those of
- * amsa05rb06_on() (Samsung's, with its adaptive control off), so they
- * aren't sent again.
+ * then AOR, ELVSS, gamma, update. Of the ACL settings, only the limit
+ * differs in HBM; the others are from amsa05rb06_on().
  */
 static void amsa05rb06_set_brightness(struct amsa05rb06 *ctx,
 				      struct mipi_dsi_multi_context *dsi_ctx,
@@ -580,6 +664,8 @@ static void amsa05rb06_set_brightness(struct amsa05rb06 *ctx,
 				     ctx->hbm_elvss_on);
 		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ELVSS,
 				     ana38401_hbm_levels[hbm].elvss);
+		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ACL,
+				     ANA38401_ACL_8_PERCENT);
 		ana38401_gpara_write(dsi_ctx, ANA38401_GP_UPDATE, 0x01);
 		return;
 	}
@@ -587,6 +673,8 @@ static void amsa05rb06_set_brightness(struct amsa05rb06 *ctx,
 	if (ctx->hbm_on) {
 		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ELVSS_SET,
 				     ctx->hbm_elvss_off);
+		ana38401_gpara_write(dsi_ctx, ANA38401_GP_ACL,
+				     ANA38401_ACL_15_PERCENT);
 		if (!dsi_ctx->accum_err)
 			ctx->hbm_on = false;
 	}
@@ -612,12 +700,14 @@ static int amsa05rb06_on(struct amsa05rb06 *ctx)
 	ctx->hbm_on = false;
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_TSP_SYNC, ANA38401_TSP_SYNC_ON);
 	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_GAMMA_IDX, 0x04);
+	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL_FRAMES,
+			     ANA38401_ACL_32_FRAMES);
+	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL_START,
+			     ANA38401_ACL_START_60_PERCENT);
+	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL,
+			     ANA38401_ACL_15_PERCENT);
+	/* Latches the above, too, and sets the limit for HBM if it is on */
 	amsa05rb06_set_brightness(ctx, &dsi_ctx, amsa05rb06_level_now(ctx));
-	/* ACL off: 16 frame average, 60% start */
-	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL_FRAMES, 0x04);
-	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL_START, 0x99);
-	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_ACL, 0x10);
-	ana38401_gpara_write(&dsi_ctx, ANA38401_GP_UPDATE, 0x01);
 	amsa05rb06_set_screen_mode(ctx, &dsi_ctx);
 	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
 
@@ -691,6 +781,30 @@ static int amsa05rb06_read_hbm(struct amsa05rb06 *ctx, const u8 *mtp)
 	ctx->hbm_ok = true;
 	dev_dbg(&dsi->dev, "HBM gamma %*ph, ELVSS setting %#x on, %#x off\n",
 		ANA38401_GAMMA_LEN, hbm, ctx->hbm_elvss_on, ctx->hbm_elvss_off);
+
+	return 0;
+}
+
+/* The panel's white point, and with it the correction of white */
+static int amsa05rb06_read_white(struct amsa05rb06 *ctx)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi[0];
+	__be16 coord[2];
+	int x, y, ret;
+
+	ret = ana38401_read(dsi, ANA38401_COORD, ANA38401_COORD_OFFSET,
+			    (u8 *)coord, sizeof(coord));
+	if (ret)
+		return ret;
+
+	x = be16_to_cpu(coord[0]);
+	y = be16_to_cpu(coord[1]);
+	/* Not measured, or not white: leave it alone */
+	if (!in_range(x, 2500, 1000) || !in_range(y, 2500, 1000))
+		return -ENODATA;
+
+	ctx->white = ana38401_white_area(x, y);
+	dev_dbg(&dsi->dev, "white point %d, %d: area %d\n", x, y, ctx->white);
 
 	return 0;
 }
@@ -770,6 +884,12 @@ static void amsa05rb06_calib_work(struct work_struct *work)
 		if (ret)
 			dev_warn(&dsi->dev, "no high brightness mode: %d\n", ret);
 	}
+
+	ret = amsa05rb06_read_white(ctx);
+	if (ret)
+		dev_warn(&dsi->dev, "white isn't corrected: %d\n", ret);
+	else
+		amsa05rb06_set_screen_mode(ctx, &dsi_ctx);
 
 	amsa05rb06_set_brightness(ctx, &dsi_ctx, amsa05rb06_level_now(ctx));
 }
@@ -868,12 +988,70 @@ static void amsa05rb06_display_on_work(struct work_struct *work)
 		return;
 
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-	if (dsi_ctx.accum_err)
+	if (dsi_ctx.accum_err) {
 		dev_err(&ctx->dsi[0]->dev, "Failed to switch the display on: %d\n",
 			dsi_ctx.accum_err);
-	else
-		schedule_delayed_work(&ctx->calib_work,
-				      msecs_to_jiffies(AMSA05RB06_CALIB_DELAY_MS));
+		return;
+	}
+
+	schedule_delayed_work(&ctx->calib_work,
+			      msecs_to_jiffies(AMSA05RB06_CALIB_DELAY_MS));
+	if (ctx->err_irq && !ctx->err_irq_on) {
+		ctx->err_irq_on = true;
+		enable_irq(ctx->err_irq);
+	}
+}
+
+/*
+ * The DDI raises its error flag when it has lost its state, to a static
+ * discharge for one, and then shows garbage or nothing until it is reset. As
+ * Samsung's driver does, have the display go off and on again.
+ */
+static irqreturn_t amsa05rb06_err_irq(int irq, void *data)
+{
+	struct amsa05rb06 *ctx = data;
+
+	if (gpiod_get_value_cansleep(ctx->err_fg_gpio) > 0)
+		schedule_work(&ctx->restart_work);
+
+	return IRQ_HANDLED;
+}
+
+static int amsa05rb06_restart(struct drm_connector *connector)
+{
+	struct drm_device *drm = connector->dev;
+	struct drm_modeset_acquire_ctx acquire_ctx;
+	int ret;
+
+	DRM_MODESET_LOCK_ALL_BEGIN(drm, acquire_ctx, 0, ret);
+	/* Switched off meanwhile, the panel starts afresh as it is */
+	if (connector->state && connector->state->crtc &&
+	    connector->state->crtc->state->active)
+		ret = drm_atomic_helper_reset_crtc(connector->state->crtc,
+						   &acquire_ctx);
+	DRM_MODESET_LOCK_ALL_END(drm, acquire_ctx, ret);
+
+	return ret;
+}
+
+static void amsa05rb06_restart_work(struct work_struct *work)
+{
+	struct amsa05rb06 *ctx = container_of(work, struct amsa05rb06, restart_work);
+	struct device *dev = &ctx->dsi[0]->dev;
+	int ret;
+
+	if (!ctx->connector)
+		return;
+
+	if (!__ratelimit(&ctx->restart_limit)) {
+		dev_err(dev, "The panel keeps reporting errors, leaving it\n");
+		return;
+	}
+
+	dev_warn(dev, "The panel reports an error, restarting it\n");
+	ret = amsa05rb06_restart(ctx->connector);
+	if (ret)
+		dev_err(dev, "Failed to restart the panel: %d\n", ret);
 }
 
 /*
@@ -900,6 +1078,11 @@ static int amsa05rb06_disable(struct drm_panel *panel)
 
 	cancel_delayed_work_sync(&ctx->display_on_work);
 	cancel_delayed_work_sync(&ctx->calib_work);
+	/* The restart ends up here: leave its work item alone */
+	if (ctx->err_irq_on) {
+		disable_irq(ctx->err_irq);
+		ctx->err_irq_on = false;
+	}
 
 	/* Not in the middle of a brightness change */
 	scoped_guard(mutex, &ctx->cmd_lock)
@@ -948,6 +1131,10 @@ static const struct drm_display_mode amsa05rb06_mode = {
 static int amsa05rb06_get_modes(struct drm_panel *panel,
 				struct drm_connector *connector)
 {
+	struct amsa05rb06 *ctx = to_amsa05rb06(panel);
+
+	ctx->connector = connector;
+
 	return drm_connector_helper_get_modes_fixed(connector, &amsa05rb06_mode);
 }
 
@@ -1081,6 +1268,32 @@ static void amsa05rb06_put_boot_power(void *data)
 				       ctx->supplies);
 }
 
+static int amsa05rb06_request_err_irq(struct amsa05rb06 *ctx)
+{
+	struct device *dev = &ctx->dsi[0]->dev;
+	unsigned long trigger = gpiod_is_active_low(ctx->err_fg_gpio) ?
+				IRQF_TRIGGER_FALLING : IRQF_TRIGGER_RISING;
+	int irq, ret;
+
+	irq = gpiod_to_irq(ctx->err_fg_gpio);
+	if (irq < 0)
+		return dev_err_probe(dev, irq, "Failed to get the err-fg interrupt\n");
+
+	/*
+	 * The flag also changes as the panel goes off: mask the interrupt while
+	 * it is disabled, rather than have it come once enabled again.
+	 */
+	irq_set_status_flags(irq, IRQ_DISABLE_UNLAZY);
+	ret = devm_request_threaded_irq(dev, irq, NULL, amsa05rb06_err_irq,
+					trigger | IRQF_ONESHOT | IRQF_NO_AUTOEN,
+					"amsa05rb06-err-fg", ctx);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to request the err-fg interrupt\n");
+	ctx->err_irq = irq;
+
+	return 0;
+}
+
 static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 {
 	static const struct mipi_dsi_device_info dsi1_info = {
@@ -1097,6 +1310,8 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 				   DRM_MODE_CONNECTOR_DSI);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
+
+	ctx->dsi[0] = dsi;
 
 	ret = devm_regulator_bulk_get_const(dev,
 					    ARRAY_SIZE(amsa05rb06_supplies),
@@ -1143,13 +1358,24 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 	ret = devm_mutex_init(dev, &ctx->cmd_lock);
 	if (ret)
 		return ret;
+	INIT_WORK(&ctx->restart_work, amsa05rb06_restart_work);
+	ratelimit_state_init(&ctx->restart_limit, AMSA05RB06_RESTART_INTERVAL,
+			     AMSA05RB06_RESTART_BURST);
+	ratelimit_set_flags(&ctx->restart_limit, RATELIMIT_MSG_ON_RELEASE);
 	memcpy(ctx->gamma, ana38401_gamma_nominal, ANA38401_GAMMA_LEN);
 
+	ctx->white = -1;
 	ctx->screen_mode = amsa05rb06_find_screen_mode(screen_mode ?: "");
 	if (ctx->screen_mode == -EINVAL) {
 		dev_warn(dev, "unknown screen_mode %s, using %s\n", screen_mode,
 			 ana38401_mdnie_modes[0].name);
 		ctx->screen_mode = 0;
+	}
+
+	if (ctx->err_fg_gpio) {
+		ret = amsa05rb06_request_err_irq(ctx);
+		if (ret)
+			return ret;
 	}
 
 	dsi1_node = of_graph_get_remote_node(dev->of_node, 1, -1);
@@ -1169,7 +1395,6 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 		return dev_err_probe(dev, PTR_ERR(ctx->dsi[1]),
 				     "Cannot register secondary DSI device\n");
 
-	ctx->dsi[0] = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
 	mipi_dsi_set_drvdata(ctx->dsi[1], ctx);
 
@@ -1206,6 +1431,9 @@ static void amsa05rb06_remove(struct mipi_dsi_device *dsi)
 
 	cancel_delayed_work_sync(&ctx->display_on_work);
 	cancel_delayed_work_sync(&ctx->calib_work);
+	if (ctx->err_irq_on)
+		disable_irq(ctx->err_irq);
+	cancel_work_sync(&ctx->restart_work);
 	drm_panel_remove(&ctx->panel);
 }
 

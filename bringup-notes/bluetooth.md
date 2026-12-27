@@ -86,3 +86,17 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   for RX alone: the modem's WLAN firmware mostly failed to start with the
   other three pins on GPIO. To be tested; if Bluetooth stops answering, revert
   this one first.
+
+- 2026-12-27 `8634afb92` **Bluetooth: hci_qca: drop the baudrate change event of WCN3998, too**
+  Up to 7 of 10 times, turning Bluetooth on needed a second try ("QCA TLV
+  response size mismatch"): the answer to the baudrate change was taken for
+  the one to the first piece of firmware. To be tested. If Bluetooth now fails
+  with "Failed to change controller baudrate", revert this one.
+
+- 2026-12-27 `abb4f4686` **Bluetooth: hci_qca: leave nothing to send when powering off**
+  That second try could take a minute, in which Android gave up: closing the
+  port waited 30 s for a power pulse that couldn't be sent. To be tested.
+
+- 2026-12-27 `40807be84` **serial: qcom-geni: don't wait for the rest of a cancelled DMA transfer**
+  The other half of that minute: the port, opened again and closed, waited for
+  what a cancelled transfer had left in the FIFO. To be tested.

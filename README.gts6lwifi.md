@@ -488,12 +488,16 @@ frozen until the next power-on.
   WMI command failed until Wi-Fi was turned off and on. Leaving out the
   commands sent around a disconnect, one by one, didn't help. Waiting for
   the deauthentication frame before the key and the peer go should.
-* **To be tested**: while the tablet sleeps with Wi-Fi connected, the
-  firmware answers ARP requests and IPv6 neighbour solicitations for its
-  addresses, and takes the access point's new group keys (not with
-  management frame protection), without waking it, if it says it can. With
+* While the tablet sleeps with Wi-Fi connected, the firmware answers ARP
+  requests and IPv6 neighbour solicitations for its addresses, without
+  waking it. **To be tested**: it also takes the access point's new group
+  keys (not with management frame protection), if it says it can. With
   `ath10k_core`'s `debug_mask` at `0x2` (WMI), the log then has "wmi tlv
-  arp ns offload" and "wmi tlv gtk offload" lines at each suspend.
+  gtk offload" lines at each suspend.
+* **To be tested**: right after a wakeup, a received frame once couldn't be
+  taken apart ("failed to extract amsdu"), for which ath10k restarts the
+  firmware. During a resume that left Wi-Fi dead until a reboot; now it
+  should reconnect. Why the frame was like that isn't known.
 * Also in sleep, and **to be tested**: the firmware sends a frame after 30
   idle seconds, so that the access point doesn't drop the tablet, and
   listens to every third DTIM beacon, at least once a second, as stock has
@@ -517,6 +521,11 @@ frozen until the next power-on.
   behind pinctrl's back, after which the controller seemed not to answer:
   the serial driver now gives RX back to the UART. While the port is closed,
   only RX is on GPIO, pulled up.
+* **To be tested**: the controller answers a baudrate change with a vendor
+  event, which hci_qca took for the answer to the first piece of firmware
+  now and then ("QCA TLV response size mismatch"). Turning Bluetooth on then
+  needed a retry, which could hang for a minute. It waits for the event and
+  drops it now, and closing the port no longer waits for what can't be sent.
 * The firmware (`qca/crbtfw21.tlv`) and NVM (`qca/crnv21.bin`) are
   Samsung's, from the stock vendor partition, so hci_uart is a module.
 * The controller has no address of its own: the AOSP build sets one at

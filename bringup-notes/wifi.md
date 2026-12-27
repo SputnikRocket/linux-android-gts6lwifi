@@ -232,3 +232,13 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   `ath10k_core`'s `mac_address` parameter, for the factory's address, which is
   in a file. Read as the WLAN firmware first starts, so the AOSP build sets it
   before it starts the modem.
+
+- 2026-12-27 `c13311254` **wifi: ath10k: stop the device before restarting it on resume**
+  In one of three sleep tests, Wi-Fi was gone until a reboot ("config request
+  rejected: 90"). A received frame that ath10k couldn't make sense of asked
+  for a restart during the resume, which restarted the firmware without
+  stopping it first. To be tested.
+
+- 2026-12-27 `517b0b74a` **wifi: ath10k: say which frames an A-MSDU couldn't be extracted from**
+  What that frame was isn't known yet: the message ("failed to extract amsdu")
+  now tells more. Until then, Wi-Fi reconnects when it happens.

@@ -9,6 +9,9 @@ an FPGA in the tablet (a Lattice iCE5LP1K, on QUP SE18's SPI bus) that passes
 the bus and the interrupt on over the pogo pins. The SM5705's MUIC senses the
 cover, by a 49.9 kOhm resistor. The input devices come and go with the cover.
 
+The power key, the lid and a key of the attached keyboard cover wake the
+tablet. The volume keys don't, as on stock.
+
 Written from Samsung's kernel source, and not yet tested on the tablet. What
 differs from stock, or isn't certain:
 
@@ -120,3 +123,36 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   The FPGA manager is built in. The cover's driver, which has the FPGA
   configured from an image in /vendor/firmware, is a module, as the others
   that load firmware from there.
+
+- 2026-12-27 `7c04e56c7` **Input: samsung-ef-dt860 - Only wake the system with the cover attached**
+  The I2C core arms the interrupt of a wakeup-source client on every
+  suspend, also while the driver has it disabled: the pin controller enables
+  wakeup interrupts for the suspend by itself
+  (IRQCHIP_ENABLE_WAKEUP_ON_SUSPEND). Without a cover, the FPGA that drives
+  the line isn't configured or is held in reset, and the pin has no pull
+  resistor: a line that floats low wakes the tablet, over and over.
+
+  Make the interrupt a wakeup one only while the cover is attached, as
+  Samsung's driver does.
+
+  Fixes: ae316567c ("Input: Add Samsung EF-DT860 keyboard cover driver")
+
+- 2026-12-27 `7c81b6a1d` **Input: samsung-ef-dt860 - Read a waking key's event once I2C is back**
+  A key that wakes the tablet has its interrupt handled as soon as the
+  interrupts are enabled again, before the I2C controller has resumed. The
+  transfers fail then, the driver resets the FPGA between its tries, and
+  after the third takes the microcontroller for hung and switches it off and
+  on: the key press that woke the tablet can be lost, and the keyboard with
+  it for more than a second. Samsung's driver waits for the resume in its
+  handler.
+
+  Disable the interrupt over the suspend instead. As a wakeup interrupt it
+  is armed all the same, and as a level one it is handled on resume.
+
+  Fixes: ae316567c ("Input: Add Samsung EF-DT860 keyboard cover driver")
+
+- 2026-12-27 `dcc9cd648` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Don't wake on volume up**
+  The volume up key woke the suspended tablet, only for Android to ignore it
+  with the screen off and suspend again. In Samsung's device tree it
+  doesn't, and neither does volume down here: only the power key and the
+  cover's hall sensor do.

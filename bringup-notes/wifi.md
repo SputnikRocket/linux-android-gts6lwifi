@@ -242,3 +242,14 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-27 `517b0b74a` **wifi: ath10k: say which frames an A-MSDU couldn't be extracted from**
   What that frame was isn't known yet: the message ("failed to extract amsdu")
   now tells more. Until then, Wi-Fi reconnects when it happens.
+
+- 2026-12-27 `6c5cfcc63` **wifi: ath10k: disconnect after a restart on resume**
+  Build 163, with `c13311254`: the restart during the resume works, but nobody
+  told Android that the connection was gone, and Wi-Fi had to be turned off
+  and on. Now it should connect again by itself. To be tested.
+
+- 2026-12-27 `95b5a7e32` **wifi: ath10k: don't restart the device for a partial A-MSDU**
+  What asked for that restart: now and then, the frame that wakes the tablet
+  comes without the end of its A-MSDU. Only that frame is dropped now. To be
+  tested; the log then has "dropping a partial amsdu", and Wi-Fi stays
+  connected.

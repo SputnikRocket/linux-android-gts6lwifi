@@ -45,7 +45,10 @@ env:
   # pahole generates the BTF that gki_defconfig enables. Ubuntu's 1.25 cannot
   # handle this kernel (it stops at 4096 per-CPU variables), so build a newer one.
   PAHOLE_VERSION: v1.30
+  # Checks the device trees against their bindings (dtbs_check)
+  DTSCHEMA_VERSION: "2026.12"
 
+# Actions are pinned to a commit: a tag can be moved to other code
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -62,9 +65,10 @@ jobs:
 
     steps:
       - name: Checkout kernel source
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       # The build takes about 11 GB: 3 GB of objects (debug info), 3 GB of
       # toolchain, up to 3 GB of ccache and the source. Hosted runners usually
@@ -90,7 +94,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison flex build-essential libssl-dev libelf-dev libdw-dev libncurses-dev zlib1g-dev \
-            cmake cpio kmod xz-utils zstd lz4 zip unzip curl git ca-certificates python3 ccache
+            cmake cpio kmod xz-utils zstd lz4 zip unzip curl git ca-certificates python3 pipx swig python3-dev ccache
+          pipx install "dtschema==$DTSCHEMA_VERSION"
 
       - name: Resolve toolchain version
         run: |
@@ -102,7 +107,7 @@ jobs:
 
       - name: Restore toolchain cache
         id: tc-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/toolchains
           key: toolchains-clang-${{ env.CLANG_VERSION }}-${{ env.CLANG_BRANCH }}
@@ -124,14 +129,14 @@ jobs:
       # Saved here (not at job end) so a failing build doesn't throw the download away.
       - name: Save toolchain cache
         if: steps.tc-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/toolchains
           key: toolchains-clang-${{ env.CLANG_VERSION }}-${{ env.CLANG_BRANCH }}
 
       - name: Restore pahole cache
         id: pahole-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/tools/pahole
           key: pahole-${{ env.PAHOLE_VERSION }}-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04
@@ -151,14 +156,14 @@ jobs:
 
       - name: Save pahole cache
         if: steps.pahole-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/tools/pahole
           key: pahole-${{ env.PAHOLE_VERSION }}-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04
 
       # GitHub evicts caches unused for 7 days, so the first run after a gap is a full build again.
       - name: Restore ccache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ccache
           key: ccache-${{ env.CLANG_VERSION }}-${{ env.DEFCONFIG }}-${{ github.sha }}
@@ -243,7 +248,11 @@ jobs:
           [ "${#dtb_names[@]}" -gt 0 ] || { echo "::error::dtb_names is empty: the bootloader needs an appended device tree"; exit 1; }
           dt_targets=("${dtb_names[@]/%/.dtb}")
           [ -z "${DTBO_NAME:-}" ] || dt_targets+=("$DTBO_NAME.dtbo")
-          make "${make_args[@]}" "${dt_targets[@]}" 2>&1 | tee -a "$LOG"
+          make "${make_args[@]}" CHECK_DTBS=y "${dt_targets[@]}" 2>&1 | tee "$RUNNER_TEMP/dtbs_check.log"
+          cat "$RUNNER_TEMP/dtbs_check.log" >> "$LOG"
+          if grep -qE '\.dtb: ' "$RUNNER_TEMP/dtbs_check.log"; then
+            echo "::warning title=dtbs_check::The device trees don't follow their bindings: see the log"
+          fi
           if [ -n "${DTBO_NAME:-}" ]; then
             # The bootloader applies the dtbo to the base DTB it picks; make sure that works for every one
             for n in "${dtb_names[@]}"; do
@@ -315,7 +324,7 @@ jobs:
 
       - name: Save ccache
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ccache
           key: ccache-${{ env.CLANG_VERSION }}-${{ env.DEFCONFIG }}-${{ github.sha }}
@@ -353,7 +362,7 @@ jobs:
       # Separate artifacts: kernel (Image, Image-dtb, DTBs, dtbo.img, config, log), modules
       - name: Upload kernel artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gts6lwifi-mainline-kernel-${{ github.run_number }}${{ env.VARIANT }}
           path: dist/kernel/
@@ -362,7 +371,7 @@ jobs:
 
       - name: Upload modules artifact
         if: always() && hashFiles('dist/modules/*') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gts6lwifi-mainline-modules-${{ github.run_number }}${{ env.VARIANT }}
           path: dist/modules/

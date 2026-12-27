@@ -475,6 +475,12 @@ frozen until the next power-on.
   WMI command failed until Wi-Fi was turned off and on. Leaving out the
   commands sent around a disconnect, one by one, didn't help. Waiting for
   the deauthentication frame before the key and the peer go should.
+* **To be tested**: while the tablet sleeps with Wi-Fi connected, the
+  firmware answers ARP requests and IPv6 neighbour solicitations for its
+  addresses, and takes the access point's new group keys (not with
+  management frame protection), without waking it, if it says it can. With
+  `ath10k_core`'s `debug_mask` at `0x2` (WMI), the log then has "wmi tlv
+  arp ns offload" and "wmi tlv gtk offload" lines at each suspend.
 * ath10k's debug messages are built in, off until `ath10k_core`'s
   `debug_mask` is set (e.g. `0x300030` for boot, MAC, SNOC and QMI).
 
@@ -485,9 +491,11 @@ frozen until the next power-on.
   controller takes power-on and power-off commands as pulses on its RX
   line (our TX), so a pin state change around hci_qca's power-on pulse
   could read as another pulse.
-* No wakeup interrupt on RX (GPIO 46): requesting it muxes the pin to GPIO
-  behind pinctrl's back, and the UART only gets RX back when its pin state
-  is applied again. So Bluetooth can't wake the tablet from suspend.
+* **To be tested**: Bluetooth wakes the tablet from suspend, through an
+  interrupt on RX (GPIO 46), as on stock. Requesting it muxes the pin to GPIO
+  behind pinctrl's back, after which the controller seemed not to answer:
+  the serial driver now gives RX back to the UART. While the port is closed,
+  only RX is on GPIO, pulled up.
 * The firmware (`qca/crbtfw21.tlv`) and NVM (`qca/crnv21.bin`) are
   Samsung's, from the stock vendor partition, so hci_uart is a module.
 * The controller has no address of its own: the AOSP build sets one at

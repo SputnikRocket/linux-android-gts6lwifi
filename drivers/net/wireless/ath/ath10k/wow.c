@@ -448,6 +448,97 @@ static int ath10k_wow_nlo_cleanup(struct ath10k *ar)
 	return 0;
 }
 
+/*
+ * Have the firmware answer ARP requests and neighbour solicitations for the
+ * station's addresses, so that they don't have to wake the host.
+ */
+static int ath10k_vif_wow_arp_ns_offload(struct ath10k_vif *arvif, bool enable)
+{
+	struct ath10k_arp_ns_offload offload = {};
+	struct ath10k *ar = arvif->ar;
+
+	if (!test_bit(WMI_SERVICE_ARPNS_OFFLOAD, ar->wmi.svc_map))
+		return 0;
+
+	if (enable) {
+		spin_lock_bh(&ar->data_lock);
+		offload = arvif->arp_ns_offload;
+		spin_unlock_bh(&ar->data_lock);
+	}
+
+	return ath10k_wmi_arp_ns_offload(ar, arvif->vdev_id, &offload,
+					 arvif->vif->addr);
+}
+
+/*
+ * Have the firmware answer the AP's group key handshakes, and take the new
+ * keys. Not with PMF: the host checks protected broadcast management frames
+ * itself, for which it needs the IGTK that comes with the GTK.
+ */
+static int ath10k_vif_wow_gtk_offload(struct ath10k_vif *arvif, bool enable)
+{
+	struct ath10k *ar = arvif->ar;
+	struct ieee80211_sta *sta;
+	bool pmf;
+	int ret;
+
+	if (!arvif->gtk_rekey_data.valid ||
+	    !test_bit(WMI_SERVICE_GTK_OFFLOAD, ar->wmi.svc_map))
+		return 0;
+
+	rcu_read_lock();
+	sta = ieee80211_find_sta(arvif->vif, arvif->bssid);
+	pmf = !sta || sta->mfp;
+	rcu_read_unlock();
+	if (pmf)
+		return 0;
+
+	if (enable)
+		return ath10k_wmi_gtk_offload(ar, arvif->vdev_id,
+					      WMI_GTK_OFFLOAD_OP_ENABLE,
+					      &arvif->gtk_rekey_data);
+
+	/* the counter for the supplicant, before it is lost */
+	ret = ath10k_wmi_gtk_offload(ar, arvif->vdev_id,
+				     WMI_GTK_OFFLOAD_OP_GET_STATUS, NULL);
+	if (ret)
+		return ret;
+
+	return ath10k_wmi_gtk_offload(ar, arvif->vdev_id,
+				      WMI_GTK_OFFLOAD_OP_DISABLE, NULL);
+}
+
+static int ath10k_wow_protocol_offload(struct ath10k *ar, bool enable)
+{
+	struct ath10k_vif *arvif;
+	int ret;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	list_for_each_entry(arvif, &ar->arvifs, list) {
+		if (arvif->vdev_type != WMI_VDEV_TYPE_STA || !arvif->is_up)
+			continue;
+
+		ret = ath10k_vif_wow_arp_ns_offload(arvif, enable);
+		if (ret && ret != -EOPNOTSUPP) {
+			ath10k_warn(ar, "failed to %s arp and ns offload on vdev %i: %d\n",
+				    enable ? "enable" : "disable",
+				    arvif->vdev_id, ret);
+			return ret;
+		}
+
+		ret = ath10k_vif_wow_gtk_offload(arvif, enable);
+		if (ret && ret != -EOPNOTSUPP) {
+			ath10k_warn(ar, "failed to %s gtk offload on vdev %i: %d\n",
+				    enable ? "enable" : "disable",
+				    arvif->vdev_id, ret);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
 static int ath10k_wow_enable(struct ath10k *ar)
 {
 	int ret;
@@ -523,12 +614,16 @@ int ath10k_wow_op_suspend(struct ieee80211_hw *hw,
 		goto cleanup;
 	}
 
+	ret = ath10k_wow_protocol_offload(ar, true);
+	if (ret)
+		goto offload;
+
 	ath10k_mac_wait_tx_complete(ar);
 
 	ret = ath10k_wow_enable(ar);
 	if (ret) {
 		ath10k_warn(ar, "failed to start wow: %d\n", ret);
-		goto cleanup;
+		goto offload;
 	}
 
 	ret = ath10k_hif_suspend(ar);
@@ -541,6 +636,9 @@ int ath10k_wow_op_suspend(struct ieee80211_hw *hw,
 
 wakeup:
 	ath10k_wow_wakeup(ar);
+
+offload:
+	ath10k_wow_protocol_offload(ar, false);
 
 cleanup:
 	ath10k_wow_cleanup(ar);
@@ -582,12 +680,16 @@ int ath10k_wow_op_resume(struct ieee80211_hw *hw)
 	}
 
 	ret = ath10k_wow_wakeup(ar);
-	if (ret)
+	if (ret) {
 		ath10k_warn(ar, "failed to wakeup from wow: %d\n", ret);
+		goto exit;
+	}
 
 	ret = ath10k_wow_nlo_cleanup(ar);
 	if (ret)
 		ath10k_warn(ar, "failed to cleanup nlo: %d\n", ret);
+
+	ret = ath10k_wow_protocol_offload(ar, false);
 
 exit:
 	if (ret) {

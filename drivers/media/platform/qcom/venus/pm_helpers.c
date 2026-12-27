@@ -675,6 +675,35 @@ static int poweron_coreid(struct venus_core *core, unsigned int coreid_mask)
 	return 0;
 }
 
+/*
+ * Whether the encoder has more to do than its best quality is for: for this
+ * picture size and rate, or with everything else that is running.
+ */
+static bool exceeds_high_quality(struct venus_inst *inst)
+{
+	const struct venus_resources *res = inst->core->res;
+	struct venus_inst *inst_pos;
+	u32 mbs_per_sec = 0;
+
+	if (!res->max_hq_mbs_per_sec)
+		return false;
+
+	if (DIV_ROUND_UP(inst->width, 16) * DIV_ROUND_UP(inst->height, 16) >
+	    res->max_hq_mbs_per_frame)
+		return true;
+
+	mutex_lock(&inst->core->lock);
+	list_for_each_entry(inst_pos, &inst->core->instances, list) {
+		if (inst_pos == inst ||
+		    (inst_pos->clk_data.core_id != VIDC_CORE_ID_DEFAULT &&
+		     !(inst_pos->flags & VENUS_LOW_POWER)))
+			mbs_per_sec += load_per_instance(inst_pos);
+	}
+	mutex_unlock(&inst->core->lock);
+
+	return mbs_per_sec > res->max_hq_mbs_per_sec;
+}
+
 static inline int power_save_mode_enable(struct venus_inst *inst,
 					 bool enable)
 {
@@ -688,6 +717,8 @@ static inline int power_save_mode_enable(struct venus_inst *inst,
 
 	if (enc_ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CQ)
 		enable = false;
+	else if (!enable)
+		enable = exceeds_high_quality(inst);
 
 	venc_mode = enable ? HFI_VENC_PERFMODE_POWER_SAVE :
 		HFI_VENC_PERFMODE_MAX_QUALITY;
@@ -812,6 +843,8 @@ static int decide_core(struct venus_inst *inst)
 	if (cur_inst_load + min_load <= max_freq) {
 		inst->clk_data.core_id = min_coreid;
 		cu.video_core_enable_mask = min_coreid;
+		if (core->res->max_hq_mbs_per_sec)
+			power_save_mode_enable(inst, false);
 	} else if (cur_inst_lp_load + min_load <= max_freq) {
 		/* Move current instance to LP and return */
 		inst->clk_data.core_id = min_coreid;

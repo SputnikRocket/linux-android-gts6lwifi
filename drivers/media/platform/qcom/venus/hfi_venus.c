@@ -1114,6 +1114,14 @@ static irqreturn_t venus_isr_thread(struct venus_core *core)
 	res = hdev->core->res;
 	pkt = hdev->pkt_buf;
 
+	/* Of those without the watchdog masked, known to be right for IRIS1 */
+	if (IS_IRIS1(core) && hdev->irq_status & WRAPPER_INTR_STATUS_A2HWD_MASK) {
+		hdev->irq_status = 0;
+		dev_err(core->dev, "watchdog of the firmware's CPU\n");
+		venus_sfr_print(hdev);
+		hfi_process_watchdog_timeout(core);
+		return IRQ_HANDLED;
+	}
 
 	while (!venus_iface_msgq_read(hdev, pkt)) {
 		msg_ret = hfi_process_msg_packet(core, pkt);
@@ -1553,17 +1561,20 @@ static int venus_suspend_1xx(struct venus_core *core)
 	return 0;
 }
 
+static u32 venus_cpu_status(struct venus_core *core)
+{
+	if (IS_IRIS2(core) || IS_IRIS2_1(core) || IS_AR50_LITE(core))
+		return readl(core->wrapper_tz_base + WRAPPER_TZ_CPU_STATUS_V6);
+
+	return readl(core->wrapper_base + WRAPPER_CPU_STATUS);
+}
+
 static bool venus_cpu_and_video_core_idle(struct venus_hfi_device *hdev)
 {
-	void __iomem *wrapper_base = hdev->core->wrapper_base;
-	void __iomem *wrapper_tz_base = hdev->core->wrapper_tz_base;
 	void __iomem *cpu_cs_base = hdev->core->cpu_cs_base;
 	u32 ctrl_status, cpu_status;
 
-	if (IS_IRIS2(hdev->core) || IS_IRIS2_1(hdev->core) || IS_AR50_LITE(hdev->core))
-		cpu_status = readl(wrapper_tz_base + WRAPPER_TZ_CPU_STATUS_V6);
-	else
-		cpu_status = readl(wrapper_base + WRAPPER_CPU_STATUS);
+	cpu_status = venus_cpu_status(hdev->core);
 	ctrl_status = readl(cpu_cs_base + CPU_CS_SCIACMDARG0);
 
 	if (cpu_status & WRAPPER_CPU_STATUS_WFI &&
@@ -1575,15 +1586,10 @@ static bool venus_cpu_and_video_core_idle(struct venus_hfi_device *hdev)
 
 static bool venus_cpu_idle_and_pc_ready(struct venus_hfi_device *hdev)
 {
-	void __iomem *wrapper_base = hdev->core->wrapper_base;
-	void __iomem *wrapper_tz_base = hdev->core->wrapper_tz_base;
 	void __iomem *cpu_cs_base = hdev->core->cpu_cs_base;
 	u32 ctrl_status, cpu_status;
 
-	if (IS_IRIS2(hdev->core) || IS_IRIS2_1(hdev->core) || IS_AR50_LITE(hdev->core))
-		cpu_status = readl(wrapper_tz_base + WRAPPER_TZ_CPU_STATUS_V6);
-	else
-		cpu_status = readl(wrapper_base + WRAPPER_CPU_STATUS);
+	cpu_status = venus_cpu_status(hdev->core);
 	ctrl_status = readl(cpu_cs_base + CPU_CS_SCIACMDARG0);
 
 	if (cpu_status & WRAPPER_CPU_STATUS_WFI &&
@@ -1591,6 +1597,23 @@ static bool venus_cpu_idle_and_pc_ready(struct venus_hfi_device *hdev)
 		return true;
 
 	return false;
+}
+
+/*
+ * The last frame was done seconds ago when it comes to suspending: what still
+ * keeps the firmware or the video core busy is a hang. Have the firmware
+ * restarted, which also needs runtime PM to go on: it only does after -EBUSY
+ * and -EAGAIN.
+ */
+static int venus_suspend_hung(struct venus_core *core, const char *what)
+{
+	dev_err(core->dev, "wait for %s fail (cpu status %#x, ctrl status %#x)\n",
+		what, venus_cpu_status(core),
+		readl(core->cpu_cs_base + CPU_CS_SCIACMDARG0));
+	venus_flush_debug_queue(to_hfi_priv(core));
+	hfi_process_watchdog_timeout(core);
+
+	return -EBUSY;
 }
 
 static int venus_suspend_3xx(struct venus_core *core)
@@ -1628,10 +1651,8 @@ static int venus_suspend_3xx(struct venus_core *core)
 	 */
 	ret = readx_poll_timeout(venus_cpu_and_video_core_idle, hdev, val, val,
 				 1500, 100 * 1500);
-	if (ret) {
-		dev_err(dev, "wait for cpu and video core idle fail (%d)\n", ret);
-		return ret;
-	}
+	if (ret)
+		return venus_suspend_hung(core, "cpu and video core idle");
 
 	ret = venus_prepare_power_collapse(hdev, false);
 	if (ret) {
@@ -1642,7 +1663,7 @@ static int venus_suspend_3xx(struct venus_core *core)
 	ret = readx_poll_timeout(venus_cpu_idle_and_pc_ready, hdev, val, val,
 				 1500, 100 * 1500);
 	if (ret)
-		return ret;
+		return venus_suspend_hung(core, "cpu idle and power collapse ready");
 
 power_off:
 	mutex_lock(&hdev->lock);

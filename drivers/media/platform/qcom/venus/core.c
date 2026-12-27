@@ -69,7 +69,11 @@ static void venus_event_notify(struct venus_core *core, u32 event)
 	}
 
 	mutex_lock(&core->lock);
-	set_bit(0, &core->sys_error);
+	/* The recovery is under way, and turns the interrupt on just once */
+	if (test_and_set_bit(0, &core->sys_error)) {
+		mutex_unlock(&core->lock);
+		return;
+	}
 	set_bit(0, &core->dump_core);
 	list_for_each_entry(inst, &core->instances, list)
 		inst->ops->event_notify(inst, EVT_SESSION_ERROR, NULL);
@@ -103,7 +107,10 @@ static void venus_sys_error_handler(struct work_struct *work)
 	core->ops->core_deinit(core);
 	core->state = CORE_UNINIT;
 
+	/* Without waiting for their autosuspend, for the core to be powered off */
 	for (i = 0; i < max_attempts; i++) {
+		pm_runtime_suspend(core->dev_dec);
+		pm_runtime_suspend(core->dev_enc);
 		if (!pm_runtime_active(core->dev_dec) && !pm_runtime_active(core->dev_enc))
 			break;
 		msleep(10);
@@ -565,6 +572,7 @@ static int venus_probe(struct platform_device *pdev)
 	return 0;
 
 err_of_depopulate:
+	cancel_delayed_work_sync(&core->work);
 	of_platform_depopulate(dev);
 err_remove_dynamic_nodes:
 	venus_remove_dynamic_nodes(core);

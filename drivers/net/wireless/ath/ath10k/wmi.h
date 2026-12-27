@@ -858,6 +858,12 @@ struct wmi_mac_addr {
 	} __packed;
 } __packed;
 
+enum wmi_gtk_offload_op {
+	WMI_GTK_OFFLOAD_OP_ENABLE = BIT(24),
+	WMI_GTK_OFFLOAD_OP_DISABLE = BIT(25),
+	WMI_GTK_OFFLOAD_OP_GET_STATUS = BIT(26),
+};
+
 struct wmi_cmd_map {
 	u32 init_cmdid;
 	u32 start_scan_cmdid;

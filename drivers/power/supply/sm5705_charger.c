@@ -89,11 +89,13 @@
 #define SM5705_FASTCHG_MIN_MA		200
 #define SM5705_FASTCHG_MAX_MA		3250
 #define SM5705_REG_CHGCNTL4		0x12
+#define SM5705_CHGCNTL4_AUTOSTOP	BIT(6)	/* off once charged */
 #define SM5705_CHGCNTL4_BATREG		GENMASK(5, 0)
 #define SM5705_REG_CHGCNTL5		0x13
 #define SM5705_CHGCNTL5_TOPOFF		GENMASK(3, 0)	/* 100 mA + 25 mA steps */
 #define SM5705_TOPOFF_BASE_MA		100
 #define SM5705_TOPOFF_STEP_MA		25
+#define SM5705_TOPOFF_MAX_MA		475
 #define SM5705_REG_CHGCNTL6		0x14
 #define SM5705_CHGCNTL6_OTG_CURRENT	GENMASK(3, 2)
 #define SM5705_OTG_CURRENT_500MA	0
@@ -106,6 +108,8 @@
 #define SM5705_CHGCNTL7_OVPSEL		BIT(2)	/* VBUS overvoltage for 9 V */
 #define SM5705_CHGCNTL7_AUTOSET		BIT(1)
 #define SM5705_REG_CHGCNTL8		0x16
+#define SM5705_CHGCNTL8_TOPOFF_TIMER	GENMASK(4, 3)
+#define SM5705_TOPOFF_TIMER_45MIN	3
 #define SM5705_REG_FLEDCNTL6		0x20
 #define SM5705_FLEDCNTL6_BSTOUT		GENMASK(3, 0)	/* 4.0 V + 0.1 V steps */
 #define SM5705_BSTOUT_4500MV		0x5
@@ -329,6 +333,41 @@ static int sm5705_chg_set_batreg(struct sm5705_chg *chg, unsigned int mv)
 	return regmap_update_bits(chg->regmap, SM5705_REG_CHGCNTL4,
 				  SM5705_CHGCNTL4_BATREG,
 				  FIELD_PREP(SM5705_CHGCNTL4_BATREG, val));
+}
+
+/*
+ * The end of the charge: once the current falls to the battery's charge
+ * termination current, the charger goes on for 45 minutes, as Samsung's
+ * driver sets it, and stops. Kept at the float voltage for longer, a full
+ * battery would age faster.
+ */
+static int sm5705_chg_set_termination(struct sm5705_chg *chg)
+{
+	int ua = chg->info->charge_term_current_ua;
+	unsigned int ma, val;
+	int ret;
+
+	if (ua <= 0)
+		return 0;
+
+	ma = clamp(ua / 1000, SM5705_TOPOFF_BASE_MA, SM5705_TOPOFF_MAX_MA);
+	val = (ma - SM5705_TOPOFF_BASE_MA) / SM5705_TOPOFF_STEP_MA;
+
+	ret = regmap_update_bits(chg->regmap, SM5705_REG_CHGCNTL5,
+				 SM5705_CHGCNTL5_TOPOFF,
+				 FIELD_PREP(SM5705_CHGCNTL5_TOPOFF, val));
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(chg->regmap, SM5705_REG_CHGCNTL8,
+				 SM5705_CHGCNTL8_TOPOFF_TIMER,
+				 FIELD_PREP(SM5705_CHGCNTL8_TOPOFF_TIMER,
+					    SM5705_TOPOFF_TIMER_45MIN));
+	if (ret)
+		return ret;
+
+	return regmap_set_bits(chg->regmap, SM5705_REG_CHGCNTL4,
+			       SM5705_CHGCNTL4_AUTOSTOP);
 }
 
 /* The battery's temperature, in tenths of a degree */
@@ -1072,7 +1111,11 @@ static int sm5705_chg_probe(struct i2c_client *client)
 		scoped_guard(mutex, &chg->lock) {
 			chg->info = info;
 			chg->charging_set = false;
+			ret = sm5705_chg_set_termination(chg);
 		}
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "cannot set up the charge's end\n");
 	}
 
 	rcfg.dev = dev;

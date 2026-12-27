@@ -90,7 +90,15 @@ static void event_seq_changed(struct venus_core *core, struct venus_inst *inst,
 				goto error;
 
 			pixel_depth = (struct hfi_bit_depth *)data_ptr;
-			event.bit_depth = pixel_depth->bit_depth;
+			/*
+			 * Luma is in the lower half, chroma in the upper: 0 for
+			 * 8 bits, 1 for 9 and 2 for 10. Either of them with
+			 * more than 8 makes the pictures 10 bit ones.
+			 */
+			if (pixel_depth->bit_depth != VIDC_BITDEPTH_8)
+				event.bit_depth = VIDC_BITDEPTH_10;
+			else
+				event.bit_depth = VIDC_BITDEPTH_8;
 			size_read = sizeof(struct hfi_bit_depth);
 			break;
 		case HFI_PROPERTY_PARAM_VDEC_PIC_STRUCT:

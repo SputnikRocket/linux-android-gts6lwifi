@@ -399,10 +399,14 @@ static int sm5705_muic_get_usb_type(struct sm5705_muic *muic, int *type)
 	return 0;
 }
 
-/* What the port controller says of the port: its Rp, or a PD contract */
+/*
+ * What the port controller says of the port: its Rp, or a PD contract, and
+ * whether the cable takes more than 5 V
+ */
 struct sm5705_muic_typec {
 	struct fwnode_handle *fwnode;
 	bool online;
+	int health;
 	int usb_type;
 	int ua;
 	int uv;
@@ -425,6 +429,8 @@ static int sm5705_muic_typec_query(struct power_supply *psy, void *data)
 
 	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val))
 		typec->online = val.intval;
+	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_HEALTH, &val))
+		typec->health = val.intval;
 	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_USB_TYPE, &val))
 		typec->usb_type = val.intval;
 	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &val))
@@ -444,6 +450,7 @@ static bool sm5705_muic_get_typec(struct sm5705_muic *muic,
 {
 	*typec = (struct sm5705_muic_typec) {
 		.fwnode = muic->typec,
+		.health = POWER_SUPPLY_HEALTH_UNKNOWN,
 		.usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN,
 	};
 	if (!muic->typec)
@@ -484,7 +491,8 @@ static int sm5705_muic_get_supplied(struct sm5705_muic *muic, int *supplied)
  * What the port may supply: while AFC asks for 9 V, little; at 9 V, the
  * charger's current. Else what a Type-C source advertises (its Rp, or a
  * Power Delivery contract), where that is more than what USB Battery
- * Charging 1.2 allows the port's type.
+ * Charging 1.2 allows the port's type. Over a bad cable, only what any USB
+ * port does.
  */
 static int sm5705_muic_get_supply(struct sm5705_muic *muic, int *ua, int *uv)
 {
@@ -532,6 +540,10 @@ static int sm5705_muic_get_supply(struct sm5705_muic *muic, int *ua, int *uv)
 		if (typec.uv > 0)
 			*uv = typec.uv;
 	}
+
+	/* A bad cable, or moisture in the connector: no more than a USB port */
+	if (typec.health == POWER_SUPPLY_HEALTH_UNSPEC_FAILURE)
+		*ua = min(*ua, SM5705_USB_UA);
 	return 0;
 }
 
@@ -647,7 +659,8 @@ static void sm5705_afc_reset(struct sm5705_muic *muic)
 /*
  * As stock: with a port controller, only over a legacy cable, where the
  * controller sees the default Rp. A Type-C charger advertises its current on
- * CC instead, and a cable that lacks its Rp could take damage from 9 V.
+ * CC instead. And only once the controller has checked the cable: one that
+ * lacks its Rp, or shorts VBUS to CC or SBU, could do damage with 9 V.
  */
 static bool sm5705_afc_allowed(struct sm5705_muic *muic)
 {
@@ -660,17 +673,36 @@ static bool sm5705_afc_allowed(struct sm5705_muic *muic)
 		return true;
 
 	return sm5705_muic_get_typec(muic, &typec) &&
+	       typec.health == POWER_SUPPLY_HEALTH_GOOD &&
 	       typec.usb_type == POWER_SUPPLY_USB_TYPE_C &&
 	       typec.ua <= SM5705_USB_UA;
 }
 
-/* A dedicated charger: source D+ for an AFC charger to answer */
+/* The port controller found the cable bad, or moisture in the connector */
+static bool sm5705_afc_is_unsafe(struct sm5705_muic *muic)
+{
+	struct sm5705_muic_typec typec;
+
+	sm5705_muic_get_typec(muic, &typec);
+	return typec.health == POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+}
+
+/*
+ * A dedicated charger: source D+ for an AFC charger to answer. If the cable
+ * turns out bad later, back to 5 V.
+ */
 static void sm5705_afc_start_work(struct work_struct *work)
 {
 	struct sm5705_muic *muic = container_of(work, struct sm5705_muic,
 						afc_start_work);
 
 	guard(mutex)(&muic->lock);
+
+	if (muic->afc >= SM5705_AFC_DETECT && muic->afc <= SM5705_AFC_HV &&
+	    sm5705_afc_is_unsafe(muic)) {
+		sm5705_afc_give_up(muic, "the cable isn't safe for more");
+		return;
+	}
 
 	if (muic->afc != SM5705_AFC_IDLE || !muic->dedicated ||
 	    !sm5705_afc_allowed(muic))
@@ -738,7 +770,9 @@ static void sm5705_afc_attached(struct sm5705_muic *muic)
 	if (muic->afc >= SM5705_AFC_PREPARE)
 		return;
 	if (!sm5705_afc_allowed(muic)) {
-		sm5705_afc_set_state(muic, SM5705_AFC_DONE);
+		/* Not asked: perhaps later, once the cable is checked */
+		if (muic->afc != SM5705_AFC_IDLE)
+			sm5705_afc_set_state(muic, SM5705_AFC_DONE);
 		return;
 	}
 

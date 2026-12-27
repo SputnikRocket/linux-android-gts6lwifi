@@ -35,6 +35,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
+#include <linux/kstrtox.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -212,6 +213,12 @@ struct s2mm005 {
 	struct power_supply *psy;
 	struct auxiliary_device *hpd_bridge;
 	struct typec_altmode dp_alt;
+	/* The SuperSpeed lines' mode, and with DisplayPort the partner's status */
+	unsigned long mode;
+	bool mode_dp;
+	u32 mode_dp_status;
+	/* Userspace turned USB data off: the SuperSpeed lines are safe */
+	bool data_off;
 
 	u32 func_state;
 	/* Moisture in the connector: nothing is attached until it is dry */
@@ -431,17 +438,17 @@ static enum typec_orientation s2mm005_orientation(struct s2mm005 *s)
 	return val ? TYPEC_ORIENTATION_REVERSE : TYPEC_ORIENTATION_NORMAL;
 }
 
-/* The SuperSpeed lines: USB, DisplayPort with a pin assignment, or safe */
-static void s2mm005_set_mode(struct s2mm005 *s, unsigned long mode,
-			     bool dp, u32 dp_status)
+/* Sets the SuperSpeed lines' mode: the one of the port, or safe */
+static void s2mm005_apply_mode(struct s2mm005 *s)
 {
+	unsigned long mode = s->data_off ? TYPEC_STATE_SAFE : s->mode;
 	struct typec_displayport_data dp_data = {};
 	struct typec_retimer_state retimer = {};
 	struct typec_mux_state mux = {};
 	int ret;
 
-	if (dp) {
-		dp_data.status = dp_status;
+	if (s->mode_dp && !s->data_off) {
+		dp_data.status = s->mode_dp_status;
 		dp_data.conf = DP_CONF_SET_PIN_ASSIGN(BIT(s->dp_pin));
 		mux.alt = &s->dp_alt;
 		mux.data = &dp_data;
@@ -460,11 +467,21 @@ static void s2mm005_set_mode(struct s2mm005 *s, unsigned long mode,
 		dev_err(s->dev, "cannot set the mux's mode: %d\n", ret);
 }
 
+/* The SuperSpeed lines: USB, DisplayPort with a pin assignment, or safe */
+static void s2mm005_set_mode(struct s2mm005 *s, unsigned long mode,
+			     bool dp, u32 dp_status)
+{
+	s->mode = mode;
+	s->mode_dp = dp;
+	s->mode_dp_status = dp_status;
+	s2mm005_apply_mode(s);
+}
+
 static void s2mm005_notify_hpd(struct s2mm005 *s, bool hpd)
 {
 	s->hpd = hpd;
 
-	if (s->hpd_bridge)
+	if (s->hpd_bridge && !s->data_off)
 		drm_aux_hpd_bridge_notify(&s->hpd_bridge->dev,
 					  hpd ? connector_status_connected :
 						connector_status_disconnected);
@@ -1443,8 +1460,57 @@ static ssize_t moisture_detected_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(moisture_detected);
 
+static ssize_t usb_data_enabled_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct s2mm005 *s = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", !READ_ONCE(s->data_off));
+}
+
+/*
+ * Off, the SuperSpeed lines are safe, for USB and for DisplayPort, whatever
+ * is attached; the display is unplugged as on a detach. Charging goes on.
+ */
+static ssize_t usb_data_enabled_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct s2mm005 *s = dev_get_drvdata(dev);
+	bool enable, hpd;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&s->lock);
+
+	if (enable == !s->data_off)
+		return count;
+
+	hpd = s->dp_configured && s->hpd;
+	if (enable) {
+		WRITE_ONCE(s->data_off, false);
+		s2mm005_apply_mode(s);
+		if (hpd)
+			s2mm005_notify_hpd(s, true);
+	} else {
+		if (hpd)
+			s2mm005_notify_hpd(s, false);
+		/* The partner's, for when data is back */
+		s->hpd = hpd;
+		WRITE_ONCE(s->data_off, true);
+		s2mm005_apply_mode(s);
+	}
+
+	return count;
+}
+static DEVICE_ATTR_RW(usb_data_enabled);
+
 static struct attribute *s2mm005_attrs[] = {
 	&dev_attr_moisture_detected.attr,
+	&dev_attr_usb_data_enabled.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(s2mm005);
@@ -1549,6 +1615,7 @@ static int s2mm005_probe(struct i2c_client *client)
 	s->data_role = TYPEC_DEVICE;
 	s->opmode = TYPEC_PWR_MODE_USB;
 	s->dp_pin = -1;
+	s->mode = TYPEC_STATE_SAFE;
 	s->dp_alt.svid = USB_TYPEC_DP_SID;
 	s->dp_alt.mode = USB_TYPEC_DP_MODE;
 	init_completion(&s->swap_done);

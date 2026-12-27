@@ -7,3 +7,15 @@ Description:
 		connector: 1, or 0 once it is dry. While it is 1, nothing that
 		is plugged in counts as attached. A change event of the
 		controller's power supply (s2mm005-typec) follows each change.
+
+What:		/sys/bus/i2c/drivers/s2mm005/.../usb_data_enabled
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	linux-usb@vger.kernel.org
+Description:
+		Whether the connector's SuperSpeed lines may be in use: 1, the
+		default, or 0. While it is 0 they are in the safe state, for
+		USB 3 and for DisplayPort, whatever is attached. Power Delivery
+		and charging go on.
+
+		D+ and D- are the MUIC's: see sysfs-driver-sm5705-muic.

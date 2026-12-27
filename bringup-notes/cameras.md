@@ -139,3 +139,19 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-27 `fb759c871` **media: i2c: s5k3m5: Log the sensor's frame count when stopping**
   To see it: `echo 'module s5k3m5 +p' > /proc/dynamic_debug/control`.
+
+- 2026-12-27 `20b75c2be` **media: qcom: camss: csiphy: Use the vendor's settle count on SM8150**
+  14, as stock's lane settings, instead of 20 or 21. Together with the three
+  below, this is meant to get the rear camera's first picture: its sensor runs,
+  but nothing arrives. Builds; not run on the tablet yet, as the four below.
+
+- 2026-12-27 `b359ce3ef` **media: qcom: camss: Log what the CSI2 receiver got when streaming stops**
+  To see it: `echo 'module qcom_camss +p' > /proc/dynamic_debug/control`.
+
+- 2026-12-27 `0afbda369` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the rear camera's second link rate**
+
+- 2026-12-27 `3b56eb8ff` **media: i2c: s5k3m5: Leave the D-PHY timing to the sensor**
+  Stock doesn't set it either.
+
+- 2026-12-27 `0ac1fb3e8` **media: i2c: s5k3m5: Give the binned mode a lower link rate again**
+  787.2 Mbit/s per lane, against the full mode's 1382.4.

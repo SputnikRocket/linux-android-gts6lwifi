@@ -8,6 +8,8 @@
 struct ath10k_wow {
 	u32 max_num_patterns;
 	struct completion wakeup_completed;
+	/* mac80211 restarts the device as part of its resume */
+	bool resume_restart;
 	struct wiphy_wowlan_support wowlan_support;
 };
 

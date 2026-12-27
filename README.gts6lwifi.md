@@ -494,10 +494,12 @@ frozen until the next power-on.
   keys (not with management frame protection), if it says it can. With
   `ath10k_core`'s `debug_mask` at `0x2` (WMI), the log then has "wmi tlv
   gtk offload" lines at each suspend.
-* **To be tested**: right after a wakeup, a received frame once couldn't be
-  taken apart ("failed to extract amsdu"), for which ath10k restarts the
-  firmware. During a resume that left Wi-Fi dead until a reboot; now it
-  should reconnect. Why the frame was like that isn't known.
+* **To be tested**: now and then, the firmware hands over the frame that
+  woke the tablet without the end of its A-MSDU. ath10k restarted the
+  firmware for that, and Android didn't learn that the connection was gone.
+  Now only the frame is dropped ("dropping a partial amsdu"), and after a
+  restart during a wakeup Wi-Fi connects again. Why the firmware does that
+  isn't known.
 * Also in sleep, and **to be tested**: the firmware sends a frame after 30
   idle seconds, so that the access point doesn't drop the tablet, and
   listens to every third DTIM beacon, at least once a second, as stock has
@@ -521,11 +523,10 @@ frozen until the next power-on.
   behind pinctrl's back, after which the controller seemed not to answer:
   the serial driver now gives RX back to the UART. While the port is closed,
   only RX is on GPIO, pulled up.
-* **To be tested**: the controller answers a baudrate change with a vendor
-  event, which hci_qca took for the answer to the first piece of firmware
-  now and then ("QCA TLV response size mismatch"). Turning Bluetooth on then
-  needed a retry, which could hang for a minute. It waits for the event and
-  drops it now, and closing the port no longer waits for what can't be sent.
+* The controller answers a baudrate change with a vendor event, which
+  hci_qca has to wait for and drop, as it does for WCN3990: otherwise it can
+  be taken for the answer to the first piece of firmware ("QCA TLV response
+  size mismatch").
 * The firmware (`qca/crbtfw21.tlv`) and NVM (`qca/crnv21.bin`) are
   Samsung's, from the stock vendor partition, so hci_uart is a module.
 * The controller has no address of its own: the AOSP build sets one at
@@ -741,7 +742,7 @@ have.
 
 | Camera | Sensor | CSI port | Control bus | MCLK | Reset | Analogue supply |
 |---|---|---|---|---|---|---|
-| Rear wide, 13 MP | S5K3M5 | CSIPHY0, 4 lanes, 691.2 MHz | CCI0 bus 0, 0x2d | MCLK0, 19.2 MHz | GPIO 92 | GPIO 22, also the autofocus actuator's |
+| Rear wide, 13 MP | S5K3M5 | CSIPHY0, 4 lanes, 691.2 MHz (binned: 393.6 MHz) | CCI0 bus 0, 0x2d | MCLK0, 19.2 MHz | GPIO 92 | GPIO 22, also the autofocus actuator's |
 | Front, 8 MP | S5K4HA | CSIPHY1, 4 lanes, 396 MHz | CCI0 bus 1, 0x2d | MCLK2, 19.2 MHz | GPIO 82 | GPIO 29 |
 | Rear ultra wide, 5 MP | S5K5E9 | CSIPHY2, 2 lanes, 448.8 MHz | CCI1 bus 0, 0x10 | MCLK1, 19.2 MHz | GPIO 21 | GPIO 16 |
 
@@ -756,20 +757,26 @@ one) are from portrait.
 
 The camera subsystem (CAMSS) is Titan 175: SDM845's Titan 170 blocks (CSID
 gen2, VFE 170), with a second lite CSID and IFE, and a CSIPHY v1.1, whose
-lane settings differ from SDM845's in one value. Its clocks run at the
+lane settings differ from SDM845's in one value, and whose settle count is
+stock's for all link rates. Its clocks run at the
 camera clock controller's low SVS levels (from stock's device tree). That
 is enough for raw capture (the IFEs' RDI paths), which is all libcamera's
 software ISP needs: the AOSP tree has stock's tuning for it (`camera/`).
 The IFEs' own image pipeline, and the offline ISP (IPE and BPS), have no
 mainline driver.
 
-The S5K3M5 has mainline's driver, whose PLL settings were for 24 MHz: they are
-now stock's, and so is the order of its power-up. With mainline's the camera
-gave no picture on the tablet; with stock's it is not tested yet. The S5K4HA and S5K5E9 share a register
-map, and `s5k4ha.c`: the S5K4HA's initial settings are Samsung's setfile
-from the GPL MediaTek camera sources (revision 37); its PLL and MIPI
-settings, and all of the S5K5E9's, are the ones this tablet's camera
-modules use at 19.2 MHz.
+The S5K3M5 has mainline's driver, whose PLL settings were for 24 MHz: they
+are now stock's, and so is the order of its power-up. With these the sensor
+runs on the tablet, but CAMSS gets no frame from it. Since then the settle
+count, the sensor's D-PHY timing and the binned mode's link rate have
+changed, which is not tested yet. To see what arrives, log CAMSS's debug
+messages (`echo 'module qcom_camss +p' > /proc/dynamic_debug/control`): when
+a camera stops, they have the number of packets received, their errors, and
+the last packet with an unexpected virtual channel or data type. The S5K4HA
+and S5K5E9 share a register map, and `s5k4ha.c`: the S5K4HA's initial
+settings are Samsung's setfile from the GPL MediaTek camera sources
+(revision 37); its PLL and MIPI settings, and all of the S5K5E9's, are the
+ones this tablet's camera modules use at 19.2 MHz.
 
 The rear wide camera's autofocus actuator is a Dongwoon DW9808 (CCI1 bus 1,
 0x0c), which mainline's DW9768 driver runs, with stock's settings. Stock's

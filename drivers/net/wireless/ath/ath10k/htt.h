@@ -1883,6 +1883,15 @@ struct ath10k_htt {
 	bool rx_confused;
 	atomic_t num_mpdus_ready;
 
+	/* An A-MSDU of which only a part was indicated, and dropped. The rest
+	 * may follow. Protected by rx_ring.lock.
+	 */
+	struct {
+		bool pending;
+		u16 peer_id;
+		u8 tid;
+	} rx_partial;
+
 	/* This is used to group tx/rx completions separately and process them
 	 * in batches to reduce cache stalls
 	 */

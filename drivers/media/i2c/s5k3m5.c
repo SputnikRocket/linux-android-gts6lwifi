@@ -15,6 +15,7 @@
 #include <media/v4l2-fwnode.h>
 
 #define S5K3M5_LINK_FREQ_691P2MHZ	(691200ULL * HZ_PER_KHZ)
+#define S5K3M5_LINK_FREQ_393P6MHZ	(393600ULL * HZ_PER_KHZ)
 #define S5K3M5_PIXEL_RATE		(483200ULL * HZ_PER_KHZ)
 #define S5K3M5_MCLK_FREQ_19P2MHZ	(19200 * HZ_PER_KHZ)
 #define S5K3M5_DATA_LANES		4
@@ -65,6 +66,7 @@
 
 static const s64 s5k3m5_link_freq_menu[] = {
 	S5K3M5_LINK_FREQ_691P2MHZ,
+	S5K3M5_LINK_FREQ_393P6MHZ,
 };
 
 /* List of supported formats to cover horizontal and vertical flip controls */
@@ -84,6 +86,7 @@ struct s5k3m5_mode {
 	u32 hts;			/* Horizontal timing size */
 	u32 vts;			/* Default vertical timing size */
 	u32 exposure;			/* Default exposure value */
+	u32 link_freq_index;		/* Index in s5k3m5_link_freq_menu */
 	struct v4l2_rect crop;		/* Analogue crop in the pixel array */
 
 	const struct s5k3m5_reg_list reg_list;	/* Sensor register setting */
@@ -633,8 +636,6 @@ static const struct cci_reg_sequence s5k3m5_4208x3120_30fps_mode[] = {
 	{ CCI_REG16(0x0b30), 0x0000 },
 	{ CCI_REG16(0x0b32), 0x0000 },
 	{ CCI_REG16(0x0b34), 0x0001 },
-	{ CCI_REG16(0x0804), 0x0200 },
-	{ CCI_REG16(0x0810), 0x0020 },
 };
 
 static const struct cci_reg_sequence s5k3m5_2104x1184_60fps_mode[] = {
@@ -670,8 +671,8 @@ static const struct cci_reg_sequence s5k3m5_2104x1184_60fps_mode[] = {
 	{ CCI_REG16(0x030a), 0x0001 },
 	{ CCI_REG16(0x030c), 0x0000 },
 	{ CCI_REG16(0x030e), 0x0002 },
-	{ CCI_REG16(0x0310), 0x0048 },
-	{ CCI_REG16(0x0312), 0x0000 },
+	{ CCI_REG16(0x0310), 0x0052 },
+	{ CCI_REG16(0x0312), 0x0001 },
 
 	{ CCI_REG16(0x0b06), 0x0101 },
 	{ CCI_REG16(0x6028), 0x2000 },
@@ -695,8 +696,6 @@ static const struct cci_reg_sequence s5k3m5_2104x1184_60fps_mode[] = {
 	{ CCI_REG16(0x0b30), 0x0000 },
 	{ CCI_REG16(0x0b32), 0x0000 },
 	{ CCI_REG16(0x0b34), 0x0001 },
-	{ CCI_REG16(0x0804), 0x0200 },
-	{ CCI_REG16(0x0810), 0x0020 },
 };
 
 static const struct s5k3m5_mode s5k3m5_supported_modes[] = {
@@ -706,6 +705,7 @@ static const struct s5k3m5_mode s5k3m5_supported_modes[] = {
 		.hts = 4848,
 		.vts = 3322,
 		.exposure = 256,
+		.link_freq_index = 0,
 		.crop = {
 			.left = 0,
 			.top = 0,
@@ -723,6 +723,7 @@ static const struct s5k3m5_mode s5k3m5_supported_modes[] = {
 		.hts = 4928,
 		.vts = 1634,
 		.exposure = 256,
+		.link_freq_index = 1,
 		/* Rows 384 to 2751, binned 2x2: 376 rows below the full mode's */
 		.crop = {
 			.left = 0,
@@ -810,7 +811,8 @@ static int s5k3m5_init_controls(struct s5k3m5 *s5k3m5)
 	s5k3m5->link_freq = v4l2_ctrl_new_int_menu(ctrl_hdlr, &s5k3m5_ctrl_ops,
 					V4L2_CID_LINK_FREQ,
 					ARRAY_SIZE(s5k3m5_link_freq_menu) - 1,
-					0, s5k3m5_link_freq_menu);
+					mode->link_freq_index,
+					s5k3m5_link_freq_menu);
 	if (s5k3m5->link_freq)
 		s5k3m5->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
@@ -997,6 +999,8 @@ static int s5k3m5_set_pad_format(struct v4l2_subdev *sd,
 	/* Format code could be updated with respect to flip controls */
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY || s5k3m5->mode == mode)
 		goto set_format;
+
+	__v4l2_ctrl_s_ctrl(s5k3m5->link_freq, mode->link_freq_index);
 
 	/* Update limits and set FPS and exposure to default values */
 	hblank = mode->hts - mode->width;
@@ -1189,6 +1193,14 @@ static int s5k3m5_check_hwcfg(struct s5k3m5 *s5k3m5)
 				       s5k3m5_link_freq_menu,
 				       ARRAY_SIZE(s5k3m5_link_freq_menu),
 				       &freq_bitmap);
+	if (ret)
+		goto endpoint_free;
+
+	/* Each mode has a link frequency of its own */
+	if (freq_bitmap != GENMASK(ARRAY_SIZE(s5k3m5_link_freq_menu) - 1, 0)) {
+		dev_err(s5k3m5->dev, "Not all link frequencies are supported\n");
+		ret = -EINVAL;
+	}
 
 endpoint_free:
 	v4l2_fwnode_endpoint_free(&bus_cfg);

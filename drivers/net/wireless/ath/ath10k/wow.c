@@ -750,6 +750,7 @@ exit:
 			 * it first
 			 */
 			ath10k_halt(ar);
+			ar->wow.resume_restart = true;
 			ret = 1;
 			break;
 		case ATH10K_STATE_OFF:

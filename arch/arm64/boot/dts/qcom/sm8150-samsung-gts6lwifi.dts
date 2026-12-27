@@ -165,6 +165,7 @@
 	cam_rear_eeprom_vcc: cam-rear-eeprom-vcc-regulator {
 		compatible = "regulator-fixed";
 		regulator-name = "cam_rear_eeprom_vcc";
+		startup-delay-us = <1000>;
 
 		gpio = <&tlmm 22 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
@@ -186,6 +187,7 @@
 	cam_vio: cam-vio-regulator {
 		compatible = "regulator-fixed";
 		regulator-name = "cam_vio";
+		startup-delay-us = <1000>;
 
 		gpio = <&tlmm 54 GPIO_ACTIVE_HIGH>;
 		enable-active-high;

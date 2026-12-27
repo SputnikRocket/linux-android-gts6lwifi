@@ -1094,7 +1094,7 @@
 		port {
 			cam_rear_ep: endpoint {
 				data-lanes = <1 2 3 4>;
-				link-frequencies = /bits/ 64 <691200000>;
+				link-frequencies = /bits/ 64 <691200000 393600000>;
 				remote-endpoint = <&camss_csiphy0_ep>;
 			};
 		};

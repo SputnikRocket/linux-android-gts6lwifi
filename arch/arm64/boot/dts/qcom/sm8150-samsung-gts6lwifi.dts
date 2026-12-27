@@ -1469,7 +1469,7 @@
 		compatible = "siliconmitus,sm5705-fuel-gauge";
 		reg = <0x71>;
 
-		interrupts-extended = <&tlmm 37 IRQ_TYPE_LEVEL_LOW>;
+		interrupts-extended = <&tlmm 37 IRQ_TYPE_EDGE_FALLING>;
 		pinctrl-0 = <&fuel_int_n>;
 		pinctrl-names = "default";
 

@@ -9,9 +9,15 @@ at run time), and a manual sunlight boost. The DPU takes over from the
 bootloader's splash: the display clock is left running at registration, and
 the bootloader's refresh is stopped and its pipes unstaged before the IOMMU
 attaches. The white bars at boot are gone. The SMMU faults and rainbow stripes
-that came with that handover remain: mapping the splash buffer one to one in
-the display's IOMMU, as stock maps it, stopped the display from starting, and
-is reverted. DisplayPort out is under USB-C.
+that came with that handover should be, too, to be tested: the splash buffer
+is mapped one to one in the display's IOMMU, as stock maps it. A first
+attempt mapped it before the IOMMU's domain was attached, which fails, and
+stopped the display from starting; now it is mapped right after, and a
+failure only logs a warning. DisplayPort out is under USB-C.
+
+From the review of the driver against stock's, all to be tested: white
+corrected for each panel, stock's limit on the current of bright pictures
+(ACL), and a restart of the panel when it reports an error.
 
 With an external display on, the panel's frames were cut off now and then, as
 the display engine's pipes moved between the two displays. The DSI hosts then
@@ -651,3 +657,22 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-24 `3f1ca7772` **Revert "drm/panel: samsung-amsa05rb06: Give the mode the panel's refresh rate"**
   60 Hz again, within Android's own limits. The frames' times still follow the
   panel's TE.
+
+- 2026-12-27 `d05f48f40` **drm/panel: samsung-amsa05rb06: Correct white for the panel**
+  One of nine corrections, from the white point that Samsung measured in the
+  factory. The same as Samsung's driver's for all coordinates.
+
+- 2026-12-27 `ad505c615` **drm/panel: samsung-amsa05rb06: Limit the current of bright pictures**
+  By up to 15%, once the average of 32 frames is above 60% of a white screen.
+  It was off, as stock has it only in its gallery.
+
+- 2026-12-27 `6e07207b0` **drm/panel: samsung-amsa05rb06: Restart the panel after an error**
+  After a static discharge, the panel stayed dark or garbled until the screen
+  was next switched off and on.
+
+- 2026-12-27 `23d148550` **drm/msm: Map the IOMMU's direct regions into the display's address space**
+  Right after the domain is attached, where the first attempt had it before.
+  Not being able to map them is no longer an error.
+
+- 2026-12-27 `afcd90b4d` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Map the splash buffer for the display**
+  The device tree part of the first attempt again.

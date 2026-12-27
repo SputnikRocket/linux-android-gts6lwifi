@@ -14,6 +14,12 @@ setting for the touchscreen, which reads as 0 once the panel is on, though it
 is among the commands that turn it on: the panel's driver now sends it a
 second time, and the touchscreen has worked after each boot since.
 
+From the review of the driver against stock's, all to be tested: the driver
+starts the controller again when it reports an error or no longer answers,
+puts it in its charger mode while the port has a charger, and reports palms as
+such, for Android to cancel. The controller decides what a palm is; if it
+takes a finger for one, that touch is lost.
+
 See also: the AOSP tree's bringup-notes/touchscreen.md, for the other tree's side, where it has one.
 
 ## Changelog
@@ -163,3 +169,22 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-24 `0606b7404` **Input: fts1ba90a: Drop the diag parameter**
   The module parameter that ran single steps on the controller. It helped find
   why touch was dead after the boot, which is fixed.
+
+- 2026-12-27 `2177e91db` **Input: fts1ba90a: Recover from lost events and controller errors**
+  A contact could stay down until the panel was next switched off when its
+  release was lost, to a failed read or a full event queue. The controller's
+  error reports were ignored.
+
+- 2026-12-27 `1bbb18c2e` **dt-bindings: input: touchscreen: st,fts1ba90a: Add power-supplies**
+  The supply of the port that a charger's noise comes from.
+
+- 2026-12-27 `034e2475c` **Input: fts1ba90a: Tell the controller about a charger**
+  As Samsung's driver, on each change of the supply, and each time the
+  controller starts to scan.
+
+- 2026-12-27 `ece84cad6` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Tell the touchscreen of a charger**
+  The MUIC's supply.
+
+- 2026-12-27 `a5a860cf1` **Input: fts1ba90a: Report palms as such**
+  A hand resting on the screen, as while writing with the S Pen, came through
+  as touches.

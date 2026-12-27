@@ -25,7 +25,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), without hangs or page faults | [GPU](bringup-notes/gpu.md) |
 | Video encoder and decoder: Venus (IRIS1) | H.264, HEVC, VP8 and VP9 play, with seeking, and screen recording works | [video codecs](bringup-notes/video-codecs.md) |
-| Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; no Android camera HAL yet | [cameras](bringup-notes/cameras.md) |
+| Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; the AOSP tree's camera HAL uses them, not tested on the tablet yet | [cameras](bringup-notes/cameras.md) |
 | Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from three of the ADSP's streams (fast, deep buffer and multichannel). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
 | USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. USB with a PC works after a display was unplugged, and with the screen off. While the tablet powers another phone or tablet, its boost cut out twice a second (fixed, to be tested). A 5120x1440 display drops the connection after some seconds, likely because of its adapter. The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
@@ -39,7 +39,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Suspend | Works | [power and thermal](bringup-notes/power-and-thermal.md) |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 | [boot and diagnostics](bringup-notes/boot-and-diagnostics.md) |
 | Keyboard cover with touchpad (EF-DT860), on the pogo pins | Keys, touchpad, waking by a key, and fast charging with the cover attached (written from Samsung's driver, to be tested) | [Keys and cover](bringup-notes/keys-and-cover.md) |
-| S Pen: Wacom W9021 | To be tested: position, pressure, tilt, height, the side button, and whether the pen is on the tablet's back | [S Pen](bringup-notes/s-pen.md) |
+| S Pen: Wacom W9021 | To be tested: position, pressure, tilt, height, the side button, whether the pen is on the tablet's back, and the compensation for the keyboard cover | [S Pen](bringup-notes/s-pen.md) |
 | Grip sensors: two A96T356 | To be tested: IIO proximity sensors with events, for the AOSP tree's sensors HAL | [sensors](bringup-notes/sensors.md) |
 | Secure world (keys, fingerprint sensor, Widevine) | The kernel can load Samsung's trusted applications and talk to them; not tried on the tablet yet, and nothing in Android uses it | [secure world](bringup-notes/secure-world.md) |
 
@@ -57,7 +57,7 @@ board's configuration, documentation and boot diagnostics.
 |---|---|
 | `arch/arm64/boot/dts/qcom/sm8150-samsung-gts6lwifi.dts` | The board, from Samsung's device tree; `sm8150p-samsung-gts6lwifi.dts` for the board revisions with an SM8150P (SoC ID 361) |
 | `arch/arm64/boot/dts/qcom/sm8150-samsung-gts6lwifi-dtbo.dtso` | The overlay for the dtbo partition, which the bootloader requires (see [Boot](#boot)) |
-| `arch/arm64/boot/dts/qcom/sm8150.dtsi` | SM8150's camera subsystem and CCI, Venus, the audio DSP services (APR), and the voltage and bandwidth that the UFS controller needs |
+| `arch/arm64/boot/dts/qcom/sm8150.dtsi` | SM8150's camera subsystem and CCI, Venus, the audio DSP services (APR), the voltage and bandwidth that the UFS controller needs, and the CPUs' memory bandwidth (see [Performance and power](#performance-and-power)) |
 | `arch/arm64/configs/gts6lwifi.config` | The config, on top of `gki_defconfig`. It leaves out what the tablet can never have or have plugged in: other SoCs' drivers, PCI, firmware interfaces SM8150's firmware lacks, and virtual machine guests' devices. Anything USB-C, Bluetooth or the microSD slot can bring stays |
 | `drivers/gpu/drm/panel/panel-samsung-amsa05rb06-*` | The panel driver, and Samsung's smart dimming; its colour mode and sunlight boost attributes |
 | `drivers/gpu/drm/msm/`, `drivers/phy/qualcomm/phy-qcom-qmp-combo.c`, `drivers/clk/qcom/dispcc-sm8250.c` | DisplayPort's lanes as the PHY has them, its power references, and training the link again; the PHY's way from DisplayPort back to USB; the DSI host's deferred continuous clock (`qcom,defer-continuous-clock`); the handover from the bootloader's display (autorefresh stopped and pipes unstaged before the IOMMU attaches, on every interface of a bonded panel; the display clock left running at registration); when a command mode panel shows a frame, by its TE |
@@ -65,7 +65,8 @@ board's configuration, documentation and boot diagnostics.
 | `drivers/ufs/host/ufs-qcom.c`, `drivers/ufs/core/ufshcd.c` | The adaptation time of the device's receivers, and the write booster of the tablet's UFS 3.0 device |
 | `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode |
 | `drivers/input/keyboard/samsung-ef-dt860.c`, `drivers/fpga/ice40-spi.c` | The keyboard cover's driver; the supply of the FPGA between the pogo pins and the I2C bus, and its image in transfers that the SPI controller's DMA takes |
-| `drivers/input/touchscreen/wacom_w9000.c` | The S Pen digitizer's driver: the W9021, its tilt, the pen on the tablet's back, and its power following the panel |
+| `drivers/input/touchscreen/wacom_w9000.c` | The S Pen digitizer's driver: the W9021, its tilt, the pen on the tablet's back, its power following the panel, and the compensation for the keyboard cover |
+| `drivers/soc/qcom/smp2p_sleepstate.c` | Tells the SLPI when the system suspends, for it to hold back the sensor events that aren't to wake it |
 | `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, the USB role on its way to the controller, Samsung AFC and Quick Charge 2.0, the port's supply with the Type-C controller's Rp or PD contract, keeping the tablet awake on a computer's port, and whether the keyboard cover is attached |
 | `drivers/usb/typec/s2mm005.c` | The S2MM005 USB Type-C and PD controller, with DisplayPort alternate mode and the PD contract |
 | `drivers/iio/proximity/a96t356.c` | The grip sensors |
@@ -168,12 +169,17 @@ limit of per-CPU variables"; the workflow builds v1.30).
 * GKI builds binder and ashmem in Rust, which needs Kleaf's Rust toolchain;
   this config uses the C versions, so a plain `make` works anywhere.
 * Off: module symbol versions, as this kernel only loads its own modules.
+* On: `CONFIG_MODULE_SIG_FORCE`. The kernel refuses a module without a
+  signature by the key made for its build, which `modules_install` adds. For a
+  module of your own, build with `extra_config` set to
+  `CONFIG_MODULE_SIG_FORCE=n`.
 * On: dynamic debug, for the drivers' debug messages (see
   [Debugging](#debugging)).
 * The kernel log is 2 MiB, so the early boot survives Android's first
   SELinux messages.
-* `CONFIG_CMDLINE_FROM_BOOTLOADER`: GKI's built-in command line (with
-  `arm64.no32bit_el0`) is ignored, as the bootloader always passes one.
+* The built-in command line, which comes before the bootloader's, has only
+  `arm64.no32bit_el0` of GKI's: no 32-bit programs, as Android is built for
+  64 bits alone.
 
 ## Boot
 
@@ -243,6 +249,21 @@ memory is at `0x9e400000`.
 * GPIOs Linux doesn't own (`gpio-reserved-ranges`): PM8150 GPIOs 2, 5 and
   8, PM8150L GPIO 7, and the SoC's GPIOs 0-3 (the fingerprint sensor's
   secure SPI bus) and 126-129. The panel's error flag is PM8150 GPIO 1.
+
+### Performance and power
+
+* The CPUs vote for the memory's bandwidth with each frequency, but only
+  while one of them is awake: the memory can go off once all of them sleep,
+  in idle and in suspend.
+* The two bandwidth monitors (BWMON), between the CPUs and the last level
+  cache and between that cache and the memory, raise these votes when the
+  traffic needs more. The bandwidths are stock's.
+* Work queues that allow it run their work on a CPU that is awake, and RCU
+  batches what can wait. To compare without:
+  `workqueue.power_efficient=0 rcutree.enable_rcu_lazy=0` on the command line.
+* `/sys/kernel/debug/qcom_stats` counts the SoC's sleeps: `aosd` and `cxsd`,
+  and `ddr` for the memory. `trace-cmd`'s `qcom_bwmon_update` event shows
+  the monitors at work.
 
 ### USB-C
 
@@ -525,8 +546,9 @@ Four speakers, two at each end, each with a Cirrus Logic CS35L41 amplifier
 * The DSP sends 16-bit samples, a channel per amplifier, each at the start
   of a 32-bit slot. The SM8250 machine driver gives each codec its slot and
   the slots' width, which CS35L41 takes (it used to take the slot width
-  from the sample width), and asks for 16-bit samples only. It takes any
-  TDM port, and `qcom,sm8150-sndcard`.
+  from the sample width), and asks for 16-bit samples only. The bit clock
+  runs while a stream is open. It takes any TDM port, and
+  `qcom,sm8150-sndcard`.
 * The audio DSP services (APR: q6core, q6afe, q6asm, q6adm) are the ADSP's,
   as on SDM845; their buffers use SMMU stream `0x1b21`.
 * The sound card has six of the DSP's streams (front ends), in device
@@ -669,6 +691,10 @@ sensors, and the table's GPIOs each sensor's analogue supply. The CSI PHYs
 take L3C (1.2 V) and L5A (0.88 V). Stock runs all three sensors from a
 19.2 MHz MCLK; mainline's S5K3M5 driver only has settings for 24 MHz, so the
 rear wide camera's MCLK runs at 24 MHz.
+
+Relative to the panel, which is mounted in landscape, all three sensors are
+upright. Stock's angles (90 degrees for the rear cameras, 270 for the front
+one) are from portrait.
 
 The camera subsystem (CAMSS) is Titan 175: SDM845's Titan 170 blocks (CSID
 gen2, VFE 170), with a second lite CSID and IFE, and a CSIPHY v1.1, whose

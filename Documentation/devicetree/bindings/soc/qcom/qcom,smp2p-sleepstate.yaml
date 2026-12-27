@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/qcom/qcom,smp2p-sleepstate.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm SMP2P sleep state
+
+maintainers:
+  - SputnikRocket <108942763+SputnikRocket@users.noreply.github.com>
+
+description:
+  The sensor DSP (the SLPI) of some Qualcomm SoCs measures while the
+  application processor sleeps. It learns of that by a bit of shared state,
+  and then holds back the events that aren't meant to wake the application
+  processor. With an interrupt it announces the events that are.
+
+properties:
+  compatible:
+    const: qcom,smp2p-sleepstate
+
+  interrupts:
+    maxItems: 1
+
+  qcom,smem-states:
+    maxItems: 1
+    description: The state's bit that is set while the application processor
+      is awake
+
+required:
+  - compatible
+  - interrupts
+  - qcom,smem-states
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    slpi-sleepstate {
+        compatible = "qcom,smp2p-sleepstate";
+        interrupts-extended = <&slpi_sleepstate_in 0 IRQ_TYPE_EDGE_RISING>;
+        qcom,smem-states = <&slpi_sleepstate_out 12>;
+    };

@@ -220,7 +220,6 @@
 			linux,code = <KEY_VOLUMEUP>;
 			debounce-interval = <15>;
 			linux,can-disable;
-			wakeup-source;
 		};
 
 		/* Book cover / keyboard cover magnet */
@@ -1071,6 +1070,11 @@
 	drive-strength = <6>;
 };
 
+/*
+ * Stock mounts the rear cameras at 90 degrees and the front one at 270, but
+ * from portrait, which it turns the panel's picture to. From the panel's own
+ * landscape orientation, all three are upright.
+ */
 &cci0_i2c0 {
 	/* Rear wide camera, 13 MP */
 	camera@2d {
@@ -1092,7 +1096,7 @@
 
 		lens-focus = <&cam_rear_lens>;
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <0>;
 
 		port {
 			cam_rear_ep: endpoint {
@@ -1123,7 +1127,7 @@
 		pinctrl-names = "default";
 
 		orientation = <0>;
-		rotation = <270>;
+		rotation = <0>;
 
 		port {
 			cam_front_ep: endpoint {
@@ -1165,7 +1169,7 @@
 		pinctrl-names = "default";
 
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <0>;
 
 		port {
 			cam_uw_ep: endpoint {
@@ -1501,6 +1505,9 @@
 		flash-mode-gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
 		/* High with the pen on the magnets on the tablet's back */
 		pen-inserted-gpios = <&tlmm 53 GPIO_ACTIVE_HIGH>;
+
+		/* Reports the keyboard cover, which the controller allows for */
+		extcon = <&muic>;
 
 		panel = <&panel>;
 

@@ -40,6 +40,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/pm.h>
+#include <linux/pm_wakeirq.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <linux/types.h>
@@ -772,6 +773,7 @@ static void dt860_check_work(struct work_struct *work)
 static void dt860_detach(struct dt860 *kbd)
 {
 	kbd->attached = false;
+	dev_pm_clear_wake_irq(&kbd->client->dev);
 	cancel_delayed_work(&kbd->check_work);
 	dt860_disable_irq(kbd);
 	dt860_power_off(kbd);
@@ -810,6 +812,12 @@ static int dt860_attach(struct dt860 *kbd)
 		return error;
 
 	msleep(DT860_POWER_ON_MS);
+
+	/* Not fatal: the cover then only doesn't wake the system */
+	error = dev_pm_set_wake_irq(&kbd->client->dev, kbd->client->irq);
+	if (error)
+		dev_warn(&kbd->client->dev, "no wakeup by a key: %d\n", error);
+
 	dt860_enable_irq(kbd);
 	queue_delayed_work(system_freezable_wq, &kbd->check_work,
 			   msecs_to_jiffies(DT860_START_MS));
@@ -950,6 +958,13 @@ static int dt860_probe(struct i2c_client *client)
 		return dev_err_probe(dev, error,
 				     "failed to request the interrupt\n");
 
+	/*
+	 * The I2C core has made the interrupt a wakeup one. Without a cover,
+	 * nothing drives its line, which would wake the system at random: only
+	 * have it wake the system while there is one.
+	 */
+	dev_pm_clear_wake_irq(dev);
+
 	kbd->edev_nb.notifier_call = dt860_dock_notifier;
 	error = devm_extcon_register_notifier(dev, kbd->edev, EXTCON_DOCK,
 					      &kbd->edev_nb);
@@ -975,9 +990,22 @@ static void dt860_remove(struct i2c_client *client)
 }
 
 /*
+ * The handler needs the I2C controller, which resumes after the interrupts
+ * are back: keep the interrupt disabled until then. A key still wakes the
+ * system, and holds the line low until its event is read.
+ */
+static int dt860_suspend(struct device *dev)
+{
+	struct dt860 *kbd = dev_get_drvdata(dev);
+
+	disable_irq(kbd->client->irq);
+
+	return 0;
+}
+
+/*
  * As Samsung's driver does, keep the design in the FPGA in reset while the
- * system is suspended. A key still wakes the system: the interrupt handler
- * runs once the interrupts are back, so the reset has to end before that.
+ * system is suspended.
  */
 static int dt860_suspend_noirq(struct device *dev)
 {
@@ -1002,6 +1030,8 @@ static int dt860_resume(struct device *dev)
 {
 	struct dt860 *kbd = dev_get_drvdata(dev);
 
+	enable_irq(kbd->client->irq);
+
 	/* Runs once user space is thawed. Does nothing if there is no cover. */
 	mod_delayed_work(system_freezable_wq, &kbd->check_work, 0);
 
@@ -1009,7 +1039,7 @@ static int dt860_resume(struct device *dev)
 }
 
 static const struct dev_pm_ops dt860_pm_ops = {
-	SYSTEM_SLEEP_PM_OPS(NULL, dt860_resume)
+	SYSTEM_SLEEP_PM_OPS(dt860_suspend, dt860_resume)
 	NOIRQ_SYSTEM_SLEEP_PM_OPS(dt860_suspend_noirq, dt860_resume_noirq)
 };
 

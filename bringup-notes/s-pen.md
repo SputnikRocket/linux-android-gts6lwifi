@@ -19,10 +19,12 @@ controller only, whose messages follow Samsung's driver.
 * **Firmware**: the driver uses what is in the controller, which stock's last
   update left there. Stock's kernel also updates it, with
   `epen/w9021_gts5l.fw`. This one can't.
-* **Not there**: writing on the dark screen (stock's "screen off memo"), the
-  controller's settings for a keyboard cover, which need the keyboard's
-  driver, and stock's commands for charging the pen's battery, which only its
-  Bluetooth button needs. Whether the controller charges the pen without them
+* **Keyboard cover**: its magnets and metal bend the digitizer's field, so the
+  controller has a compensation for it, which the driver turns on while the
+  MUIC senses the cover, as stock does.
+* **Not there**: writing on the dark screen (stock's "screen off memo"), and
+  stock's commands for charging the pen's battery, which only its Bluetooth
+  button needs. Whether the controller charges the pen without them
   is to be seen.
 
 To check: `getevent -lp` lists "Wacom W9021 Digitizer", and `getevent -lt`
@@ -95,3 +97,25 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   SELinux labels and power hints name.
 
 - 2026-12-26 `5e68f27ba` **ANDROID: gts6lwifi: Build the S Pen digitizer's driver**
+
+- 2026-12-27 `bd47af541` **Input: wacom_w9000 - Probe asynchronously**
+  The controller takes 200 ms to start before it can be queried, which the
+  probe waits for. With the driver built in, that is 200 ms more to boot.
+
+- 2026-12-27 `c8d126803` **dt-bindings: input: touchscreen: wacom,w9007a-lt03: Add the keyboard cover**
+  A keyboard cover's metal and magnets shift the position that the W9021
+  measures. The controller can compensate for that, when it is told that
+  there is a cover: add the device that knows.
+
+- 2026-12-27 `a234fe104` **Input: wacom_w9000 - Compensate for a keyboard cover**
+  The W9021 of the Galaxy Tab S6 has a second set of compensation values,
+  for when the keyboard cover is attached. Follow the extcon device that
+  senses the cover, and switch between the two with the commands and the
+  timing of Samsung's driver, which stops the scan around the change.
+
+  The controller only takes the change while it scans. A cover that comes or
+  goes with the display off is dealt with once it is back on.
+
+- 2026-12-27 `c337aebde` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Tell the digitizer of the cover**
+  The SM5705's MUIC senses the keyboard cover, which the S Pen's digitizer
+  compensates for, as on stock.

@@ -29,7 +29,7 @@
 #define VIDC_RESETS_NUM_MAX		3
 #define VIDC_MAX_HIER_CODING_LAYER 6
 
-#define VENUS_MAX_FPS			240
+#define VENUS_MAX_FPS			480
 
 #define VENUS_NP_RESERVE_IOVA_START	0x0
 #define VENUS_NP_RESERVE_IOVA_SIZE	0x25800000
@@ -100,6 +100,9 @@ struct venus_resources {
 	enum vpu_version vpu_version;
 	u8 num_vpp_pipes;
 	u32 max_load;
+	/* What the encoder can take outside its power save mode, 0 for no limit */
+	u32 max_hq_mbs_per_frame;
+	u32 max_hq_mbs_per_sec;
 	unsigned int vmem_id;
 	u32 vmem_size;
 	u32 vmem_addr;
@@ -356,8 +359,20 @@ struct venus_buffer {
 	size_t joined_size;
 };
 
+/**
+ * struct clock_data - what the instance's clock rate is worked out from
+ *
+ * @core_id:	the cores that it runs on
+ * @work_route:	how many of the core's pipes share its macroblocks, 1 where
+ *		the clock rate doesn't take them into account
+ * @freq:	the clock rate that it needs
+ * @vpp_freq:	pixel processor cycles for a macroblock
+ * @vsp_freq:	bitstream processor cycles for a macroblock
+ * @low_power_freq:	pixel processor cycles in the encoder's power save mode
+ */
 struct clock_data {
 	u32 core_id;
+	u32 work_route;
 	unsigned long freq;
 	unsigned long vpp_freq;
 	unsigned long vsp_freq;

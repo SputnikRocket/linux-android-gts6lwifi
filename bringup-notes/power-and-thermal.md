@@ -2,7 +2,8 @@
 
 RPMh regulators as stock sets them (with a build-time check of their
 voltages), RPMh reads skipped on SM8150 where they hang, and the board's
-thermistors as thermal zones. The tablet suspends and resumes.
+thermistors as thermal zones. The tablet suspends and resumes. The CPUs' memory
+votes, and stock's bandwidth monitors, which raise them with the traffic.
 
 See also: the AOSP tree's bringup-notes/power-and-thermal.md, for the other tree's side, where it has one.
 
@@ -58,3 +59,20 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   Not seen on the tablet yet. The statistics are in
   `/sys/kernel/debug/qcom_stats`: `aosd` and `cxsd` should count up with each
   longer suspend.
+
+- 2026-12-27 `74724d012` **arm64: dts: qcom: sm8150: Let the CPUs' memory votes go in sleep**
+  Not seen on the tablet yet: in `/sys/kernel/debug/qcom_stats`, `ddr` should
+  count up with each longer suspend, and in idle with the screen off. The
+  votes were for every state, 800 MB/s at the least, where stock's are for
+  while the CPUs are active.
+
+- 2026-12-27 `9231e7605` **arm64: dts: qcom: sm8150: Add the bandwidth monitors** (its binding: `50418966e`)
+  Not run on the tablet yet. Registers, interrupts and bandwidths are stock's
+  (`qcom,cpu-cpu-llcc-bwmon`, `qcom,cpu-llcc-ddr-bwmon`, and the tables of
+  `sm8150-v2.dtsi`). Stock also has monitors for cache misses (memlat), which
+  mainline has no driver for: the CPUs' frequency tables stand in for them.
+
+- 2026-12-27 `2804cfc90` **ANDROID: gts6lwifi: Build the bandwidth monitors' driver**
+
+- 2026-12-27 `0bcc55bd9` **ANDROID: gts6lwifi: Save power on background work**
+  Power-efficient work queues, and RCU's lazy callbacks.

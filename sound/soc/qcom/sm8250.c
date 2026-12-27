@@ -35,6 +35,8 @@
  */
 #define TDM_SLOTS		8
 #define TDM_SLOT_WIDTH		32
+#define TDM_BCLK_RATE		(48000 * TDM_SLOTS * TDM_SLOT_WIDTH)
+#define TDM_INTERFACES		5
 
 static const unsigned int tdm_slot_offset[TDM_SLOTS] = {
 	0, 4, 8, 12, 16, 20, 24, 28,
@@ -50,6 +52,8 @@ struct sm8250_snd_data {
 	bool jack_setup;
 	/* Streams on Quinary MI2S, whose playback and capture share a clock */
 	unsigned int quin_mi2s_clk_count;
+	/* Streams on each TDM interface, whose ports share a clock */
+	unsigned int tdm_clk_count[TDM_INTERFACES];
 };
 
 static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
@@ -207,6 +211,59 @@ static void sm8250_quin_mi2s_stop(struct snd_pcm_substream *substream,
 			       substream->stream);
 }
 
+/* The streams on a TDM port's interface. Its bit clock IDs are in pairs. */
+static unsigned int *sm8250_tdm_clk_count(struct sm8250_snd_data *data,
+					  unsigned int clk_id)
+{
+	unsigned int i = (clk_id - Q6AFE_LPASS_CLK_ID_PRI_TDM_IBIT) / 2;
+
+	return &data->tdm_clk_count[i];
+}
+
+/*
+ * TDM: the bit clock runs from the start of the interface's first stream to
+ * the end of its last one
+ */
+static int sm8250_tdm_start(struct snd_pcm_substream *substream,
+			    struct sm8250_snd_data *data)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	unsigned int clk_id = sm8250_tdm_ibit_clk(cpu_dai->id);
+	unsigned int *count = sm8250_tdm_clk_count(data, clk_id);
+	struct snd_soc_dai *codec_dai;
+	int i, ret;
+
+	/* DSP_A: the frame sync pulse one bit clock before slot 0 */
+	for_each_rtd_codec_dais(rtd, i, codec_dai)
+		snd_soc_dai_set_fmt(codec_dai, SND_SOC_DAIFMT_BC_FC |
+				    SND_SOC_DAIFMT_NB_NF |
+				    SND_SOC_DAIFMT_DSP_A);
+
+	if (*count == 0) {
+		ret = snd_soc_dai_set_sysclk(cpu_dai, clk_id, TDM_BCLK_RATE,
+					     substream->stream);
+		if (ret)
+			return ret;
+	}
+	(*count)++;
+
+	return 0;
+}
+
+static void sm8250_tdm_stop(struct snd_pcm_substream *substream,
+			    struct sm8250_snd_data *data)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	unsigned int clk_id = sm8250_tdm_ibit_clk(cpu_dai->id);
+
+	if (--*sm8250_tdm_clk_count(data, clk_id))
+		return;
+
+	snd_soc_dai_set_sysclk(cpu_dai, clk_id, 0, substream->stream);
+}
+
 static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 {
 	unsigned int fmt = SND_SOC_DAIFMT_BP_FP;
@@ -215,13 +272,12 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
-	int i, ret;
+	int ret;
 
 	if (sm8250_tdm_ibit_clk(cpu_dai->id)) {
-		/* DSP_A: the frame sync pulse one bit clock before slot 0 */
-		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_DSP_A;
-		for_each_rtd_codec_dais(rtd, i, codec_dai)
-			snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
+		ret = sm8250_tdm_start(substream, data);
+		if (ret)
+			return ret;
 		return qcom_snd_sdw_startup(substream);
 	}
 
@@ -285,6 +341,9 @@ static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 
+	if (sm8250_tdm_ibit_clk(cpu_dai->id))
+		sm8250_tdm_stop(substream, data);
+
 	switch (cpu_dai->id) {
 	case QUINARY_MI2S_RX:
 	case QUINARY_MI2S_TX:
@@ -305,7 +364,6 @@ static int sm8250_tdm_hw_params(struct snd_pcm_substream *substream,
 	bool playback = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;
 	unsigned int channels = params_channels(params);
 	unsigned int mask = GENMASK(channels - 1, 0);
-	unsigned int bclk = params_rate(params) * TDM_SLOTS * TDM_SLOT_WIDTH;
 	struct snd_soc_dai *codec_dai;
 	unsigned int slot;
 	int i, ret;
@@ -328,11 +386,6 @@ static int sm8250_tdm_hw_params(struct snd_pcm_substream *substream,
 	if (ret)
 		return ret;
 
-	ret = snd_soc_dai_set_sysclk(cpu_dai, sm8250_tdm_ibit_clk(cpu_dai->id),
-				     bclk, substream->stream);
-	if (ret)
-		return ret;
-
 	/*
 	 * Each codec on its slot, clocked by the bit clock. The codecs take
 	 * the samples' width from hw_params: tell them the slots' too.
@@ -347,13 +400,14 @@ static int sm8250_tdm_hw_params(struct snd_pcm_substream *substream,
 		if (ret && ret != -ENOTSUPP)
 			return ret;
 
-		ret = snd_soc_dai_set_sysclk(codec_dai, 0, bclk,
+		ret = snd_soc_dai_set_sysclk(codec_dai, 0, TDM_BCLK_RATE,
 					     SND_SOC_CLOCK_IN);
 		if (ret && ret != -ENOTSUPP)
 			return ret;
 
 		ret = snd_soc_component_set_sysclk(codec_dai->component, 0, 0,
-						   bclk, SND_SOC_CLOCK_IN);
+						   TDM_BCLK_RATE,
+						   SND_SOC_CLOCK_IN);
 		if (ret && ret != -ENOTSUPP)
 			return ret;
 

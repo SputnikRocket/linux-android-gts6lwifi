@@ -689,6 +689,10 @@ static int s5k4ha_set_pad_format(struct v4l2_subdev *sd,
 	s64 hblank, vblank, exposure_max;
 	const struct s5k4ha_mode *mode;
 
+	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE &&
+	    v4l2_subdev_is_streaming(sd))
+		return -EBUSY;
+
 	mode = v4l2_find_nearest_size(model->modes, model->num_modes,
 				      width, height,
 				      fmt->format.width, fmt->format.height);

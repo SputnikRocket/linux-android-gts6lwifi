@@ -5462,6 +5462,7 @@ err_power_down:
 
 err_off:
 	ar->state = ATH10K_STATE_OFF;
+	ar->wow.resume_restart = false;
 
 	/* The recovery failed and is over: count it, and let the next
 	 * firmware crash start a new one. Otherwise, the next crash would
@@ -8299,10 +8300,18 @@ static void ath10k_reconfig_complete(struct ieee80211_hw *hw,
 
 		if (ar->hw_params.hw_restart_disconnect) {
 			list_for_each_entry(arvif, &ar->arvifs, list) {
-				if (arvif->is_up && arvif->vdev_type == WMI_VDEV_TYPE_STA)
+				if (!arvif->is_up || arvif->vdev_type != WMI_VDEV_TYPE_STA)
+					continue;
+
+				/* mac80211 only takes the one that fits */
+				if (ar->wow.resume_restart)
+					ieee80211_resume_disconnect(arvif->vif);
+				else
 					ieee80211_hw_restart_disconnect(arvif->vif);
-				}
+			}
 		}
+
+		ar->wow.resume_restart = false;
 	}
 
 	mutex_unlock(&ar->conf_mutex);

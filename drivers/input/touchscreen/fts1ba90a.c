@@ -120,7 +120,12 @@
 #define FTS_EVENT_X_LSB			GENMASK(7, 4)	/* byte 3 */
 #define FTS_EVENT_Y_LSB			GENMASK(3, 0)	/* byte 3 */
 #define FTS_EVENT_Z			GENMASK(5, 0)	/* byte 6 */
+#define FTS_EVENT_TTYPE_MSB		GENMASK(7, 6)	/* byte 6 */
 #define FTS_EVENT_LEFT			GENMASK(5, 0)	/* byte 7 */
+#define FTS_EVENT_TTYPE_LSB		GENMASK(7, 6)	/* byte 7 */
+
+/* Touch type of a coordinate event */
+#define FTS_TTYPE_PALM			5
 
 enum fts1ba90a_supply {
 	FTS_SUPPLY_VDD,
@@ -437,7 +442,7 @@ static int fts1ba90a_init(struct fts1ba90a *ts)
 static void fts1ba90a_report_coordinate(struct fts1ba90a *ts, const u8 *event)
 {
 	unsigned int tid = FIELD_GET(FTS_EVENT_TID, event[0]);
-	unsigned int x, y;
+	unsigned int x, y, type;
 
 	if (tid >= FTS_MAX_FINGERS)
 		return;
@@ -452,7 +457,11 @@ static void fts1ba90a_report_coordinate(struct fts1ba90a *ts, const u8 *event)
 	x = (event[1] << 4) | FIELD_GET(FTS_EVENT_X_LSB, event[3]);
 	y = (event[2] << 4) | FIELD_GET(FTS_EVENT_Y_LSB, event[3]);
 
-	input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
+	type = FIELD_GET(FTS_EVENT_TTYPE_MSB, event[6]) << 2 |
+	       FIELD_GET(FTS_EVENT_TTYPE_LSB, event[7]);
+
+	input_mt_report_slot_state(ts->input, type == FTS_TTYPE_PALM ?
+				   MT_TOOL_PALM : MT_TOOL_FINGER, true);
 	touchscreen_report_pos(ts->input, &ts->prop, x, y, true);
 	input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR, event[4]);
 	input_report_abs(ts->input, ABS_MT_TOUCH_MINOR, event[5]);
@@ -1056,6 +1065,7 @@ static int fts1ba90a_probe(struct i2c_client *client)
 	input_set_abs_params(ts->input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
 	input_set_abs_params(ts->input, ABS_MT_TOUCH_MINOR, 0, 255, 0, 0);
 	input_set_abs_params(ts->input, ABS_MT_PRESSURE, 0, 63, 0, 0);
+	input_set_abs_params(ts->input, ABS_MT_TOOL_TYPE, 0, MT_TOOL_PALM, 0, 0);
 
 	touchscreen_parse_properties(ts->input, true, &ts->prop);
 	if (!ts->prop.max_x || !ts->prop.max_y)

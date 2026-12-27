@@ -158,6 +158,20 @@
 		pinctrl-names = "default";
 	};
 
+	/*
+	 * The rear camera's EEPROM is on the analogue supply, and its bus is
+	 * pulled up to the I/O supply: it needs both.
+	 */
+	cam_rear_eeprom_vcc: cam-rear-eeprom-vcc-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_rear_eeprom_vcc";
+
+		gpio = <&tlmm 22 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+
+		vin-supply = <&cam_vio>;
+	};
+
 	cam_uw_avdd: cam-uw-avdd-regulator {
 		compatible = "regulator-fixed";
 		regulator-name = "cam_uw_avdd";
@@ -1203,6 +1217,26 @@
 		dongwoon,aac-timing = <0x1f>;
 		dongwoon,clock-presc = <1>;
 	};
+
+	/* The ultra wide camera module's calibration */
+	eeprom@50 {
+		compatible = "atmel,24c64";
+		reg = <0x50>;
+		label = "cam-uw";
+		read-only;
+
+		vcc-supply = <&cam_vio>;
+	};
+
+	/* The rear wide camera module's calibration */
+	eeprom@58 {
+		compatible = "atmel,24c64";
+		reg = <0x58>;
+		label = "cam-rear";
+		read-only;
+
+		vcc-supply = <&cam_rear_eeprom_vcc>;
+	};
 };
 
 &gmu {
@@ -1428,6 +1462,22 @@
 };
 
 /* The USB-C redriver, on the SuperSpeed and DisplayPort AUX lines */
+&i2c9 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* The front camera module's calibration */
+	eeprom@51 {
+		compatible = "atmel,24c64";
+		reg = <0x51>;
+		label = "cam-front";
+		read-only;
+
+		vcc-supply = <&cam_vio>;
+	};
+};
+
 &i2c10 {
 	clock-frequency = <400000>;
 

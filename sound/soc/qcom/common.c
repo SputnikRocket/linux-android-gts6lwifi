@@ -306,6 +306,13 @@ int qcom_snd_parse_of(struct snd_soc_card *card)
 			link->codecs	 = &snd_soc_dummy_dlc;
 			link->num_codecs = 1;
 			link->dynamic = 1;
+			/*
+			 * The dummy codec asks for a delay, but the back end
+			 * doesn't wait for it: its codecs, on while the front
+			 * end is, would lose their clocks before they power
+			 * down
+			 */
+			link->ignore_pmdown_time = 1;
 		}
 
 		if (platform || !codec) {

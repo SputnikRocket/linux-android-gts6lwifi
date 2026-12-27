@@ -15,6 +15,9 @@ crashed after most of them: it is resumed first now, and doesn't. The HEVC
 decoder took the parameter sets, which Android sends in a buffer of their own,
 for a picture, and waited for a buffer to put it in, for good: they now go out
 with the next picture.
+The clock rate is worked out as Qualcomm's driver does for IRIS1's two pipes,
+which leaves it at 240 MHz for a screen recording, instead of 338, and has room
+for encoding 3840x2160 at 60 frames per second (to be tested).
 Android's V4L2 codecs look for Venus among /dev/video0 to 9, so the camera
 subsystem is a module loaded after Venus.
 
@@ -162,3 +165,18 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-25 `66776f36c` **drm/msm: Map large pages of a buffer as such**
   8 faults for such a frame, where the pages and the address allow it.
+
+- 2026-12-27 `501cc70cb` **media: venus: Take IRIS1's two pipes into account for the clock**
+  Every session was taken for twice the work it is, and 3840x2160 at 60 frames
+  per second refused to encode. The formula is Qualcomm's now, for IRIS1 alone.
+  To be tested on the tablet, as the three below.
+
+- 2026-12-27 `bd2f867c4` **media: venus: vdec: Decode MPEG-2 and interlaced H.264 on one pipe**
+  As Samsung's driver has it.
+
+- 2026-12-27 `7222c876f` **media: venus: venc: Limit IRIS1's best quality as Qualcomm's driver does**
+  Above 1920x1088 at 30 frames per second, the encoder is always in the mode
+  that saves power, as on stock.
+
+- 2026-12-27 `6d3d80f67` **media: venus: Allow for 480 frames per second**
+  For 1920x1080, which is what the hardware does at most.

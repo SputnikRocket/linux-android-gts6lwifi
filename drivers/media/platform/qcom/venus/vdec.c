@@ -749,6 +749,24 @@ static int vdec_set_properties(struct venus_inst *inst)
 	return 0;
 }
 
+/*
+ * The decoder runs on all of IRIS1's pipes, except where Samsung's SM8150
+ * driver (msm_vidc_decide_work_route()) has it run on one: MPEG-2, and
+ * H.264 that isn't progressive.
+ */
+static void vdec_decide_work_route(struct venus_inst *inst)
+{
+	if (!IS_IRIS1(inst->core))
+		return;
+
+	if (inst->hfi_codec == HFI_VIDEO_CODEC_MPEG2 ||
+	    (inst->hfi_codec == HFI_VIDEO_CODEC_H264 &&
+	     inst->pic_struct != HFI_INTERLACE_FRAME_PROGRESSIVE))
+		inst->clk_data.work_route = 1;
+	else
+		inst->clk_data.work_route = inst->core->res->num_vpp_pipes;
+}
+
 static int vdec_set_work_route(struct venus_inst *inst)
 {
 	u32 ptype = HFI_PROPERTY_PARAM_WORK_ROUTE;
@@ -758,7 +776,10 @@ static int vdec_set_work_route(struct venus_inst *inst)
 	      IS_IRIS2_1(inst->core)))
 		return 0;
 
-	wr.video_work_route = inst->core->res->num_vpp_pipes;
+	if (IS_IRIS1(inst->core))
+		wr.video_work_route = inst->clk_data.work_route;
+	else
+		wr.video_work_route = inst->core->res->num_vpp_pipes;
 
 	return hfi_session_set_property(inst, ptype, &wr);
 }
@@ -1113,6 +1134,14 @@ static int vdec_start_capture(struct venus_inst *inst)
 		return 0;
 
 reconfigure:
+	/* The stream's headers have said by now whether it is progressive */
+	if (IS_IRIS1(inst->core)) {
+		vdec_decide_work_route(inst);
+		ret = vdec_set_work_route(inst);
+		if (ret)
+			return ret;
+	}
+
 	ret = vdec_output_conf(inst);
 	if (ret)
 		return ret;
@@ -1248,6 +1277,9 @@ static int vdec_start_streaming(struct vb2_queue *q, unsigned int count)
 		ret = vdec_pm_get(inst);
 		if (ret)
 			goto error;
+
+		/* The core and its clock rate depend on it */
+		vdec_decide_work_route(inst);
 
 		ret = venus_pm_acquire_core(inst);
 		if (ret)
@@ -1758,6 +1790,7 @@ static int vdec_open(struct file *file)
 	inst->codec_state = VENUS_DEC_STATE_DEINIT;
 	inst->buf_count = 0;
 	inst->clk_data.core_id = VIDC_CORE_ID_DEFAULT;
+	inst->clk_data.work_route = 1;
 	inst->core_acquired = false;
 	inst->bit_depth = VIDC_BITDEPTH_8;
 	inst->pic_struct = HFI_INTERLACE_FRAME_PROGRESSIVE;

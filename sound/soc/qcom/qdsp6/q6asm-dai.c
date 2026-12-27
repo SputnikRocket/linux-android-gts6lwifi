@@ -975,9 +975,6 @@ static int q6asm_dai_compr_set_params(struct snd_soc_component *component,
 		goto q6_err;
 	}
 
-	if (dir == SND_COMPRESS_PLAYBACK)
-		q6asm_dai_compr_set_volume(component, prtd, prtd->stream_id);
-
 	ret = q6asm_map_memory_regions(dir, prtd->audio_client, prtd->phys,
 				       (prtd->pcm_size / prtd->periods),
 				       prtd->periods);
@@ -989,6 +986,10 @@ static int q6asm_dai_compr_set_params(struct snd_soc_component *component,
 	}
 
 	prtd->state = Q6ASM_STREAM_RUNNING;
+
+	/* Once running, so that a change from here on isn't missed */
+	if (dir == SND_COMPRESS_PLAYBACK)
+		q6asm_dai_compr_set_volume(component, prtd, prtd->stream_id);
 
 	return 0;
 

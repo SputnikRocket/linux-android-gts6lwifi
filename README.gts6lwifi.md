@@ -39,7 +39,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Suspend | Works | [power and thermal](bringup-notes/power-and-thermal.md) |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 | [boot and diagnostics](bringup-notes/boot-and-diagnostics.md) |
 | Keyboard cover with touchpad (EF-DT860), on the pogo pins | Keys, touchpad, waking by a key, and fast charging with the cover attached (written from Samsung's driver, to be tested) | [Keys and cover](bringup-notes/keys-and-cover.md) |
-| S Pen: Wacom W9021 | To be tested: position, pressure, tilt, height, the side button, and whether the pen is on the tablet's back | [S Pen](bringup-notes/s-pen.md) |
+| S Pen: Wacom W9021 | To be tested: position, pressure, tilt, height, the side button, whether the pen is on the tablet's back, and the compensation for the keyboard cover | [S Pen](bringup-notes/s-pen.md) |
 | Grip sensors: two A96T356 | To be tested: IIO proximity sensors with events, for the AOSP tree's sensors HAL | [sensors](bringup-notes/sensors.md) |
 | Fingerprint sensor | Not yet: no mainline driver | |
 
@@ -57,7 +57,7 @@ board's configuration, documentation and boot diagnostics.
 |---|---|
 | `arch/arm64/boot/dts/qcom/sm8150-samsung-gts6lwifi.dts` | The board, from Samsung's device tree; `sm8150p-samsung-gts6lwifi.dts` for the board revisions with an SM8150P (SoC ID 361) |
 | `arch/arm64/boot/dts/qcom/sm8150-samsung-gts6lwifi-dtbo.dtso` | The overlay for the dtbo partition, which the bootloader requires (see [Boot](#boot)) |
-| `arch/arm64/boot/dts/qcom/sm8150.dtsi` | SM8150's camera subsystem and CCI, Venus, the audio DSP services (APR), and the voltage and bandwidth that the UFS controller needs |
+| `arch/arm64/boot/dts/qcom/sm8150.dtsi` | SM8150's camera subsystem and CCI, Venus, the audio DSP services (APR), the voltage and bandwidth that the UFS controller needs, and the CPUs' memory bandwidth (see [Performance and power](#performance-and-power)) |
 | `arch/arm64/configs/gts6lwifi.config` | The config, on top of `gki_defconfig`. It leaves out what the tablet can never have or have plugged in: other SoCs' drivers, PCI, firmware interfaces SM8150's firmware lacks, and virtual machine guests' devices. Anything USB-C, Bluetooth or the microSD slot can bring stays |
 | `drivers/gpu/drm/panel/panel-samsung-amsa05rb06-*` | The panel driver, and Samsung's smart dimming; its colour mode and sunlight boost attributes |
 | `drivers/gpu/drm/msm/`, `drivers/phy/qualcomm/phy-qcom-qmp-combo.c`, `drivers/clk/qcom/dispcc-sm8250.c` | DisplayPort's lanes as the PHY has them, its power references, and training the link again; the PHY's way from DisplayPort back to USB; the DSI host's deferred continuous clock (`qcom,defer-continuous-clock`); the handover from the bootloader's display (autorefresh stopped and pipes unstaged before the IOMMU attaches, on every interface of a bonded panel; the display clock left running at registration); when a command mode panel shows a frame, by its TE |
@@ -65,7 +65,8 @@ board's configuration, documentation and boot diagnostics.
 | `drivers/ufs/host/ufs-qcom.c`, `drivers/ufs/core/ufshcd.c` | The adaptation time of the device's receivers, and the write booster of the tablet's UFS 3.0 device |
 | `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode |
 | `drivers/input/keyboard/samsung-ef-dt860.c`, `drivers/fpga/ice40-spi.c` | The keyboard cover's driver; the supply of the FPGA between the pogo pins and the I2C bus, and its image in transfers that the SPI controller's DMA takes |
-| `drivers/input/touchscreen/wacom_w9000.c` | The S Pen digitizer's driver: the W9021, its tilt, the pen on the tablet's back, and its power following the panel |
+| `drivers/input/touchscreen/wacom_w9000.c` | The S Pen digitizer's driver: the W9021, its tilt, the pen on the tablet's back, its power following the panel, and the compensation for the keyboard cover |
+| `drivers/soc/qcom/smp2p_sleepstate.c` | Tells the SLPI when the system suspends, for it to hold back the sensor events that aren't to wake it |
 | `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, the USB role on its way to the controller, Samsung AFC and Quick Charge 2.0, the port's supply with the Type-C controller's Rp or PD contract, keeping the tablet awake on a computer's port, and whether the keyboard cover is attached |
 | `drivers/usb/typec/s2mm005.c` | The S2MM005 USB Type-C and PD controller, with DisplayPort alternate mode and the PD contract |
 | `drivers/iio/proximity/a96t356.c` | The grip sensors |
@@ -248,6 +249,21 @@ memory is at `0x9e400000`.
 * GPIOs Linux doesn't own (`gpio-reserved-ranges`): PM8150 GPIOs 2, 5 and
   8, PM8150L GPIO 7, and the SoC's GPIOs 0-3 (the fingerprint sensor's
   secure SPI bus) and 126-129. The panel's error flag is PM8150 GPIO 1.
+
+### Performance and power
+
+* The CPUs vote for the memory's bandwidth with each frequency, but only
+  while one of them is awake: the memory can go off once all of them sleep,
+  in idle and in suspend.
+* The two bandwidth monitors (BWMON), between the CPUs and the last level
+  cache and between that cache and the memory, raise these votes when the
+  traffic needs more. The bandwidths are stock's.
+* Work queues that allow it run their work on a CPU that is awake, and RCU
+  batches what can wait. To compare without:
+  `workqueue.power_efficient=0 rcutree.enable_rcu_lazy=0` on the command line.
+* `/sys/kernel/debug/qcom_stats` counts the SoC's sleeps: `aosd` and `cxsd`,
+  and `ddr` for the memory. `trace-cmd`'s `qcom_bwmon_update` event shows
+  the monitors at work.
 
 ### USB-C
 
@@ -530,8 +546,9 @@ Four speakers, two at each end, each with a Cirrus Logic CS35L41 amplifier
 * The DSP sends 16-bit samples, a channel per amplifier, each at the start
   of a 32-bit slot. The SM8250 machine driver gives each codec its slot and
   the slots' width, which CS35L41 takes (it used to take the slot width
-  from the sample width), and asks for 16-bit samples only. It takes any
-  TDM port, and `qcom,sm8150-sndcard`.
+  from the sample width), and asks for 16-bit samples only. The bit clock
+  runs while a stream is open. It takes any TDM port, and
+  `qcom,sm8150-sndcard`.
 * The audio DSP services (APR: q6core, q6afe, q6asm, q6adm) are the ADSP's,
   as on SDM845; their buffers use SMMU stream `0x1b21`.
 * The sound card has six of the DSP's streams (front ends), in device

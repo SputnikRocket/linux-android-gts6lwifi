@@ -673,26 +673,37 @@ static void venc_pm_touch(struct venus_inst *inst)
  * on one: VP8, slices of a set size in bytes, and constant bitrate up to
  * 720p at 30 frames per second (unless at constant quality).
  */
-static int venc_set_work_route(struct venus_inst *inst)
+static void venc_decide_work_route(struct venus_inst *inst)
 {
 	struct venc_controls *ctr = &inst->controls.enc;
-	struct hfi_video_work_route wr;
-	u32 mbs;
+	u32 mbs, route;
 
 	if (!IS_IRIS1(inst->core))
-		return 0;
+		return;
 
 	mbs = DIV_ROUND_UP(inst->out_width, 16) * DIV_ROUND_UP(inst->out_height, 16) *
 	      inst->fps;
 
-	wr.video_work_route = inst->core->res->num_vpp_pipes;
+	route = inst->core->res->num_vpp_pipes;
 	if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_VP8)
-		wr.video_work_route = 1;
+		route = 1;
 	else if (ctr->bitrate_mode != V4L2_MPEG_VIDEO_BITRATE_MODE_CQ &&
 		 (ctr->multi_slice_mode == V4L2_MPEG_VIDEO_MULTI_SLICE_MODE_MAX_BYTES ||
 		  (ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CBR &&
 		   mbs <= VENC_IRIS1_CBR_MBS_ONE_PIPE)))
-		wr.video_work_route = 1;
+		route = 1;
+
+	inst->clk_data.work_route = route;
+}
+
+static int venc_set_work_route(struct venus_inst *inst)
+{
+	struct hfi_video_work_route wr;
+
+	if (!IS_IRIS1(inst->core))
+		return 0;
+
+	wr.video_work_route = inst->clk_data.work_route;
 
 	return hfi_session_set_property(inst, HFI_PROPERTY_PARAM_WORK_ROUTE, &wr);
 }
@@ -1310,6 +1321,9 @@ static int venc_start_streaming(struct vb2_queue *q, unsigned int count)
 	inst->sequence_cap = 0;
 	inst->sequence_out = 0;
 
+	/* The core and its clock rate depend on it */
+	venc_decide_work_route(inst);
+
 	ret = venc_pm_get(inst);
 	if (ret)
 		goto error;
@@ -1541,6 +1555,7 @@ static int venc_open(struct file *file)
 	inst->core = core;
 	inst->session_type = VIDC_SESSION_TYPE_ENC;
 	inst->clk_data.core_id = VIDC_CORE_ID_DEFAULT;
+	inst->clk_data.work_route = 1;
 	inst->core_acquired = false;
 	inst->nonblock = file->f_flags & O_NONBLOCK;
 

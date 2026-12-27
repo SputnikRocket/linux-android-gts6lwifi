@@ -46,6 +46,7 @@
 #define CSIPHY_3PH_CMN_CSI_COMMON_CTRL5_CLK_ENABLE	BIT(7)
 #define CSIPHY_3PH_CMN_CSI_COMMON_CTRL6_COMMON_PWRDN_B	BIT(0)
 #define CSIPHY_3PH_CMN_CSI_COMMON_CTRL6_SHOW_REV_ID	BIT(1)
+#define CSIPHY_3PH_NUM_IRQ_STATUS			11
 #define CSIPHY_3PH_CMN_CSI_COMMON_STATUSn(offset, common_status_offset, n) \
 	((offset) + (common_status_offset) + 0x4 * (n))
 
@@ -1045,7 +1046,7 @@ static irqreturn_t csiphy_isr(int irq, void *dev)
 	struct csiphy_device_regs *regs = csiphy->regs;
 	int i;
 
-	for (i = 0; i < 11; i++) {
+	for (i = 0; i < CSIPHY_3PH_NUM_IRQ_STATUS; i++) {
 		int c = i + 22;
 		u8 val = readl_relaxed(csiphy->base +
 			CSIPHY_3PH_CMN_CSI_COMMON_STATUSn(regs->offset,
@@ -1274,6 +1275,15 @@ static void csiphy_lanes_disable(struct csiphy_device *csiphy,
 				 struct csiphy_config *cfg)
 {
 	struct csiphy_device_regs *regs = csiphy->regs;
+	u8 status[CSIPHY_3PH_NUM_IRQ_STATUS];
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(status); i++)
+		status[i] = readl_relaxed(csiphy->base +
+			CSIPHY_3PH_CMN_CSI_COMMON_STATUSn(regs->offset,
+							  regs->common_status_offset, i));
+	dev_dbg(csiphy->camss->dev, "CSIPHY%u: status %*ph\n", csiphy->id,
+		(int)sizeof(status), status);
 
 	writel_relaxed(0, csiphy->base +
 			  CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 5));

@@ -17,6 +17,8 @@
  * as Samsung's battery driver does, the driver then asks for the fixed PDO
  * up to 9 V that gives the most power, up to 15 W, if that is another.
  *
+ * The chip also tells when there is moisture in the connector.
+ *
  * The register interface is from Samsung's driver for the Galaxy Tab S6
  * (SM-T860), drivers/ccic/s2mm005*.c and ccic_alternate.c.
  */
@@ -42,6 +44,7 @@
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <linux/string_choices.h>
+#include <linux/sysfs.h>
 #include <linux/unaligned.h>
 #include <linux/usb/pd.h>
 #include <linux/usb/pd_vdo.h>
@@ -63,6 +66,12 @@
 #define S2MM005_STATUS_MSG_IRQ		4
 #define S2MM005_STATUS_VDM_IRQ		5
 #define S2MM005_STATUS_AP_REQ		7
+/* The low power state, and what the chip measured in it */
+#define S2MM005_REG_LP_STATE		0x0060
+#define S2MM005_LP_AUTO			BIT(0)
+#define S2MM005_LP_WATER		BIT(3)
+#define S2MM005_LP_DRY			BIT(5)
+#define S2MM005_LP_CABLE_ONLY		BIT(8)
 /* Messages received: message header, VDM header, VDOs */
 #define S2MM005_REG_RX_DIS_ID		0x0520
 #define S2MM005_REG_RX_DIS_SVID		0x0540
@@ -107,6 +116,7 @@
 #define S2MM005_PD_SRC_CAP_RESPONSE	8
 #define S2MM005_PD_SRC_GIVE_CAP		12
 #define S2MM005_PD_SRC_GET_SINK_CAP	13
+#define S2MM005_PD_SRC_WAIT_NEW_CAP	14
 #define S2MM005_PD_SNK_WAIT_CAP		17
 #define S2MM005_PD_SNK_EVALUATE_CAP	18
 #define S2MM005_PD_SNK_SELECT_CAP	19
@@ -162,7 +172,9 @@
 #define S2MM005_MODE_POWER_NEGO		0x42
 #define S2MM005_CMD_LPM			0x0f
 #define S2MM005_LPM_AUTO		0x06
+#define S2MM005_LPM_WATER		0x09
 #define S2MM005_LPM_OFF_ATTACHED	0x0b
+#define S2MM005_LPM_CABLE_ONLY		0x0d
 
 /* The chip takes 16 bytes at a time */
 #define S2MM005_MAX_WRITE		16
@@ -198,6 +210,8 @@ struct s2mm005 {
 	struct typec_altmode dp_alt;
 
 	u32 func_state;
+	/* Moisture in the connector: nothing is attached until it is dry */
+	bool wet;
 	bool attached;
 	bool vbus_on;
 	/* A role swap since the attach: the roles are the chip's, from now */
@@ -289,6 +303,18 @@ static void s2mm005_wake(struct s2mm005 *s)
 	for (i = 0; i < S2MM005_I2C_TRIES; i++)
 		s2mm005_read(s, S2MM005_REG_SW_VERSION, &dummy, 1);
 	usleep_range(10, 20);
+}
+
+static void s2mm005_set_lpm(struct s2mm005 *s, u8 mode)
+{
+	const u8 cmd[] = { S2MM005_CMD_LPM, mode };
+	int ret;
+
+	s2mm005_wake(s);
+	ret = s2mm005_write(s, S2MM005_REG_CMD, cmd, sizeof(cmd));
+	if (ret)
+		dev_err(s->dev, "cannot set low power mode %#x: %d\n", mode,
+			ret);
 }
 
 /* A message the chip received: little-endian words */
@@ -1076,13 +1102,51 @@ static void s2mm005_handle_vdm(struct s2mm005 *s, u32 vdm_irq)
 		s2mm005_exit_mode(s);
 }
 
+static void s2mm005_clear_irq(struct s2mm005 *s)
+{
+	int ret;
+
+	ret = s2mm005_cmd(s, S2MM005_CMD_INT_CLEAR);
+	if (ret)
+		dev_err(s->dev, "cannot clear the interrupt: %d\n", ret);
+}
+
+/*
+ * The chip looks for moisture while nothing is attached, and interrupts as it
+ * comes and goes. Until the connector has dried, nothing is attached, as
+ * stock has it, and the chip measures in low power mode.
+ */
+static void s2mm005_update_moisture(struct s2mm005 *s, u32 lp_state)
+{
+	bool wet = lp_state & S2MM005_LP_WATER || !(lp_state & S2MM005_LP_DRY);
+
+	if (wet == s->wet)
+		return;
+
+	dev_info(s->dev, "%s (low power state %#010x)\n",
+		 wet ? "moisture in the connector" : "the connector is dry",
+		 lp_state);
+	WRITE_ONCE(s->wet, wet);
+	/* Userspace reads it again on the uevent */
+	power_supply_changed(s->psy);
+}
+
 static void s2mm005_update(struct s2mm005 *s)
 {
 	u32 status[S2MM005_STATUS_WORDS] = {};
 	__le32 raw[S2MM005_STATUS_WORDS];
 	bool have_status;
-	__le32 func;
+	__le32 func, lp;
+	u32 lp_state;
+	u8 pd_state;
 	int ret, i;
+
+	ret = s2mm005_read(s, S2MM005_REG_LP_STATE, &lp, sizeof(lp));
+	if (ret) {
+		dev_err(s->dev, "cannot read the low power state: %d\n", ret);
+		return;
+	}
+	lp_state = le32_to_cpu(lp);
 
 	ret = s2mm005_read(s, S2MM005_REG_FUNC_STATE, &func, sizeof(func));
 	if (ret) {
@@ -1090,6 +1154,17 @@ static void s2mm005_update(struct s2mm005 *s)
 		return;
 	}
 	s->func_state = le32_to_cpu(func);
+	pd_state = FIELD_GET(S2MM005_FUNC_PD_STATE, s->func_state);
+
+	s2mm005_update_moisture(s, lp_state);
+	if (s->wet) {
+		if (s->attached && pd_state == S2MM005_PD_DETACHED)
+			s2mm005_detach(s);
+		s2mm005_clear_irq(s);
+		if (lp_state & S2MM005_LP_WATER)
+			s2mm005_set_lpm(s, S2MM005_LPM_WATER);
+		return;
+	}
 
 	ret = s2mm005_read(s, S2MM005_REG_STATUS, raw, sizeof(raw));
 	have_status = !ret;
@@ -1100,21 +1175,25 @@ static void s2mm005_update(struct s2mm005 *s)
 		dev_err(s->dev, "cannot read the status: %d\n", ret);
 	}
 
-	ret = s2mm005_cmd(s, S2MM005_CMD_INT_CLEAR);
-	if (ret)
-		dev_err(s->dev, "cannot clear the interrupt: %d\n", ret);
+	s2mm005_clear_irq(s);
 
-	dev_dbg(s->dev, "function state %#010x, interrupts %#010x %#010x, requests %#010x\n",
-		s->func_state, status[S2MM005_STATUS_MSG_IRQ],
+	dev_dbg(s->dev, "function state %#010x, low power state %#010x, interrupts %#010x %#010x, requests %#010x\n",
+		s->func_state, lp_state, status[S2MM005_STATUS_MSG_IRQ],
 		status[S2MM005_STATUS_VDM_IRQ], status[S2MM005_STATUS_AP_REQ]);
 
 	/* The chip restarted: back to automatic low power mode, as stock */
 	if (s->func_state & S2MM005_FUNC_RESET) {
 		dev_dbg(s->dev, "the controller restarted\n");
-		ret = s2mm005_cmd(s, S2MM005_CMD_LPM, S2MM005_LPM_AUTO);
-		if (ret)
-			dev_err(s->dev, "cannot set low power mode: %d\n", ret);
+		if (!(lp_state & S2MM005_LP_AUTO))
+			s2mm005_set_lpm(s, S2MM005_LPM_AUTO);
 		s2mm005_start_alt_mode(s);
+	}
+
+	/* A cable with nothing at its other end: the chip can sleep, as stock */
+	if (pd_state == S2MM005_PD_SRC_WAIT_NEW_CAP &&
+	    lp_state & S2MM005_LP_CABLE_ONLY) {
+		s2mm005_set_lpm(s, S2MM005_LPM_CABLE_ONLY);
+		return;
 	}
 
 	s2mm005_update_port(s, status[S2MM005_STATUS_MSG_IRQ]);
@@ -1311,6 +1390,21 @@ static const enum power_supply_property s2mm005_psy_props[] = {
 	POWER_SUPPLY_PROP_VOLTAGE_MAX,
 };
 
+static ssize_t moisture_detected_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct s2mm005 *s = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(s->wet));
+}
+static DEVICE_ATTR_RO(moisture_detected);
+
+static struct attribute *s2mm005_attrs[] = {
+	&dev_attr_moisture_detected.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(s2mm005);
+
 static const struct power_supply_desc s2mm005_psy_desc = {
 	.name = "s2mm005-typec",
 	.type = POWER_SUPPLY_TYPE_USB,
@@ -1504,9 +1598,7 @@ static int s2mm005_probe(struct i2c_client *client)
 	s2mm005_set_sink_caps(s);
 
 	/* As stock: low power mode while detached, and the alternate mode */
-	ret = s2mm005_cmd(s, S2MM005_CMD_LPM, S2MM005_LPM_AUTO);
-	if (ret)
-		dev_err(dev, "cannot set low power mode: %d\n", ret);
+	s2mm005_set_lpm(s, S2MM005_LPM_AUTO);
 	s2mm005_start_alt_mode(s);
 
 	ret = devm_request_threaded_irq(dev, client->irq, NULL, s2mm005_irq,
@@ -1536,7 +1628,7 @@ static void s2mm005_shutdown(struct i2c_client *client)
 	s2mm005_set_vbus(s, false);
 	s2mm005_wake(s);
 	if (FIELD_GET(S2MM005_FUNC_PD_STATE, s->func_state)) {
-		s2mm005_cmd(s, S2MM005_CMD_LPM, S2MM005_LPM_OFF_ATTACHED);
+		s2mm005_set_lpm(s, S2MM005_LPM_OFF_ATTACHED);
 		msleep(110);
 		s2mm005_wake(s);
 	}
@@ -1585,6 +1677,7 @@ static struct i2c_driver s2mm005_driver = {
 	.driver = {
 		.name = "s2mm005",
 		.of_match_table = s2mm005_of_match,
+		.dev_groups = s2mm005_groups,
 		.pm = pm_sleep_ptr(&s2mm005_pm_ops),
 	},
 	.probe = s2mm005_probe,

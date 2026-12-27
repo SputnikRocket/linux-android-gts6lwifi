@@ -1,0 +1,9 @@
+What:		/sys/bus/i2c/drivers/s2mm005/.../moisture_detected
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	linux-usb@vger.kernel.org
+Description:
+		Whether the USB Type-C controller has detected moisture in the
+		connector: 1, or 0 once it is dry. While it is 1, nothing that
+		is plugged in counts as attached. A change event of the
+		controller's power supply (s2mm005-typec) follows each change.

@@ -220,7 +220,6 @@
 			linux,code = <KEY_VOLUMEUP>;
 			debounce-interval = <15>;
 			linux,can-disable;
-			wakeup-source;
 		};
 
 		/* Book cover / keyboard cover magnet */

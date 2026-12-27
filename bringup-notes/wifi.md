@@ -202,3 +202,18 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   on the stock kernel, the firmware now says which function and line it was
   ("firmware asserted in ..."), and initializes itself again, instead of
   having its protection domain restarted.
+
+- 2026-12-27 `458e125fa` **wifi: ath10k: restart the device when it doesn't wake up from WoWLAN**
+  A firmware that didn't answer the wakeup was only noticed if the cleanup of
+  the scheduled scans failed too. Now the driver restarts it.
+
+- 2026-12-27 `a4eb928b4` **wifi: ath10k: offload ARP and NS to the firmware in WoWLAN**
+  The firmware answers other devices' requests for the tablet's IPv4 and IPv6
+  addresses while the tablet sleeps, as on stock, if it says that it can
+  (`WMI_SERVICE_ARPNS_OFFLOAD`). To be tested.
+
+- 2026-12-27 `f32073223` **wifi: ath10k: offload GTK rekeying to the firmware in WoWLAN**
+  The firmware takes the access point's new group keys while the tablet
+  sleeps, rather than waking it for each. Not with management frame
+  protection: mac80211 needs the key for these frames, which comes with the
+  group key. To be tested.

@@ -82,7 +82,7 @@ board's configuration, documentation and boot diagnostics.
 | `arch/arm64/include/uapi/asm/setup.h` | `COMMAND_LINE_SIZE` 4096 (see [Boot](#boot)) |
 | `drivers/misc/gts6lwifi-diag.c`, `drivers/usb/gadget/` | Boot diagnostics, and fixes for a USB serial console, for diagnostic builds only (see [Debugging](#debugging)) |
 | `Documentation/devicetree/bindings/` | Bindings for the panel, touchscreen, keyboard cover, the iCE40 FPGA's supply, MUIC, fuel gauge, charger, S2MM005, SM8150's Venus, CAMSS and CCI, the S5K4HA and S5K5E9, the battery's alert-temperature charging, the board's compatible, the DSI property and the SM8150 sound card |
-| `.github/` | The CI build |
+| `.github/` | The CI build, which also checks the device trees against their bindings |
 | `bringup-notes/` | Each feature's state and history |
 
 The new drivers, bindings and device trees pass `checkpatch.pl --strict`,

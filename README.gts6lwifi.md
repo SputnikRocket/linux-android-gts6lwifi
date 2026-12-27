@@ -494,10 +494,12 @@ frozen until the next power-on.
   keys (not with management frame protection), if it says it can. With
   `ath10k_core`'s `debug_mask` at `0x2` (WMI), the log then has "wmi tlv
   gtk offload" lines at each suspend.
-* **To be tested**: right after a wakeup, a received frame once couldn't be
-  taken apart ("failed to extract amsdu"), for which ath10k restarts the
-  firmware. During a resume that left Wi-Fi dead until a reboot; now it
-  should reconnect. Why the frame was like that isn't known.
+* **To be tested**: now and then, the firmware hands over the frame that
+  woke the tablet without the end of its A-MSDU. ath10k restarted the
+  firmware for that, and Android didn't learn that the connection was gone.
+  Now only the frame is dropped ("dropping a partial amsdu"), and after a
+  restart during a wakeup Wi-Fi connects again. Why the firmware does that
+  isn't known.
 * Also in sleep, and **to be tested**: the firmware sends a frame after 30
   idle seconds, so that the access point doesn't drop the tablet, and
   listens to every third DTIM beacon, at least once a second, as stock has
@@ -521,11 +523,10 @@ frozen until the next power-on.
   behind pinctrl's back, after which the controller seemed not to answer:
   the serial driver now gives RX back to the UART. While the port is closed,
   only RX is on GPIO, pulled up.
-* **To be tested**: the controller answers a baudrate change with a vendor
-  event, which hci_qca took for the answer to the first piece of firmware
-  now and then ("QCA TLV response size mismatch"). Turning Bluetooth on then
-  needed a retry, which could hang for a minute. It waits for the event and
-  drops it now, and closing the port no longer waits for what can't be sent.
+* The controller answers a baudrate change with a vendor event, which
+  hci_qca has to wait for and drop, as it does for WCN3990: otherwise it can
+  be taken for the answer to the first piece of firmware ("QCA TLV response
+  size mismatch").
 * The firmware (`qca/crbtfw21.tlv`) and NVM (`qca/crnv21.bin`) are
   Samsung's, from the stock vendor partition, so hci_uart is a module.
 * The controller has no address of its own: the AOSP build sets one at

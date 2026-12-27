@@ -309,6 +309,7 @@ static int ptn36502_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	ptn->client = client;
+	i2c_set_clientdata(client, ptn);
 
 	ptn->regmap = devm_regmap_init_i2c(client, &ptn36502_regmap);
 	if (IS_ERR(ptn->regmap)) {

@@ -168,6 +168,10 @@ limit of per-CPU variables"; the workflow builds v1.30).
 * GKI builds binder and ashmem in Rust, which needs Kleaf's Rust toolchain;
   this config uses the C versions, so a plain `make` works anywhere.
 * Off: module symbol versions, as this kernel only loads its own modules.
+* On: `CONFIG_MODULE_SIG_FORCE`. The kernel refuses a module without a
+  signature by the key made for its build, which `modules_install` adds. For a
+  module of your own, build with `extra_config` set to
+  `CONFIG_MODULE_SIG_FORCE=n`.
 * On: dynamic debug, for the drivers' debug messages (see
   [Debugging](#debugging)).
 * The kernel log is 2 MiB, so the early boot survives Android's first

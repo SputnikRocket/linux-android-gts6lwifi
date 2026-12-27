@@ -82,3 +82,15 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   `max_freq`). Not run on the tablet yet. The rest of what the script sets
   for the CPUs is for Qualcomm's scheduler (core_ctl, WALT, hispeed_freq),
   which mainline doesn't have.
+
+- 2026-12-27 `92767e41a` **arm64: dts: qcom: sm8150: Add the serial engines' interconnects**
+
+- 2026-12-27 `60326d047` **interconnect: qcom: sm8150: Drop the boot votes once the users are there**
+  Build 161 on the tablet: `ddr`, `cxsd` and `aosd` stayed at 0. Every path's
+  vote was at its highest since boot, so the votes and the bandwidth monitors
+  above changed nothing. With this they count for the first time: a device
+  without a vote, or with too low a one, shows only now. Not run on the tablet
+  yet. The votes drop up to a minute after boot, when the wait for drivers that
+  never come ends (the crypto engine's isn't built). To see what still holds
+  the SoC awake: `interconnect/interconnect_summary`, `clk/clk_summary` and
+  `pm_genpd/pm_genpd_summary` in debugfs.

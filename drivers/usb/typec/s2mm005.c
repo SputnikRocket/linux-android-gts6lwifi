@@ -100,12 +100,20 @@
 #define S2MM005_PD_DETACHED		0
 #define S2MM005_PD_SRC_STARTUP		1
 #define S2MM005_PD_SRC_DISCOVERY	2
-#define S2MM005_PD_SRC_DISABLED		7
+#define S2MM005_PD_SRC_SEND_CAP		3
+#define S2MM005_PD_SRC_TRANSITION	5
 #define S2MM005_PD_SRC_READY		6
+#define S2MM005_PD_SRC_DISABLED		7
+#define S2MM005_PD_SRC_CAP_RESPONSE	8
+#define S2MM005_PD_SRC_GIVE_CAP		12
+#define S2MM005_PD_SRC_GET_SINK_CAP	13
 #define S2MM005_PD_SNK_WAIT_CAP		17
 #define S2MM005_PD_SNK_EVALUATE_CAP	18
 #define S2MM005_PD_SNK_SELECT_CAP	19
+#define S2MM005_PD_SNK_TRANSITION	20
 #define S2MM005_PD_SNK_READY		21
+#define S2MM005_PD_SNK_GIVE_SINK_CAP	24
+#define S2MM005_PD_SNK_GET_SRC_CAP	25
 #define S2MM005_PD_ERROR_RECOVERY	29
 /* Power role swap: the source's VBUS off, and the new source's on */
 #define S2MM005_PD_PRS_SRC_OFF		52
@@ -198,12 +206,15 @@ struct s2mm005 {
 	enum typec_data_role data_role;
 	enum typec_pwr_opmode opmode;
 	/*
-	 * As a sink, the contract, 0 without; and a PDO asked for since the
-	 * source's capabilities, with the contract before it
+	 * As a sink, the contract, 0 without; whether it is being negotiated
+	 * again; and a PDO asked for since the source's capabilities, whether
+	 * the source still has to answer, and the contract before it
 	 */
 	unsigned int pd_mv;
 	unsigned int pd_ma;
+	bool renegotiating;
 	bool pdo_asked;
+	bool pdo_pending;
 	unsigned int pd_prev_mv;
 	unsigned int pd_prev_ma;
 	/* A swap asked for, and the roles before it */
@@ -479,12 +490,32 @@ static void s2mm005_set_pwr_role(struct s2mm005 *s, enum typec_role role)
 	power_supply_changed(s->psy);
 }
 
+/* The states between two contracts, or with one: PD goes on in them */
+static bool s2mm005_keeps_pd(u8 pd_state)
+{
+	switch (pd_state) {
+	case S2MM005_PD_SRC_SEND_CAP ... S2MM005_PD_SRC_TRANSITION:
+	case S2MM005_PD_SRC_CAP_RESPONSE:
+	case S2MM005_PD_SRC_GIVE_CAP:
+	case S2MM005_PD_SRC_GET_SINK_CAP:
+	case S2MM005_PD_SNK_EVALUATE_CAP ... S2MM005_PD_SNK_TRANSITION:
+	case S2MM005_PD_SNK_GIVE_SINK_CAP:
+	case S2MM005_PD_SNK_GET_SRC_CAP:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static enum typec_pwr_opmode s2mm005_opmode(struct s2mm005 *s)
 {
 	u8 pd_state = FIELD_GET(S2MM005_FUNC_PD_STATE, s->func_state);
 
 	if (pd_state == S2MM005_PD_SNK_READY ||
 	    pd_state == S2MM005_PD_SRC_READY)
+		return TYPEC_PWR_MODE_PD;
+
+	if (s->opmode == TYPEC_PWR_MODE_PD && s2mm005_keeps_pd(pd_state))
 		return TYPEC_PWR_MODE_PD;
 
 	switch (FIELD_GET(S2MM005_FUNC_RP_LEVEL, s->func_state)) {
@@ -495,6 +526,16 @@ static enum typec_pwr_opmode s2mm005_opmode(struct s2mm005 *s)
 	default:
 		return TYPEC_PWR_MODE_USB;
 	}
+}
+
+/* The source's next capabilities are to be chosen from afresh */
+static void s2mm005_drop_contract(struct s2mm005 *s)
+{
+	WRITE_ONCE(s->pd_mv, 0);
+	WRITE_ONCE(s->pd_ma, 0);
+	s->renegotiating = false;
+	s->pdo_asked = false;
+	s->pdo_pending = false;
 }
 
 /* The power a fixed PDO gives, up to what the tablet takes; 0 for others */
@@ -522,6 +563,8 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 	unsigned int n, i, pos, best;
 	u32 rdo;
 	int ret;
+
+	s->pdo_pending = false;
 
 	if (s2mm005_read_msg(s, S2MM005_REG_TX_REQUEST, req) ||
 	    s2mm005_read_msg(s, S2MM005_REG_RX_SRC_CAPS, caps)) {
@@ -566,12 +609,55 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 				     best }, 3) ?:
 	      s2mm005_cmd(s, S2MM005_CMD_MODE, S2MM005_MODE_PD_STATE,
 			  S2MM005_PD_SNK_SELECT_CAP);
-	if (ret)
+	if (ret) {
 		dev_err(s->dev, "cannot ask for PDO %u: %d\n", best, ret);
-	else
-		dev_info(s->dev, "asking for %u mV, %u mA\n",
-			 pdo_fixed_voltage(caps[best]),
-			 pdo_max_current(caps[best]));
+		WRITE_ONCE(s->pd_mv, s->pd_prev_mv);
+		WRITE_ONCE(s->pd_ma, s->pd_prev_ma);
+		return;
+	}
+
+	s->pdo_pending = true;
+	dev_info(s->dev, "asking for %u mV, %u mA\n",
+		 pdo_fixed_voltage(caps[best]), pdo_max_current(caps[best]));
+}
+
+/*
+ * As a sink: a new contract, or new capabilities to choose from; or the
+ * source refused the PDO asked for, and the contract stays. While a contract
+ * is negotiated again, on the source's initiative too, the port supplies
+ * little, as VBUS may be on its way to another voltage.
+ */
+static void s2mm005_update_sink(struct s2mm005 *s, u8 pd_state, u32 msg_irq)
+{
+	if (pd_state == S2MM005_PD_SNK_SELECT_CAP ||
+	    pd_state == S2MM005_PD_SNK_TRANSITION) {
+		if (s->pd_mv && !s->renegotiating) {
+			s->renegotiating = true;
+			WRITE_ONCE(s->pd_ma, min(s->pd_ma,
+						 S2MM005_SINK_CHANGE_MA));
+			power_supply_changed(s->psy);
+		}
+		return;
+	}
+
+	if (pd_state != S2MM005_PD_SNK_READY)
+		return;
+
+	if (msg_irq & S2MM005_MSG_IRQ_SRC_CAP)
+		s->pdo_asked = false;
+
+	if (s->pdo_pending && msg_irq & S2MM005_MSG_IRQ_REJECT) {
+		dev_info(s->dev, "the source refused the PDO\n");
+		s->pdo_pending = false;
+		WRITE_ONCE(s->pd_mv, s->pd_prev_mv);
+		WRITE_ONCE(s->pd_ma, s->pd_prev_ma);
+		power_supply_changed(s->psy);
+	} else if (!s->pd_mv || s->renegotiating ||
+		   msg_irq & (S2MM005_MSG_IRQ_PS_RDY | S2MM005_MSG_IRQ_SRC_CAP)) {
+		s2mm005_update_contract(s);
+		power_supply_changed(s->psy);
+	}
+	s->renegotiating = false;
 }
 
 static void s2mm005_attach(struct s2mm005 *s, enum typec_role pwr_role)
@@ -657,9 +743,7 @@ static void s2mm005_detach(struct s2mm005 *s)
 	s->pwr_role = TYPEC_SINK;
 	s->data_role = TYPEC_DEVICE;
 	s->opmode = TYPEC_PWR_MODE_USB;
-	WRITE_ONCE(s->pd_mv, 0);
-	WRITE_ONCE(s->pd_ma, 0);
-	s->pdo_asked = false;
+	s2mm005_drop_contract(s);
 	typec_set_pwr_role(s->port, TYPEC_SINK);
 	typec_set_data_role(s->port, TYPEC_DEVICE);
 	typec_set_pwr_opmode(s->port, TYPEC_PWR_MODE_USB);
@@ -776,32 +860,13 @@ static void s2mm005_update_port(struct s2mm005 *s, u32 msg_irq)
 	if (opmode != s->opmode) {
 		s->opmode = opmode;
 		typec_set_pwr_opmode(s->port, opmode);
-		if (opmode != TYPEC_PWR_MODE_PD) {
-			WRITE_ONCE(s->pd_mv, 0);
-			WRITE_ONCE(s->pd_ma, 0);
-		}
+		if (opmode != TYPEC_PWR_MODE_PD)
+			s2mm005_drop_contract(s);
 		power_supply_changed(s->psy);
 	}
 
-	/*
-	 * As a sink: a new contract, or new capabilities to choose from; or
-	 * the source refused the PDO asked for, and the contract stays
-	 */
-	if (s->pwr_role == TYPEC_SINK && pd_state == S2MM005_PD_SNK_READY) {
-		if (msg_irq & S2MM005_MSG_IRQ_SRC_CAP)
-			s->pdo_asked = false;
-
-		if (!s->pd_mv ||
-		    msg_irq & (S2MM005_MSG_IRQ_PS_RDY | S2MM005_MSG_IRQ_SRC_CAP)) {
-			s2mm005_update_contract(s);
-			power_supply_changed(s->psy);
-		} else if (s->pdo_asked && msg_irq & S2MM005_MSG_IRQ_REJECT) {
-			dev_info(s->dev, "the source refused the PDO\n");
-			WRITE_ONCE(s->pd_mv, s->pd_prev_mv);
-			WRITE_ONCE(s->pd_ma, s->pd_prev_ma);
-			power_supply_changed(s->psy);
-		}
-	}
+	if (s->pwr_role == TYPEC_SINK)
+		s2mm005_update_sink(s, pd_state, msg_irq);
 
 	/* A swap asked for is done once a role changed, or the partner refused */
 	if (s->swap_pending && (s->pwr_role != s->swap_pwr_role ||

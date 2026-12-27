@@ -34,6 +34,7 @@
 #include <linux/of.h>
 #include <linux/pm.h>
 #include <linux/pm_wakeup.h>
+#include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <linux/string_choices.h>
@@ -45,6 +46,7 @@
 #define FTS_CMD_FORCE_CALIBRATION	0x13
 #define FTS_CMD_SET_TOUCH_TYPE		0x30
 #define FTS_CMD_SET_OPMODE		0x31
+#define FTS_CMD_SET_CHARGER_MODE	0x32
 #define FTS_CMD_SET_WAKEUP_GESTURE	0x39
 #define FTS_CMD_READ_ONE_EVENT		0x60
 #define FTS_CMD_READ_ALL_EVENT		0x61
@@ -133,6 +135,8 @@ struct fts1ba90a {
 	struct touchscreen_properties prop;
 	struct work_struct reset_work;
 	struct work_struct update_work;
+	struct work_struct charger_work;
+	struct notifier_block psy_nb;
 	struct drm_panel_follower panel_follower;
 	/* Powered, scanning or watching for the wakeup gesture */
 	bool running;
@@ -148,6 +152,8 @@ struct fts1ba90a {
 	bool suspended;
 	/* Its interrupt disabled across a suspend, watching for the gesture */
 	bool irq_held;
+	/* The port powers the tablet, set whenever the controller scans */
+	bool charging;
 	/* Game mode asked for, set whenever the controller scans */
 	bool game_mode;
 	u8 events[FTS_EVENT_FIFO_MAX * FTS_EVENT_SIZE];
@@ -302,6 +308,34 @@ static int fts1ba90a_set_game_mode(struct fts1ba90a *ts)
 			   ts->game_mode };
 
 	return fts1ba90a_write(ts, cmd, sizeof(cmd));
+}
+
+/*
+ * Tell the controller whether a charger is connected, for it to cope with
+ * the noise that brings
+ */
+static int fts1ba90a_set_charger_mode(struct fts1ba90a *ts)
+{
+	const u8 cmd[] = { FTS_CMD_SET_CHARGER_MODE, ts->charging };
+
+	return fts1ba90a_write(ts, cmd, sizeof(cmd));
+}
+
+/* The modes that a reset clears; the controller also scans without them */
+static void fts1ba90a_restore_modes(struct fts1ba90a *ts)
+{
+	int ret;
+
+	ret = fts1ba90a_set_charger_mode(ts);
+	if (ret)
+		dev_warn(&ts->client->dev, "failed to set charger mode: %d\n", ret);
+
+	if (ts->game_mode) {
+		ret = fts1ba90a_set_game_mode(ts);
+		if (ret)
+			dev_warn(&ts->client->dev,
+				 "failed to set game mode: %d\n", ret);
+	}
 }
 
 static int fts1ba90a_system_reset(struct fts1ba90a *ts)
@@ -574,12 +608,7 @@ static int fts1ba90a_start(struct fts1ba90a *ts)
 		return ret;
 	}
 
-	if (ts->game_mode) {
-		ret = fts1ba90a_set_game_mode(ts);
-		if (ret)
-			dev_warn(&ts->client->dev,
-				 "failed to set game mode: %d\n", ret);
-	}
+	fts1ba90a_restore_modes(ts);
 
 	ts->running = true;
 	ts->started_panel_off = !ts->panel_on;
@@ -665,13 +694,8 @@ static int fts1ba90a_exit_lowpower(struct fts1ba90a *ts)
 
 	ts->lowpower = false;
 	dev_dbg(&ts->client->dev, "normal mode\n");
+	fts1ba90a_restore_modes(ts);
 
-	if (ts->game_mode) {
-		ret = fts1ba90a_set_game_mode(ts);
-		if (ret)
-			dev_warn(&ts->client->dev,
-				 "failed to set game mode: %d\n", ret);
-	}
 	return 0;
 }
 
@@ -776,6 +800,59 @@ static void fts1ba90a_update_work(struct work_struct *work)
 	guard(mutex)(&ts->input->mutex);
 
 	fts1ba90a_update(ts, input_device_enabled(ts->input));
+}
+
+static void fts1ba90a_charger_work(struct work_struct *work)
+{
+	struct fts1ba90a *ts = container_of(work, struct fts1ba90a, charger_work);
+	union power_supply_propval online = {};
+	struct power_supply *psy;
+	int ret;
+
+	/* The supply's driver may bind later than this one, or not at all */
+	psy = power_supply_get_by_reference(dev_fwnode(&ts->client->dev),
+					    "power-supplies");
+	if (IS_ERR_OR_NULL(psy))
+		return;
+
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &online);
+	power_supply_put(psy);
+	if (ret)
+		return;
+
+	guard(mutex)(&ts->input->mutex);
+
+	if (ts->charging == !!online.intval)
+		return;
+	ts->charging = online.intval;
+
+	/* Otherwise set when the controller next scans */
+	if (ts->running && !ts->lowpower && !ts->suspended) {
+		ret = fts1ba90a_set_charger_mode(ts);
+		if (ret)
+			dev_warn(&ts->client->dev,
+				 "failed to set charger mode: %d\n", ret);
+	}
+	dev_dbg(&ts->client->dev, "charger %s\n", str_on_off(ts->charging));
+}
+
+static int fts1ba90a_psy_notify(struct notifier_block *nb, unsigned long event,
+				void *data)
+{
+	struct fts1ba90a *ts = container_of(nb, struct fts1ba90a, psy_nb);
+	struct power_supply *psy = data;
+
+	/* The battery's supplies also report every change of its charge */
+	if (event == PSY_EVENT_PROP_CHANGED &&
+	    psy->desc->type != POWER_SUPPLY_TYPE_BATTERY)
+		schedule_work(&ts->charger_work);
+
+	return NOTIFY_OK;
+}
+
+static void fts1ba90a_unreg_psy_notifier(void *data)
+{
+	power_supply_unreg_notifier(data);
 }
 
 /*
@@ -1027,6 +1104,26 @@ static int fts1ba90a_probe(struct i2c_client *client)
 	ret = input_register_device(ts->input);
 	if (ret)
 		return ret;
+
+	if (device_property_present(dev, "power-supplies")) {
+		ret = devm_work_autocancel(dev, &ts->charger_work,
+					   fts1ba90a_charger_work);
+		if (ret)
+			return ret;
+
+		ts->psy_nb.notifier_call = fts1ba90a_psy_notify;
+		ret = power_supply_reg_notifier(&ts->psy_nb);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to register for the charger\n");
+		ret = devm_add_action_or_reset(dev, fts1ba90a_unreg_psy_notifier,
+					       &ts->psy_nb);
+		if (ret)
+			return ret;
+
+		/* It may be connected already */
+		schedule_work(&ts->charger_work);
+	}
 
 	if (drm_is_panel_follower(dev)) {
 		ts->panel_follower.funcs = &fts1ba90a_panel_follower_funcs;

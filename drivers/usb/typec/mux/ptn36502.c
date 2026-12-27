@@ -15,6 +15,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of_graph.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/usb/typec_dp.h>
@@ -27,6 +28,13 @@
 #define PTN36502_CHIP_REVISION_REG			0x01
 #define PTN36502_CHIP_REVISION_BASE_MASK		GENMASK(7, 4)
 #define PTN36502_CHIP_REVISION_METAL_MASK		GENMASK(3, 0)
+
+/* USB 3's side to the host controller, and to the connector: the same layout */
+#define PTN36502_USB_US_CTRL_REG			0x04
+#define PTN36502_USB_DS_CTRL_REG			0x05
+#define PTN36502_USB_CTRL_DEEMPHASIS_MASK		GENMASK(7, 6)
+#define PTN36502_USB_CTRL_SWING_MASK			GENMASK(5, 4)
+#define PTN36502_USB_CTRL_RX_EQ_MASK			GENMASK(3, 0)
 
 #define PTN36502_DP_LINK_CTRL_REG			0x06
 #define PTN36502_DP_LINK_CTRL_LANES_MASK		GENMASK(3, 2)
@@ -58,6 +66,7 @@
 #define PTN36502_DEVICE_CTRL_REG			0x0d
 #define PTN36502_DEVICE_CTRL_AUX_MONITORING_MASK	GENMASK(7, 7)
 #define PTN36502_DEVICE_CTRL_AUX_MONITORING_EN		(1)
+#define PTN36502_DEVICE_CTRL_RESET			BIT(0)
 
 struct ptn36502 {
 	struct i2c_client *client;
@@ -290,6 +299,64 @@ static int ptn36502_detect(struct ptn36502 *ptn)
 	return 0;
 }
 
+/* One side's receive equalizer, output swing and de-emphasis, if given */
+static int ptn36502_tune_usb(struct ptn36502 *ptn, const char *prop,
+			     unsigned int reg)
+{
+	struct device *dev = &ptn->client->dev;
+	u32 val[3];
+	int ret;
+
+	if (!device_property_present(dev, prop))
+		return 0;
+
+	ret = device_property_read_u32_array(dev, prop, val, ARRAY_SIZE(val));
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to read %s\n", prop);
+
+	if (!FIELD_FIT(PTN36502_USB_CTRL_RX_EQ_MASK, val[0]) ||
+	    !FIELD_FIT(PTN36502_USB_CTRL_SWING_MASK, val[1]) ||
+	    !FIELD_FIT(PTN36502_USB_CTRL_DEEMPHASIS_MASK, val[2]))
+		return dev_err_probe(dev, -EINVAL, "%s out of range\n", prop);
+
+	return regmap_write(ptn->regmap, reg,
+			    FIELD_PREP(PTN36502_USB_CTRL_RX_EQ_MASK, val[0]) |
+			    FIELD_PREP(PTN36502_USB_CTRL_SWING_MASK, val[1]) |
+			    FIELD_PREP(PTN36502_USB_CTRL_DEEMPHASIS_MASK, val[2]));
+}
+
+/* From whatever the bootloader left: reset, tuned for the board, and off */
+static int ptn36502_init(struct ptn36502 *ptn)
+{
+	int ret;
+
+	ret = regmap_write(ptn->regmap, PTN36502_DEVICE_CTRL_REG,
+			   FIELD_PREP(PTN36502_DEVICE_CTRL_AUX_MONITORING_MASK,
+				      PTN36502_DEVICE_CTRL_AUX_MONITORING_EN) |
+			   PTN36502_DEVICE_CTRL_RESET);
+	if (ret)
+		return ret;
+
+	ret = ptn36502_tune_usb(ptn, "nxp,usb-upstream-tuning",
+				PTN36502_USB_US_CTRL_REG);
+	if (ret)
+		return ret;
+
+	ret = ptn36502_tune_usb(ptn, "nxp,usb-downstream-tuning",
+				PTN36502_USB_DS_CTRL_REG);
+	if (ret)
+		return ret;
+
+	/* Out of the reset, whether or not the chip clears the bit itself */
+	ret = regmap_write(ptn->regmap, PTN36502_DEVICE_CTRL_REG,
+			   FIELD_PREP(PTN36502_DEVICE_CTRL_AUX_MONITORING_MASK,
+				      PTN36502_DEVICE_CTRL_AUX_MONITORING_EN));
+	if (ret)
+		return ret;
+
+	return ptn36502_set(ptn);
+}
+
 static const struct regmap_config ptn36502_regmap = {
 	.max_register = 0x0d,
 	.reg_bits = 8,
@@ -309,6 +376,7 @@ static int ptn36502_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	ptn->client = client;
+	i2c_set_clientdata(client, ptn);
 
 	ptn->regmap = devm_regmap_init_i2c(client, &ptn36502_regmap);
 	if (IS_ERR(ptn->regmap)) {
@@ -344,6 +412,10 @@ static int ptn36502_probe(struct i2c_client *client)
 	}
 
 	ret = ptn36502_detect(ptn);
+	if (ret)
+		goto err_disable_regulator;
+
+	ret = ptn36502_init(ptn);
 	if (ret)
 		goto err_disable_regulator;
 

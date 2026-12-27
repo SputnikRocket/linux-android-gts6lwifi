@@ -28,7 +28,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; the AOSP tree's camera HAL uses them, not tested on the tablet yet | [cameras](bringup-notes/cameras.md) |
 | Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from three of the ADSP's streams (fast, deep buffer and multichannel). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
-| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. USB with a PC works after a display was unplugged, and with the screen off. While the tablet powers another phone or tablet, its boost cut out twice a second (fixed, to be tested). A 5120x1440 display drops the connection after some seconds, likely because of its adapter. The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
+| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. USB with a PC works after a display was unplugged, and with the screen off. While the tablet powers another phone or tablet, its boost cut out twice a second (fixed, to be tested). A 5120x1440 display drops the connection after some seconds, likely because of its adapter. The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested). Moisture detection, a cable check before 9 V, and turning USB data off (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
 | Battery: SM5705 fuel gauge and charger | Works: level, voltage, current, charge left, stock's charge currents and temperature limits. Untested: fast charging to 15 W (3 A of charge), the charger as a cooling device, and userspace holding the charging off (`charge_behaviour`) or lowering the float voltage, for the AOSP tree's charge limit and ageing compensation | [battery and charging](bringup-notes/battery-and-charging.md) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot (2.4 and 5 GHz), Wi-Fi Direct. The firmware crashed on leaving one particular access point (fixed, to be tested) | [Wi-Fi](bringup-notes/wifi.md) |
 | Bluetooth: WCN3998 (hci_qca) | Works, A2DP included | [Bluetooth](bringup-notes/bluetooth.md) |
@@ -322,8 +322,21 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
   contract it had.
 * The sink capabilities, as stock rewrites them at boot: the chip's own,
   but for the last, with the third a variable supply of 5 to 9 V at 2 A.
-* Not done: the chip's moisture detection, Samsung's accessories (VR,
-  DeX) and the analog audio accessory mode.
+* Moisture: the chip measures the connector while nothing is attached. Until
+  it is dry, nothing is attached, as on stock, and `moisture_detected` in the
+  driver's sysfs directory reads 1. A charger still charges, at 500 mA.
+* Cables: the chip checks for a short from VBUS to CC or SBU. Only once it
+  has, and found none, may a charger go to 9 V over D+/D-, as stock has it,
+  and over a bad cable the driver asks a PD source for no more than 5 V. The
+  `s2mm005-typec` supply's health tells.
+* USB data can be turned off as charging goes on, for the USB HAL:
+  `usb_data_enabled` in the sysfs directories of `s2mm005` (the SuperSpeed
+  lines, DisplayPort too) and `sm5705-muic` (D+/D-).
+* The redriver is reset at probe, with stock's tuning of the USB 3 lines
+  (`nxp,usb-upstream-tuning`, `nxp,usb-downstream-tuning`).
+* Not done: Samsung's accessories (VR, DeX) and the analog audio accessory
+  mode. Stock also drives GPIO 135 high through a power role swap and while
+  wet, to "keep the USB path"; what it switches isn't known.
 
 ### Display
 

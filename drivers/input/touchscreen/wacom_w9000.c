@@ -850,6 +850,8 @@ static struct i2c_driver wacom_w9000_driver = {
 		.name	= "wacom_w9000",
 		.of_match_table = wacom_w9000_of_match,
 		.pm	= pm_sleep_ptr(&wacom_w9000_pm),
+		/* The controller takes 200 ms to start */
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 	.probe		= wacom_w9000_probe,
 	.shutdown	= wacom_w9000_shutdown,

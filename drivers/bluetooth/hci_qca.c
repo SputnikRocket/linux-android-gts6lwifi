@@ -2258,8 +2258,16 @@ static void qca_power_off(struct hci_uart *hu)
 		 * the port if HCI_QUIRK_NON_PERSISTENT_SETUP is set.
 		 */
 		if (test_bit(HCI_UART_PROTO_READY, &hu->flags)) {
+			/* A command may still be on its way: don't change the
+			 * baudrate under it.
+			 */
+			serdev_device_write_flush(hu->serdev);
 			host_set_baudrate(hu, 2400);
 			qca_send_power_pulse(hu, false);
+			/* What wasn't sent by now never will be. Closing the
+			 * port would wait for it.
+			 */
+			serdev_device_write_flush(hu->serdev);
 		}
 		break;
 	default:

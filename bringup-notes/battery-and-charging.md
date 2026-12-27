@@ -352,3 +352,10 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   For the fuel gauge to load after the battery was disconnected or cut off by
   its protection. The values are those of Samsung's device tree, with the last
   charge as Samsung's driver computes it (0.1% above the full one).
+
+- 2026-12-27 `93edda1d2` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Drop the power amplifier's thermistor**
+  Its thermal zone has read -20 degrees, the end of its table, in every boot,
+  while the charger's thermistor on the same ADC reads as it should: nothing
+  seems to be connected to the input. Samsung's skin temperature model for
+  this tablet doesn't use it, either; the LTE model's does. The AOSP tree's
+  thermal HAL must not list the zone (pa-thermal): it doesn't start without it.

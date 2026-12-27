@@ -15,7 +15,7 @@ each. Commits that only edit the documentation are left out.
 | [Cameras](cameras.md) | 25 |
 | [Audio](audio.md) | 34 |
 | [USB-C and DisplayPort](usb-c-and-displayport.md) | 71 |
-| [Battery and charging](battery-and-charging.md) | 43 |
+| [Battery and charging](battery-and-charging.md) | 44 |
 | [Wi-Fi](wifi.md) | 39 |
 | [Bluetooth](bluetooth.md) | 15 |
 | [Remote processors](remote-processors.md) | 7 |

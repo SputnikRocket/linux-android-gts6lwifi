@@ -659,12 +659,16 @@
 
 	/*
 	 * The board's thermistors that Samsung's thermal management reads,
-	 * besides the battery's (the fuel gauge's temperature): near the AP,
-	 * near the charger and near the Wi-Fi power amplifier. Samsung turns
-	 * their ADC voltages into temperatures with tables of its own. These
-	 * are those tables, in 5 degree steps, for the ADC's reading as a
-	 * standard 100 kOhm NTC: taken as it is, it would be 3 to 4 degrees
-	 * high for the AP's thermistor below 80 degrees, and more above.
+	 * besides the battery's (the fuel gauge's temperature): near the AP
+	 * and near the charger. Samsung turns their ADC voltages into
+	 * temperatures with tables of its own. These are those tables, in 5
+	 * degree steps, for the ADC's reading as a standard 100 kOhm NTC:
+	 * taken as it is, it would be 3 to 4 degrees high for the AP's
+	 * thermistor below 80 degrees, and more above.
+	 *
+	 * Samsung's device tree has a third one, near the power amplifier, on
+	 * PM8150L's AMUX_THM2. Its input always reads below the table's -20
+	 * degrees, as if nothing were connected.
 	 */
 	ap_therm_sensor: thermal-sensor-ap {
 		compatible = "generic-adc-thermal";
@@ -730,38 +734,6 @@
 		>;
 	};
 
-	pa_therm_sensor: thermal-sensor-pa {
-		compatible = "generic-adc-thermal";
-		#thermal-sensor-cells = <0>;
-		io-channels = <&pm8150l_adc ADC5_AMUX_THM2_100K_PU>;
-		io-channel-names = "sensor-channel";
-		temperature-lookup-table = <
-			90000 104642
-			85000 91666
-			80000 82884
-			75000 75666
-			70000 70263
-			65000 65465
-			60000 61400
-			55000 56355
-			50000 51102
-			45000 46103
-			40000 40930
-			35000 36145
-			30000 31078
-			25000 26376
-			20000 21160
-			15000 16126
-			10000 11111
-			5000 6078
-			0 1182
-			(-5000) (-3903)
-			(-10000) (-8874)
-			(-15000) (-14153)
-			(-20000) (-19167)
-		>;
-	};
-
 	thermal-zones {
 		/* Read on demand, by Android's thermal HAL */
 		ap-thermal {
@@ -770,10 +742,6 @@
 
 		charger-thermal {
 			thermal-sensors = <&charger_therm_sensor>;
-		};
-
-		pa-thermal {
-			thermal-sensors = <&pa_therm_sensor>;
 		};
 	};
 
@@ -1810,14 +1778,6 @@
 		qcom,hw-settle-time = <200>;
 		qcom,pre-scaling = <1 1>;
 		label = "batt_therm";
-	};
-
-	channel@4e {
-		reg = <ADC5_AMUX_THM2_100K_PU>;
-		qcom,ratiometric;
-		qcom,hw-settle-time = <200>;
-		qcom,pre-scaling = <1 1>;
-		label = "pa_therm";
 	};
 
 	channel@4f {

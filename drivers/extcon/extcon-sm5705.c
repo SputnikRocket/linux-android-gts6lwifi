@@ -58,6 +58,7 @@
 #include <linux/fwnode.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
+#include <linux/kstrtox.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -65,6 +66,7 @@
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/sysfs.h>
 #include <linux/usb/role.h>
 #include <linux/workqueue.h>
 
@@ -215,6 +217,10 @@ struct sm5705_muic {
 	/* With a port controller: the role it gave, and the USB controller's switch */
 	enum usb_role role;
 	struct usb_role_switch *usb_sw;
+	/* Keeps the USB controller's role in step with the two that give it */
+	struct mutex role_lock;
+	/* Userspace turned USB data off: D+/D- stay open, for charging only */
+	bool data_off;
 	/*
 	 * Detached, until VBUS goes: it is what is left of the tablet's own, no
 	 * port to detect or charge from
@@ -252,6 +258,13 @@ static int sm5705_muic_set_path(struct regmap *regmap, unsigned int path)
 	return regmap_write(regmap, SM5705_REG_MANUAL_SW1,
 			    FIELD_PREP(SM5705_MANUAL_SW1_DM, path) |
 			    FIELD_PREP(SM5705_MANUAL_SW1_DP, path));
+}
+
+/* D+/D- to the USB PHY, unless userspace wants no data */
+static int sm5705_muic_connect_usb(struct sm5705_muic *muic)
+{
+	return sm5705_muic_set_path(muic->regmap, READ_ONCE(muic->data_off) ?
+				    SM5705_SW_OPEN : SM5705_SW_USB);
 }
 
 /* Open the path, then select manual mode, so the switch never sees a stale one */
@@ -964,11 +977,11 @@ static void sm5705_muic_attach_work(struct work_struct *work)
 		muic->attached = true;
 	}
 
-	if (sm5705_muic_is_host(type))
+	if (sm5705_muic_is_host(type) && !READ_ONCE(muic->data_off))
 		pm_stay_awake(muic->dev);
 
 	if (!sm5705_muic_is_charger(type)) {
-		ret = sm5705_muic_set_path(muic->regmap, SM5705_SW_USB);
+		ret = sm5705_muic_connect_usb(muic);
 		if (ret)
 			dev_err(muic->dev, "cannot connect USB: %d\n", ret);
 	} else if (type == SM5705_CHG_TYPE_DCP) {
@@ -1013,7 +1026,7 @@ static void sm5705_muic_update(struct sm5705_muic *muic)
 		muic->attached = false;
 		pm_relax(muic->dev);
 		sm5705_afc_reset(muic);
-		ret = sm5705_muic_set_path(muic->regmap, SM5705_SW_USB);
+		ret = sm5705_muic_connect_usb(muic);
 		if (ret)
 			dev_err(muic->dev, "cannot connect USB: %d\n", ret);
 	} else if (!online) {
@@ -1149,6 +1162,8 @@ static int sm5705_muic_set_role(struct usb_role_switch *sw, enum usb_role role)
 {
 	struct sm5705_muic *muic = usb_role_switch_get_drvdata(sw);
 
+	guard(mutex)(&muic->role_lock);
+
 	scoped_guard(mutex, &muic->lock) {
 		if (role == USB_ROLE_NONE && muic->role != USB_ROLE_NONE)
 			WRITE_ONCE(muic->own_vbus, !sm5705_muic_is_sink(muic));
@@ -1157,8 +1172,73 @@ static int sm5705_muic_set_role(struct usb_role_switch *sw, enum usb_role role)
 
 	sm5705_muic_update(muic);
 
-	return usb_role_switch_set_role(muic->usb_sw, role);
+	return usb_role_switch_set_role(muic->usb_sw, muic->data_off ?
+					USB_ROLE_NONE : role);
 }
+
+static ssize_t usb_data_enabled_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct sm5705_muic *muic = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", !READ_ONCE(muic->data_off));
+}
+
+/*
+ * Off, the USB controller has no role and D+/D- are open, whatever is on the
+ * port. Charging goes on, and so does the detection of the port's type.
+ */
+static ssize_t usb_data_enabled_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct sm5705_muic *muic = dev_get_drvdata(dev);
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&muic->role_lock);
+
+	if (enable == !muic->data_off)
+		return count;
+
+	scoped_guard(mutex, &muic->lock) {
+		WRITE_ONCE(muic->data_off, !enable);
+		if (!enable) {
+			/* It may be about to connect USB */
+			cancel_delayed_work_sync(&muic->attach_work);
+			ret = sm5705_muic_set_path(muic->regmap,
+						   SM5705_SW_OPEN);
+			if (ret) {
+				WRITE_ONCE(muic->data_off, false);
+				return ret;
+			}
+			pm_relax(muic->dev);
+		}
+	}
+
+	if (muic->usb_sw) {
+		ret = usb_role_switch_set_role(muic->usb_sw, enable ?
+					       muic->role : USB_ROLE_NONE);
+		if (ret)
+			dev_err(dev, "cannot set the USB role: %d\n", ret);
+	}
+
+	/* Set the port up again: what is on it gets D+/D- back, or charges */
+	sm5705_muic_update(muic);
+
+	return count;
+}
+static DEVICE_ATTR_RW(usb_data_enabled);
+
+static struct attribute *sm5705_muic_attrs[] = {
+	&dev_attr_usb_data_enabled.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(sm5705_muic);
 
 static void sm5705_muic_put_usb_sw(void *data)
 {
@@ -1259,6 +1339,9 @@ static int sm5705_muic_probe(struct i2c_client *client)
 	muic->regmap = regmap;
 
 	ret = devm_mutex_init(dev, &muic->lock);
+	if (ret)
+		return ret;
+	ret = devm_mutex_init(dev, &muic->role_lock);
 	if (ret)
 		return ret;
 
@@ -1430,6 +1513,7 @@ MODULE_DEVICE_TABLE(i2c, sm5705_muic_id);
 static struct i2c_driver sm5705_muic_driver = {
 	.driver = {
 		.name = "sm5705-muic",
+		.dev_groups = sm5705_muic_groups,
 		.of_match_table = sm5705_muic_of_match,
 	},
 	.probe = sm5705_muic_probe,

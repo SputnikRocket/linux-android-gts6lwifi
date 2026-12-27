@@ -29,6 +29,11 @@
  * from suspend for it. It turns the charging off with the charge enable
  * pin.
  *
+ * Once the battery is charged, the charger stops by itself, and doesn't
+ * start again until the pin is toggled. With the battery's fuel gauge given,
+ * the driver does so once the battery's voltage has fallen far enough, as
+ * Samsung's does.
+ *
  * Userspace can hold the charging off while the port powers the system
  * (charge_behaviour inhibit-charge), with the same pin: to keep the battery
  * below a charge limit, for one. It can also lower the float voltage
@@ -172,6 +177,17 @@ static const struct {
 #define SM5705_CHG_HYST_DECIDEG		50
 #define SM5705_CHG_HYST_WARM_DECIDEG	20
 
+/*
+ * How far the battery's voltage falls below the float voltage before it is
+ * charged again, normally and past its alert temperatures: Samsung's
+ * (recharge_condition_vcell and swelling_low_rechg_thr)
+ */
+#define SM5705_CHG_RECHARGE_UV		70000
+#define SM5705_CHG_RECHARGE_ALERT_UV	150000
+
+/* How long the charging is off for the charger to start it again */
+#define SM5705_CHG_TOGGLE_MS		10
+
 /* The battery's temperature regions, coldest first */
 enum sm5705_chg_zone {
 	SM5705_ZONE_COLD,	/* below the operating range: no charging */
@@ -204,6 +220,7 @@ struct sm5705_chg {
 	unsigned int charge_ma;	/* the fast charge current for the port */
 	enum sm5705_chg_zone zone;	/* the temperature region, plugged in */
 	bool charging_set;	/* the charging was set for the port and zone */
+	bool done;		/* charged, as of the last check */
 	bool inhibit;		/* charge_behaviour is inhibit-charge */
 	int float_max_uv;	/* userspace's float voltage, 0 for none */
 	unsigned long cooling;	/* the cooling device's level */
@@ -570,6 +587,65 @@ static void sm5705_chg_update_charging(struct sm5705_chg *chg)
 	chg->charging_set = true;
 }
 
+/* The battery's voltage, from its fuel gauge */
+static int sm5705_chg_get_vbat(struct sm5705_chg *chg, int *uv)
+{
+	union power_supply_propval val;
+	struct power_supply *gauge;
+	int ret;
+
+	gauge = power_supply_get_by_reference(dev_fwnode(chg->dev),
+					      "siliconmitus,fuel-gauge");
+	if (IS_ERR(gauge))
+		return PTR_ERR(gauge);
+	if (!gauge)
+		return -ENODEV;
+
+	ret = power_supply_get_property(gauge, POWER_SUPPLY_PROP_VOLTAGE_NOW,
+					&val);
+	power_supply_put(gauge);
+	if (ret)
+		return ret;
+
+	*uv = val.intval;
+	return 0;
+}
+
+/*
+ * Starts the charging again once a charged battery's voltage has fallen.
+ * Returns whether the battery got charged or is charged again since the last
+ * check.
+ */
+static bool sm5705_chg_check_done(struct sm5705_chg *chg)
+{
+	unsigned int status, batreg;
+	bool done, changed;
+	int below, uv;
+
+	if (sm5705_chg_read(chg, SM5705_REG_STATUS2, &status))
+		return false;
+
+	done = status & SM5705_STATUS2_DONE;
+	if (done && chg->enable && chg->charging_set && !chg->inhibit &&
+	    chg->zone != SM5705_ZONE_COLD && chg->zone != SM5705_ZONE_HOT &&
+	    !sm5705_chg_get_vbat(chg, &uv) &&
+	    !sm5705_chg_read(chg, SM5705_REG_CHGCNTL4, &batreg)) {
+		below = chg->zone == SM5705_ZONE_NORMAL ?
+			SM5705_CHG_RECHARGE_UV : SM5705_CHG_RECHARGE_ALERT_UV;
+		if (uv <= (int)sm5705_chg_batreg_from_reg(batreg) * 1000 - below) {
+			gpiod_set_value_cansleep(chg->enable, 0);
+			msleep(SM5705_CHG_TOGGLE_MS);
+			gpiod_set_value_cansleep(chg->enable, 1);
+			dev_dbg(chg->dev, "charging again from %d uV\n", uv);
+			done = false;
+		}
+	}
+
+	changed = done != chg->done;
+	chg->done = done;
+	return changed;
+}
+
 /* Sets the charger for the port and the battery's temperature */
 static bool sm5705_chg_update(struct sm5705_chg *chg)
 {
@@ -605,6 +681,7 @@ static bool sm5705_chg_update(struct sm5705_chg *chg)
 		} else {
 			/* Nor does it go by the temperature until then */
 			chg->zone = SM5705_ZONE_NORMAL;
+			chg->done = false;
 		}
 	}
 
@@ -614,6 +691,7 @@ static bool sm5705_chg_update(struct sm5705_chg *chg)
 
 		sm5705_chg_update_charging(chg);
 		changed |= !set || zone != chg->zone;
+		changed |= sm5705_chg_check_done(chg);
 	} else if (usb_type >= 0 && !chg->temp && !chg->charging_set) {
 		/* With no thermistor, the charge current for the port */
 		ret = sm5705_chg_set_fastchg(chg, chg->charge_ma);

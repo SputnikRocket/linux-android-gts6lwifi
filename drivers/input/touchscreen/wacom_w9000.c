@@ -11,6 +11,7 @@
 #include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/devm-helpers.h>
+#include <linux/extcon.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/input.h>
@@ -36,10 +37,17 @@
 /* Commands */
 #define CMD_QUERY		0x2a
 #define CMD_SURVEY_EXIT		0x2d	/* scan for the pen on the screen */
+#define CMD_SCAN_STOP		0x30
+#define CMD_SCAN_START		0x31	/* 133 times a second, the default */
 #define CMD_SURVEY_SLOT		0x3b	/* sense the pen in its slot only */
+#define CMD_COVER_OFF		0x80
+#define CMD_COVER_ON		0x81	/* compensate for the keyboard cover */
 
 /* The controller takes this long to go into the survey mode */
 #define SURVEY_DELAY_MS		300
+
+/* The controller takes this long to stop scanning */
+#define SCAN_STOP_DELAY_MS	50
 
 /* How long to leave the controller without power to reset it */
 #define RESET_OFF_MS		100
@@ -57,6 +65,7 @@
  * @msg_typed: messages say what they are in their first byte's lower half
  * @has_tilt: the query has the tilt's range, and messages have the tilt
  * @has_survey: has a survey mode, in which it only senses the pen in its slot
+ * @has_cover: can compensate for the metal and the magnets of a keyboard cover
  */
 struct wacom_w9000_variant {
 	const u8 cmd_query_pos;
@@ -65,6 +74,7 @@ struct wacom_w9000_variant {
 	const bool msg_typed;
 	const bool has_tilt;
 	const bool has_survey;
+	const bool has_cover;
 	const char *name;
 };
 
@@ -100,6 +110,12 @@ struct wacom_w9000_data {
 
 	struct drm_panel_follower panel_follower;
 	struct work_struct update_work;
+
+	/* Says whether there is a keyboard cover, or NULL */
+	struct extcon_dev *edev;
+	struct notifier_block edev_nb;
+	/* The controller was told that there is one */
+	bool cover;
 
 	/* The panel is on, or not followed */
 	bool panel_on;
@@ -264,6 +280,7 @@ static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 0);
 	wacom_data->mode = WACOM_W9000_SCAN;
+	wacom_data->cover = false;
 	wacom_w9000_enable_irqs(wacom_data);
 
 	return 0;
@@ -357,10 +374,75 @@ static int wacom_w9000_set_mode(struct wacom_w9000_data *wacom_data,
 	return error;
 }
 
+static int wacom_w9000_send_cover(struct wacom_w9000_data *wacom_data, bool cover)
+{
+	static const u8 stop = CMD_SCAN_STOP, start = CMD_SCAN_START;
+	const u8 command = cover ? CMD_COVER_ON : CMD_COVER_OFF;
+	/* Samsung's driver stops the scan again after the change */
+	const struct {
+		const u8 *command;
+		unsigned int delay_ms;
+	} steps[] = {
+		{ &stop, SCAN_STOP_DELAY_MS },
+		{ &command, 0 },
+		{ &stop, SCAN_STOP_DELAY_MS },
+		{ &start, 0 },
+	};
+	int res;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(steps); i++) {
+		res = i2c_master_send(wacom_data->client, steps[i].command, 1);
+		if (res != 1)
+			return res < 0 ? res : -EIO;
+		if (steps[i].delay_ms)
+			msleep(steps[i].delay_ms);
+	}
+
+	return 0;
+}
+
+/* Tell the controller, while it scans, when a keyboard cover came or went */
+static int wacom_w9000_update_cover(struct wacom_w9000_data *wacom_data)
+{
+	bool cover;
+	int error;
+
+	if (!wacom_data->edev || wacom_data->mode != WACOM_W9000_SCAN)
+		return 0;
+
+	cover = extcon_get_state(wacom_data->edev, EXTCON_DOCK) > 0;
+	if (cover == wacom_data->cover)
+		return 0;
+
+	error = wacom_w9000_send_cover(wacom_data, cover);
+	if (error) {
+		dev_err(&wacom_data->client->dev,
+			"Failed to set the keyboard cover's compensation: %d\n", error);
+
+		/* It may have stopped scanning */
+		wacom_w9000_power_off(wacom_data);
+		msleep(RESET_OFF_MS);
+		error = wacom_w9000_power_on(wacom_data);
+		if (error)
+			return error;
+	} else {
+		/* A pen may have left while it didn't scan */
+		disable_irq(wacom_data->irq);
+		wacom_w9000_release_pen(wacom_data);
+		enable_irq(wacom_data->irq);
+	}
+
+	/* If it failed, not tried again before the next change */
+	wacom_data->cover = cover;
+
+	return 0;
+}
+
 /* Bring the controller to the mode it should be in */
 static int wacom_w9000_update(struct wacom_w9000_data *wacom_data, bool open)
 {
 	enum wacom_w9000_mode mode;
+	int error;
 
 	lockdep_assert_held(&wacom_data->input_dev->mutex);
 
@@ -383,7 +465,11 @@ static int wacom_w9000_update(struct wacom_w9000_data *wacom_data, bool open)
 	else
 		mode = WACOM_W9000_OFF;
 
-	return wacom_w9000_set_mode(wacom_data, mode);
+	error = wacom_w9000_set_mode(wacom_data, mode);
+	if (error)
+		return error;
+
+	return wacom_w9000_update_cover(wacom_data);
 }
 
 static void wacom_w9000_update_work(struct work_struct *work)
@@ -426,6 +512,17 @@ static const struct drm_panel_follower_funcs wacom_w9000_panel_follower_funcs = 
 	.panel_prepared = wacom_w9000_panel_prepared,
 	.panel_unpreparing = wacom_w9000_panel_unpreparing,
 };
+
+static int wacom_w9000_cover_notifier(struct notifier_block *nb, unsigned long state,
+				      void *data)
+{
+	struct wacom_w9000_data *wacom_data =
+		container_of(nb, struct wacom_w9000_data, edev_nb);
+
+	schedule_work(&wacom_data->update_work);
+
+	return NOTIFY_OK;
+}
 
 /* The tilt, in degrees, turned the way the coordinates are */
 static void wacom_w9000_report_tilt(struct wacom_w9000_data *wacom_data,
@@ -630,6 +727,13 @@ static int wacom_w9000_probe(struct i2c_client *client)
 					     "Failed to get pen-inserted gpio\n");
 	}
 
+	if (wacom_data->variant->has_cover && device_property_present(dev, "extcon")) {
+		wacom_data->edev = extcon_get_edev_by_phandle(dev, 0);
+		if (IS_ERR(wacom_data->edev))
+			return dev_err_probe(dev, PTR_ERR(wacom_data->edev),
+					     "Failed to get the extcon device\n");
+	}
+
 	error = regulator_enable(wacom_data->regulator);
 	if (error)
 		return dev_err_probe(dev, error, "Failed to enable regulators\n");
@@ -746,6 +850,14 @@ static int wacom_w9000_probe(struct i2c_client *client)
 			return dev_err_probe(dev, error, "Failed to follow the panel\n");
 	}
 
+	if (wacom_data->edev) {
+		wacom_data->edev_nb.notifier_call = wacom_w9000_cover_notifier;
+		error = devm_extcon_register_notifier(dev, wacom_data->edev, EXTCON_DOCK,
+						      &wacom_data->edev_nb);
+		if (error)
+			return dev_err_probe(dev, error, "Failed to follow the extcon device\n");
+	}
+
 	/* The pen's slot is watched whether the input device is open or not */
 	if (wacom_data->pen_inserted_gpio)
 		schedule_work(&wacom_data->update_work);
@@ -824,6 +936,7 @@ static const struct wacom_w9000_variant w9021 = {
 	.msg_typed	= true,
 	.has_tilt	= true,
 	.has_survey	= true,
+	.has_cover	= true,
 	.name = "Wacom W9021 Digitizer",
 };
 

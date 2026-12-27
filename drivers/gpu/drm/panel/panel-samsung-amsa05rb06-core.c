@@ -107,6 +107,10 @@
 #define ANA38401_ELVSS			0xd2
 #define ANA38401_ELVSS_OFFSET		0x70
 
+/* The white point measured in the factory: CIE x and y, in 1/10000 */
+#define ANA38401_COORD			0xd8
+#define ANA38401_COORD_OFFSET		0x7b
+
 /*
  * Samsung's init commands carry this placeholder gamma, which its driver
  * replaces right after with one from the panel's calibration (with the
@@ -157,14 +161,15 @@ static const u8 ana38401_gamma_nominal[ANA38401_GAMMA_LEN] = {
  * Samsung's default ("Vivid"): the panel's native wide gamut, which shows
  * sRGB content too saturated, and on this tablet the same as the DDI's
  * own state after reset. natural maps it to sRGB, but also moves the white
- * point to a warmer one, which Samsung's driver then corrects for each
- * panel from its measured colour coordinates (not done here), so it looks
- * tinted. natural_cool is natural's sRGB gamut with the panel's own white
- * point, as in auto; on the tablet it looks darker than auto rather than
- * less saturated. srgb, the default, is the default mode of the stock
- * display calibration instead (Qualcomm's QDCM, in the stock vendor
- * partition), which maps sRGB onto the panel's gamut without darkening the
- * primaries as much, and leaves white and the greys alone.
+ * point to a warmer one, so it looks tinted. natural_cool is natural's sRGB
+ * gamut with the panel's own white point, as in auto; on the tablet it looks
+ * darker than auto rather than less saturated. srgb, the default, is the
+ * default mode of the stock display calibration instead (Qualcomm's QDCM, in
+ * the stock vendor partition), which maps sRGB onto the panel's gamut without
+ * darkening the primaries as much, and leaves white and the greys alone.
+ *
+ * As in Samsung's driver, each mode's white is then corrected for this
+ * panel, from the white point measured in the factory (ana38401_white).
  *
  * The panel device's screen_mode attribute changes it at run time, as
  * userspace's colour modes do.
@@ -209,6 +214,8 @@ struct amsa05rb06 {
 	bool powered;
 	/* Still as the bootloader left it, until the first prepare */
 	bool from_bootloader;
+	/* The correction of white (ana38401_white), or -1 until it is known */
+	int white;
 	/* The colour mode: an ana38401_mdnie_modes index, or ..._OFF */
 	int screen_mode;
 	bool sunlight_boost;
@@ -449,6 +456,7 @@ static const struct ana38401_mdnie_mode {
 	const u8 *ctrl;
 	size_t ctrl_len;
 	bool panel_white;	/* keep the panel's white point (ff ff ff) */
+	bool warm_white;	/* Samsung's warmer white (ana38401_white[1]) */
 	const u8 *scr_override;	/* other SCR corners */
 } ana38401_mdnie_modes[] = {
 	{ "srgb",
@@ -461,16 +469,60 @@ static const struct ana38401_mdnie_mode {
 	ANA38401_MDNIE_MODE(auto),
 	{ "natural_cool",
 	  ana38401_mdnie_natural_1, sizeof(ana38401_mdnie_natural_1),
-	  ana38401_mdnie_natural_2, sizeof(ana38401_mdnie_natural_2), true },
-	ANA38401_MDNIE_MODE(natural),
-	ANA38401_MDNIE_MODE(standard),
-	ANA38401_MDNIE_MODE(dynamic),
+	  ana38401_mdnie_natural_2, sizeof(ana38401_mdnie_natural_2),
+	  .panel_white = true },
+	ANA38401_MDNIE_MODE(natural, .warm_white = true),
+	ANA38401_MDNIE_MODE(standard, .warm_white = true),
+	ANA38401_MDNIE_MODE(dynamic, .warm_white = true),
 	ANA38401_MDNIE_MODE(movie),
 #undef ANA38401_MDNIE_MODE
 };
 
 static_assert(ANA38401_MDNIE_SCR + ANA38401_MDNIE_SCR_LEN <=
 	      sizeof(ana38401_mdnie_natural_1));
+
+/*
+ * White as red, green and blue, for each of the nine areas that Samsung's
+ * driver divides the panels' white points into (its coordinate_data_1 and
+ * _2): for the modes with the panel's white, and for those with a warmer one.
+ */
+static const u8 ana38401_white[2][9][3] = {
+	{
+		{ 0xff, 0xfb, 0xfb }, { 0xff, 0xfc, 0xff }, { 0xfb, 0xf9, 0xff },
+		{ 0xff, 0xfe, 0xfc }, { 0xff, 0xff, 0xff }, { 0xfb, 0xfc, 0xff },
+		{ 0xfd, 0xff, 0xfa }, { 0xfc, 0xff, 0xfc }, { 0xfb, 0xff, 0xff },
+	}, {
+		{ 0xff, 0xf4, 0xec }, { 0xff, 0xf5, 0xef }, { 0xff, 0xf6, 0xf2 },
+		{ 0xff, 0xf6, 0xed }, { 0xff, 0xf7, 0xef }, { 0xff, 0xf8, 0xf2 },
+		{ 0xff, 0xf9, 0xed }, { 0xff, 0xf9, 0xef }, { 0xff, 0xfa, 0xf2 },
+	},
+};
+
+/*
+ * The area of a white point. Two lines along the locus of white light divide
+ * the points by their tint (green, neutral, magenta), and two across it by
+ * their temperature (cool, neutral, warm); the rounding is Samsung's.
+ */
+static int ana38401_white_area(int x, int y)
+{
+	int tint, temperature;
+
+	if (y - 353 * x / 326 + 30 > 0)
+		tint = 0;
+	else if (y - 20 * x / 19 - 14 < 0)
+		tint = 2;
+	else
+		tint = 1;
+
+	if (y + 185 * x / 42 - 16412 > 0)
+		temperature = 2;
+	else if (y + 337 * x / 106 - 12601 < 0)
+		temperature = 0;
+	else
+		temperature = 1;
+
+	return 3 * tint + temperature;
+}
 
 /* A colour mode by name: an ana38401_mdnie_modes index, ..._OFF, or -EINVAL */
 static int amsa05rb06_find_screen_mode(const char *name)
@@ -507,6 +559,10 @@ static void amsa05rb06_set_screen_mode(struct amsa05rb06 *ctx,
 	if (mode->panel_white)
 		for (i = 0; i < 3; i++)
 			scr[ANA38401_MDNIE_WHITE + 2 * i] = 0xff;
+	if (ctx->white >= 0)
+		for (i = 0; i < 3; i++)
+			scr[ANA38401_MDNIE_WHITE + 2 * i] =
+				ana38401_white[mode->warm_white][ctx->white][i];
 
 	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, sel_scr, sizeof(sel_scr));
 	mipi_dsi_dcs_write_buffer_multi(dsi_ctx, scr,
@@ -695,6 +751,30 @@ static int amsa05rb06_read_hbm(struct amsa05rb06 *ctx, const u8 *mtp)
 	return 0;
 }
 
+/* The panel's white point, and with it the correction of white */
+static int amsa05rb06_read_white(struct amsa05rb06 *ctx)
+{
+	struct mipi_dsi_device *dsi = ctx->dsi[0];
+	__be16 coord[2];
+	int x, y, ret;
+
+	ret = ana38401_read(dsi, ANA38401_COORD, ANA38401_COORD_OFFSET,
+			    (u8 *)coord, sizeof(coord));
+	if (ret)
+		return ret;
+
+	x = be16_to_cpu(coord[0]);
+	y = be16_to_cpu(coord[1]);
+	/* Not measured, or not white: leave it alone */
+	if (!in_range(x, 2500, 1000) || !in_range(y, 2500, 1000))
+		return -ENODATA;
+
+	ctx->white = ana38401_white_area(x, y);
+	dev_dbg(&dsi->dev, "white point %d, %d: area %d\n", x, y, ctx->white);
+
+	return 0;
+}
+
 /*
  * By its name in Samsung's tables, this setting turns on the sync signals
  * that the DDI gives the touchscreen controller. It is the first command
@@ -770,6 +850,12 @@ static void amsa05rb06_calib_work(struct work_struct *work)
 		if (ret)
 			dev_warn(&dsi->dev, "no high brightness mode: %d\n", ret);
 	}
+
+	ret = amsa05rb06_read_white(ctx);
+	if (ret)
+		dev_warn(&dsi->dev, "white isn't corrected: %d\n", ret);
+	else
+		amsa05rb06_set_screen_mode(ctx, &dsi_ctx);
 
 	amsa05rb06_set_brightness(ctx, &dsi_ctx, amsa05rb06_level_now(ctx));
 }
@@ -1145,6 +1231,7 @@ static int amsa05rb06_probe(struct mipi_dsi_device *dsi)
 		return ret;
 	memcpy(ctx->gamma, ana38401_gamma_nominal, ANA38401_GAMMA_LEN);
 
+	ctx->white = -1;
 	ctx->screen_mode = amsa05rb06_find_screen_mode(screen_mode ?: "");
 	if (ctx->screen_mode == -EINVAL) {
 		dev_warn(dev, "unknown screen_mode %s, using %s\n", screen_mode,

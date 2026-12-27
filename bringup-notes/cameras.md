@@ -115,3 +115,13 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   200 ms for the sensor to finish it. Builds; not run on the tablet yet.
 
 - 2026-12-27 `47a52e88c` **media: i2c: s5k4ha: Refuse to change the format while streaming**
+
+- 2026-12-27 `fc218058f` **media: i2c: s5k4ha: Use stock's exposure margin for the S5K4HA**
+
+- 2026-12-27 `0e770cded` **media: i2c: s5k3m5: Keep the exposure 28 lines below the frame length**
+
+- 2026-12-27 `64d51fb72` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the cameras' EEPROMs**
+  With each module's factory calibration. The README has what stock's camera
+  data says is in them. Builds; not read on the tablet yet.
+
+- 2026-12-27 `4e38c950b` **ANDROID: gts6lwifi: config: Enable the AT24 EEPROM driver**

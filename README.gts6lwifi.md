@@ -769,11 +769,20 @@ linked to the sensor's: its `focus_absolute` control sets the lens position,
 from 0 (at rest) to 1023, and it powers down 1 s after its last user closes
 it. The AOSP tree's libcamera focuses with it.
 
-Not yet: the camera modules' EEPROMs, with each module's calibration. Stock's
-device tree has them, with 16-bit word addresses, at 0x58 on CCI1 bus 1 (rear
-wide; it needs GPIOs 22 and 54 for its supplies), at 0x50 on the same bus
-(rear ultra wide) and at 0x51 on the I2C bus of QUPv3 SE9 (front). What is in
-them is only in stock's camera libraries.
+Each camera module has an EEPROM with its factory calibration, which the AT24
+driver exposes read-only, to root, in `/sys/bus/nvmem/devices/`: `cam-rear`
+(0x58 on CCI1 bus 1; it needs GPIOs 22 and 54 for its supplies), `cam-uw`
+(0x50 on the same bus) and `cam-front` (0x51 on the I2C bus of QUPv3 SE9).
+Nothing uses them yet. Stock's camera data (`com.samsung.sensormodule.*.bin`)
+describes what is in them, in little endian; not checked against a real one:
+
+| Calibration | Rear wide | Rear ultra wide | Front |
+|---|---|---|---|
+| Size read by stock | 0x1e00 | 0xb00 | 0xa00 |
+| Lens position, macro and infinity | 0x10c, 0x110 | - | - |
+| White balance (R/G, B/G, Gr/Gb) | 0x900, 0x904, 0x908 | 0x4, 0x6, 0x8 | not decoded |
+| Lens shading, 17x13 (R, Gr, Gb, B) | 0x30c, 0x4c6, 0x680, 0x83a | 0x20c, 0x3c6, 0x580, 0x73a | 0x20c, 0x3c6, 0x580, 0x73a |
+| Phase detection | 0xb00 | - | - |
 
 There is no flash LED: the tablet has none. The PM8150L and the SM5705 can
 both drive one, but nothing in stock's device tree uses either for a camera

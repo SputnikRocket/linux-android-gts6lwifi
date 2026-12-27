@@ -260,3 +260,95 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   the keyboard cover's resistor on the ID pin, the MUIC doesn't set the device
   type, so the driver gave up after the first try. Go by the charger type that
   BC1.2's detection found then, as Samsung's driver does.
+
+- 2026-12-27 `c6e251e81` **power: supply: sm5705_charger: Keep the temperature region across changes**
+  The driver charges a hot or cold battery again only once its temperature has
+  come back past the limit by some degrees. It forgot which region the battery
+  was in whenever something else changed the charging: a cooling level, the float
+  voltage, the charge behaviour or the port's current. Cooling levels change
+  just when the tablet is hot, so a battery stopped above 50 degrees could charge
+  again at 49, not at 45 as on stock.
+  Keep the region for as long as the charger is plugged in.
+
+- 2026-12-27 `be84a5b2f` **power: supply: sm5705_charger: Set up the end of the charge**
+  The current at which the charge ends, how long the charger goes on from there,
+  and whether it then stops at all stayed as the bootloader left them. A charger
+  that doesn't stop holds a full battery at its float voltage for as long as it
+  is plugged in, which ages it.
+  Take the battery's charge termination current, and stop the charge 45 minutes
+  after the current has fallen to it, as Samsung's driver sets the charger up.
+
+- 2026-12-27 `8fbdd6ce1` **dt-bindings: power: supply: sm5705-charger: Add the fuel gauge**
+  Once the battery is charged, the charger stops, and Samsung's driver starts it
+  again when the battery's voltage has fallen. The charger doesn't measure that
+  voltage: the PMIC's fuel gauge does, at an I2C address of its own. Point to it.
+  Also mention the battery's charge termination current, which the driver uses.
+
+- 2026-12-27 `f7083df64` **power: supply: sm5705_charger: Charge a charged battery again**
+  Now that the charger stops at the end of the charge, a tablet that stays
+  plugged in runs down whatever it draws beyond what the port gives, with nothing
+  to charge it again. As Samsung's driver does, toggle the charge enable pin once
+  the battery's voltage has fallen 70 mV below the float voltage, or 150 mV past
+  the battery's alert temperatures. The voltage is the fuel gauge's.
+  Also tell userspace when the charge ends or starts again, rather than leaving
+  it to find out.
+
+- 2026-12-27 `21544f62f` **power: supply: sm5705_charger: Charge to a lower voltage near freezing**
+  At 5 degrees or less, Samsung's driver charges the battery to 4.15 V only,
+  until it is at 10 degrees again: charged to its full voltage in the cold,
+  lithium can plate the battery's anode. The driver only had the lower current
+  for below 15 degrees. The battery's device tree properties have one cool
+  region, so take Samsung's limits for the second one.
+
+- 2026-12-27 `edc3185bf` **power: supply: sm5705_charger: Switch slower while not charging**
+  Samsung's driver has the charger's converter switch at 3 MHz while it charges
+  the battery, and at 1.5 MHz while it only powers the system, where it loses
+  less. Do the same, and go back to 3 MHz before the converter powers the USB
+  port.
+
+- 2026-12-27 `7c5b02f75` **power: supply: sm5705-fuel-gauge: Wake for a low battery voltage**
+  The gauge can raise an interrupt when the battery's voltage falls too low,
+  which the driver didn't use, so a suspended tablet whose battery ran out could
+  lose power before it woke to shut down. Set the alarm to 3.0 V, as Samsung's
+  driver does, and wake the system for it.
+  In deep cold, the voltage collapses while the state of charge is still above 0,
+  and Android shuts down only at 0. Report the battery as empty then, as
+  Samsung's driver does: below -10 degrees, from the alarm until the voltage is
+  above 3.4 V.
+
+- 2026-12-27 `fdefdc440` **dt-bindings: power: supply: sm5705-fuel-gauge: Add the battery's model**
+  The gauge computes the state of charge from a model of the battery, and loses
+  the model with its power: when the battery is disconnected, or its protection
+  cuts it off. Describe the model, to load it again.
+  Also correct the example's interrupt: the line can stay low while the battery
+  is low, so it is its falling edge that counts.
+
+- 2026-12-27 `9431e87be` **power: supply: sm5705-fuel-gauge: Load a missing battery model**
+  The driver relied on the model of the battery that the bootloader or stock's
+  kernel had loaded into the gauge. Once the battery had been disconnected, or
+  its protection had cut it off after a deep discharge, the state of charge
+  would stay unknown until stock was booted again.
+  Load the model from the device tree then, in the order of Samsung's driver. A
+  gauge that has a model isn't touched. The state of charge starts from the
+  voltage samples that the gauge took as it got power.
+
+- 2026-12-27 `845bebed3` **power: supply: sm5705-fuel-gauge: Correct when a full battery isn't any more**
+  Samsung's device tree has a state of charge to charge again at (98%), but
+  selects the battery's voltage for it (recharge_condition_type), which the
+  charger's driver does now. By the battery's model it is reached at about
+  100%, so 98% is still a good point to stop reporting the battery as full.
+  Say so.
+
+- 2026-12-27 `c0aecf94f` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Describe the end of a charge**
+  The charger is to end a charge at Samsung's 300 mA, and takes the battery's
+  voltage from the fuel gauge to tell when to charge again.
+
+- 2026-12-27 `e2a6165bf` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Take the fuel gauge's falling edge**
+  The gauge can hold its alert low while the battery is low. As a level, which
+  the driver has no way to clear, it would interrupt without end. Samsung's
+  driver takes the falling edge.
+
+- 2026-12-27 `7ea92041f` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the battery's model**
+  For the fuel gauge to load after the battery was disconnected or cut off by
+  its protection. The values are those of Samsung's device tree, with the last
+  charge as Samsung's driver computes it (0.1% above the full one).

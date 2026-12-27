@@ -488,16 +488,18 @@ its fuel gauge at an address of its own on another bus (0x71 on QUP SE11,
 alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
 
 * The fuel gauge computes the state of charge from a model of the battery,
-  which it keeps while the battery powers it; stock loads it. The driver
-  only reads, so with no model loaded (bit 4 of register 0x10 clear) the
-  state of charge is unknown. Voltage, open-circuit voltage and current
-  come from registers 0x07, 0x06 and 0x08 (fixed point with 11 fractional
+  which it keeps while the battery powers it. When it is missing (bit 4
+  of register 0x10 clear), after the battery was disconnected or cut off by
+  its protection, the driver loads Samsung's from the device tree. Voltage,
+  open-circuit voltage and current come from registers 0x07, 0x06 and 0x08 (fixed point with 11 fractional
   bits), the state of charge from 0x05 (8.8 percent). The charge left is
   the state of charge of the design capacity. The charging state comes
   from the USB port's supply: charging while plugged in, as stock reports
   it, even on a PC's port that gives less than the tablet draws; full once
-  charged full while plugged in, until unplugged or below stock's 98%
-  recharge level.
+  charged full while plugged in, until unplugged or below 98%.
+* The gauge's alert wakes the system when the battery falls to 3.0 V, as
+  stock. Below -10 degrees, the battery then counts as empty, so that
+  Android shuts down before the voltage collapses.
 * The battery's temperature is a thermistor on the PMIC's ADC (stock's
   `temp_table_adc`). Against the battery's `operating-range-celsius`
   (stock's 0 and 50 degrees) and `alert-celsius` (15 and 41 degrees), it
@@ -512,10 +514,14 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
   `constant-charge-current-max-microamp`, with input voltage regulation
   (AICL at 4.5 V) on, as stock. It follows the battery's temperature as
   stock's battery driver does: no charging outside 0 to 50 degrees (the
-  charge enable pin, GPIO 143, active low); 1200 mA below 15 degrees;
-  1800 mA to 4.15 V above 41 degrees; otherwise 2100 mA to 4.35 V, with
-  stock's hysteresis. It checks every 30 seconds while plugged in, with an
+  charge enable pin, GPIO 143, active low); 1200 mA below 15 degrees,
+  to 4.15 V only below 5 degrees; 1800 mA to 4.15 V above 41 degrees;
+  otherwise 2100 mA to 4.35 V, with stock's hysteresis. It checks every 30 seconds while plugged in, with an
   alarm that wakes the system from suspend for it.
+* Once the current has fallen to stock's 300 mA, the charger goes on for
+  stock's 45 minutes, then stops. It charges again once the battery is 70 mV below the float
+  voltage (150 mV where the temperature limits it), as stock, which goes by
+  the voltage and not by the 98% that its device tree also has.
 * Fast charging: the MUIC runs Samsung's Adaptive Fast Charging and Quick
   Charge 2.0 handshakes with a wall charger that offers them (with the
   Type-C controller's default Rp, as stock), for 9 V at 1.65 A, and the
@@ -531,8 +537,11 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
 * Userspace can hold the charging off while the port powers the system
   (`charge_behaviour` `inhibit-charge`), for a charge limit, and lower the
   float voltage (`constant_charge_voltage`), for an ageing battery.
-* Still to do: an SM5705 MFD driver with its haptics; loading the battery
-  model when it is missing.
+* Not as stock: the driver doesn't do Samsung's running corrections of the
+  gauge (for the temperature, a low voltage and the cell's age), or its
+  charge timer (the charger's own runs), and doesn't handle a charging dock
+  on the pogo pins (stock: 1500 mA).
+* Still to do: an SM5705 MFD driver with its haptics.
 
 ### Speakers and microphones
 

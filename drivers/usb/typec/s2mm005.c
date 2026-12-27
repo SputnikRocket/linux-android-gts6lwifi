@@ -72,6 +72,7 @@
 #define S2MM005_LP_WATER		BIT(3)
 #define S2MM005_LP_DRY			BIT(5)
 #define S2MM005_LP_CABLE_ONLY		BIT(8)
+#define S2MM005_LP_SBU_CHECKED		BIT(9)
 /* Messages received: message header, VDM header, VDOs */
 #define S2MM005_REG_RX_DIS_ID		0x0520
 #define S2MM005_REG_RX_DIS_SVID		0x0540
@@ -103,6 +104,9 @@
 #define S2MM005_CC_STATE_VCONN		4
 #define S2MM005_FUNC_IS_DFP		BIT(26)
 #define S2MM005_FUNC_RP_LEVEL		GENMASK(28, 27)
+/* The cable shorts VBUS to CC, or to SBU */
+#define S2MM005_FUNC_VBUS_CC_SHORT	BIT(29)
+#define S2MM005_FUNC_VBUS_SBU_SHORT	BIT(30)
 #define S2MM005_FUNC_RESET		BIT(31)
 
 /* The PD policy engine's states the driver acts on */
@@ -212,6 +216,8 @@ struct s2mm005 {
 	u32 func_state;
 	/* Moisture in the connector: nothing is attached until it is dry */
 	bool wet;
+	/* As a sink, the cable: POWER_SUPPLY_HEALTH_x */
+	int health;
 	bool attached;
 	bool vbus_on;
 	/* A role swap since the attach: the roles are the chip's, from now */
@@ -613,6 +619,10 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 		s->pd_mv, s->pd_ma);
 
 	if (s->pdo_asked)
+		return;
+
+	/* Not over a cable that has VBUS where it doesn't belong */
+	if (s->health == POWER_SUPPLY_HEALTH_UNSPEC_FAILURE)
 		return;
 
 	best = pos;
@@ -1131,6 +1141,34 @@ static void s2mm005_update_moisture(struct s2mm005 *s, u32 lp_state)
 	power_supply_changed(s->psy);
 }
 
+/*
+ * Whether the cable takes more than 5 V. Unknown until the chip has checked
+ * it for shorts, and for one that lacks its Rp, as stock has it.
+ */
+static void s2mm005_update_health(struct s2mm005 *s, u32 lp_state)
+{
+	int health;
+
+	if (s->wet || s->func_state & (S2MM005_FUNC_VBUS_CC_SHORT |
+				       S2MM005_FUNC_VBUS_SBU_SHORT))
+		health = POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+	else if (lp_state & S2MM005_LP_SBU_CHECKED &&
+		 FIELD_GET(S2MM005_FUNC_RP_LEVEL, s->func_state))
+		health = POWER_SUPPLY_HEALTH_GOOD;
+	else
+		health = POWER_SUPPLY_HEALTH_UNKNOWN;
+
+	if (health == s->health)
+		return;
+
+	if (health == POWER_SUPPLY_HEALTH_UNSPEC_FAILURE && !s->wet)
+		dev_warn(s->dev, "the cable shorts VBUS to %s\n",
+			 s->func_state & S2MM005_FUNC_VBUS_CC_SHORT ?
+			 "CC" : "SBU");
+	WRITE_ONCE(s->health, health);
+	power_supply_changed(s->psy);
+}
+
 static void s2mm005_update(struct s2mm005 *s)
 {
 	u32 status[S2MM005_STATUS_WORDS] = {};
@@ -1157,6 +1195,7 @@ static void s2mm005_update(struct s2mm005 *s)
 	pd_state = FIELD_GET(S2MM005_FUNC_PD_STATE, s->func_state);
 
 	s2mm005_update_moisture(s, lp_state);
+	s2mm005_update_health(s, lp_state);
 	if (s->wet) {
 		if (s->attached && pd_state == S2MM005_PD_DETACHED)
 			s2mm005_detach(s);
@@ -1331,7 +1370,8 @@ static const struct typec_operations s2mm005_typec_ops = {
 
 /*
  * The port as a power supply: online while a sink, at the source's Rp
- * current, or the contract's voltage and current
+ * current, or the contract's voltage and current; good if the cable takes
+ * more than 5 V
  */
 static int s2mm005_psy_get_property(struct power_supply *psy,
 				    enum power_supply_property psp,
@@ -1376,6 +1416,9 @@ static int s2mm005_psy_get_property(struct power_supply *psy,
 		else
 			val->intval = 5000000;
 		break;
+	case POWER_SUPPLY_PROP_HEALTH:
+		val->intval = READ_ONCE(s->health);
+		break;
 	default:
 		return -EINVAL;
 	}
@@ -1388,6 +1431,7 @@ static const enum power_supply_property s2mm005_psy_props[] = {
 	POWER_SUPPLY_PROP_USB_TYPE,
 	POWER_SUPPLY_PROP_CURRENT_MAX,
 	POWER_SUPPLY_PROP_VOLTAGE_MAX,
+	POWER_SUPPLY_PROP_HEALTH,
 };
 
 static ssize_t moisture_detected_show(struct device *dev,

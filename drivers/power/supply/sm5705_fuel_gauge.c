@@ -107,7 +107,10 @@
 /* Below this, either way, the battery is neither charging nor discharging */
 #define SM5705_FG_IDLE_CURRENT_UA	10000
 
-/* Stock's charger charges again below this (battery,recharge_condition_soc) */
+/*
+ * Below this, the battery isn't full any more: the charger charges it again
+ * at a voltage, which by the battery's model it has at about 100%
+ */
 #define SM5705_FG_RECHARGE_PERCENT	98
 
 /*

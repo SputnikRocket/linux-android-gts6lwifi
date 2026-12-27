@@ -217,3 +217,18 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   sleeps, rather than waking it for each. Not with management frame
   protection: mac80211 needs the key for these frames, which comes with the
   group key. To be tested.
+
+- 2026-12-27 `cbf12ea13` **wifi: ath10k: have the firmware keep the connection alive in WoWLAN**
+  A null frame after 30 idle seconds while the tablet sleeps, when mac80211
+  can't send its own: an access point that drops idle stations would drop the
+  tablet. Stock's driver sets the same interval. To be tested.
+
+- 2026-12-27 `7e50659d3` **wifi: ath10k: listen to every third DTIM beacon in WoWLAN**
+  As stock's settings have it (`gEnableModulatedDTIM=3`), at least once a
+  second, unless the firmware says that it chooses the interval itself. To be
+  tested.
+
+- 2026-12-27 `f4b6b21a8` **ANDROID: gts6lwifi: ath10k: Take the MAC address from user space**
+  `ath10k_core`'s `mac_address` parameter, for the factory's address, which is
+  in a file. Read as the WLAN firmware first starts, so the AOSP build sets it
+  before it starts the modem.

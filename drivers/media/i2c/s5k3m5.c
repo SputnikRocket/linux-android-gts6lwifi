@@ -14,13 +14,17 @@
 #include <media/v4l2-device.h>
 #include <media/v4l2-fwnode.h>
 
-#define S5K3M5_LINK_FREQ_602P5MHZ	(602500ULL * HZ_PER_KHZ)
-#define S5K3M5_MCLK_FREQ_24MHZ		(24 * HZ_PER_MHZ)
+#define S5K3M5_LINK_FREQ_691P2MHZ	(691200ULL * HZ_PER_KHZ)
+#define S5K3M5_PIXEL_RATE		(483200ULL * HZ_PER_KHZ)
+#define S5K3M5_MCLK_FREQ_19P2MHZ	(19200 * HZ_PER_KHZ)
 #define S5K3M5_DATA_LANES		4
 
 /* Register map is similar to MIPI CCS compliant camera sensors */
 #define S5K3M5_REG_CHIP_ID		CCI_REG16(0x0000)
 #define S5K3M5_CHIP_ID			0x30d5
+
+/* Counts the frames since streaming started, 0xff before the first one */
+#define S5K3M5_REG_FRAME_COUNT		CCI_REG8(0x0005)
 
 /* Both streaming and flipping settings are controlled at the same time */
 #define S5K3M5_REG_CTRL_MODE		CCI_REG16(0x0100)
@@ -60,7 +64,7 @@
 #define to_s5k3m5(_sd)			container_of(_sd, struct s5k3m5, sd)
 
 static const s64 s5k3m5_link_freq_menu[] = {
-	S5K3M5_LINK_FREQ_602P5MHZ,
+	S5K3M5_LINK_FREQ_691P2MHZ,
 };
 
 /* List of supported formats to cover horizontal and vertical flip controls */
@@ -94,10 +98,10 @@ static const char * const s5k3m5_test_pattern_menu[] = {
 };
 
 static const char * const s5k3m5_supply_names[] = {
-	"afvdd",	/* Autofocus power */
+	"vddio",	/* Digital I/O power */
 	"vdda",		/* Analog power */
 	"vddd",		/* Digital core power */
-	"vddio",	/* Digital I/O power */
+	"afvdd",	/* Autofocus power */
 };
 
 #define S5K3M5_NUM_SUPPLIES	ARRAY_SIZE(s5k3m5_supply_names)
@@ -580,7 +584,7 @@ static const struct cci_reg_sequence s5k3m5_4208x3120_30fps_mode[] = {
 	{ S5K3M5_REG_Y_ADDR_END,    0x0c37 },
 	{ S5K3M5_REG_X_OUTPUT_SIZE, 0x1070 },
 	{ S5K3M5_REG_Y_OUTPUT_SIZE, 0x0c30 },
-	{ S5K3M5_REG_VTS, 0x0cf2 },
+	{ S5K3M5_REG_VTS, 0x0cfa },
 	{ S5K3M5_REG_HTS, 0x12f0 },
 
 	{ CCI_REG16(0x0900), 0x0011 },
@@ -593,18 +597,18 @@ static const struct cci_reg_sequence s5k3m5_4208x3120_30fps_mode[] = {
 	{ CCI_REG16(0x0350), 0x0008 },
 	{ CCI_REG16(0x0352), 0x0000 },
 
-	/* Clock settings */
-	{ CCI_REG16(0x0136), 0x1800 },
+	/* Clock settings, for an MCLK of 19.2 MHz */
+	{ CCI_REG16(0x0136), 0x1333 },
 	{ CCI_REG16(0x013e), 0x0000 },
 	{ CCI_REG16(0x0300), 0x0008 },
 	{ CCI_REG16(0x0302), 0x0001 },
 	{ CCI_REG16(0x0304), 0x0006 },
-	{ CCI_REG16(0x0306), 0x00f1 },
+	{ CCI_REG16(0x0306), 0x012e },
 	{ CCI_REG16(0x0308), 0x0008 },
 	{ CCI_REG16(0x030a), 0x0001 },
 	{ CCI_REG16(0x030c), 0x0000 },
-	{ CCI_REG16(0x030e), 0x0003 },
-	{ CCI_REG16(0x0310), 0x005a },
+	{ CCI_REG16(0x030e), 0x0002 },
+	{ CCI_REG16(0x0310), 0x0048 },
 	{ CCI_REG16(0x0312), 0x0000 },
 
 	{ CCI_REG16(0x0b06), 0x0101 },
@@ -642,7 +646,7 @@ static const struct cci_reg_sequence s5k3m5_2104x1184_60fps_mode[] = {
 	{ S5K3M5_REG_Y_ADDR_END,    0x0abf },
 	{ S5K3M5_REG_X_OUTPUT_SIZE, 0x0838 },
 	{ S5K3M5_REG_Y_OUTPUT_SIZE, 0x04a0 },
-	{ S5K3M5_REG_VTS, 0x0658 },
+	{ S5K3M5_REG_VTS, 0x0662 },
 	{ S5K3M5_REG_HTS, 0x1340 },
 
 	{ CCI_REG16(0x0900), 0x0112 },
@@ -655,19 +659,19 @@ static const struct cci_reg_sequence s5k3m5_2104x1184_60fps_mode[] = {
 	{ CCI_REG16(0x0350), 0x0004 },
 	{ CCI_REG16(0x0352), 0x0000 },
 
-	/* Clock settings */
-	{ CCI_REG16(0x0136), 0x1800 },
+	/* Clock settings, for an MCLK of 19.2 MHz */
+	{ CCI_REG16(0x0136), 0x1333 },
 	{ CCI_REG16(0x013e), 0x0000 },
 	{ CCI_REG16(0x0300), 0x0008 },
 	{ CCI_REG16(0x0302), 0x0001 },
 	{ CCI_REG16(0x0304), 0x0006 },
-	{ CCI_REG16(0x0306), 0x00f1 },
+	{ CCI_REG16(0x0306), 0x012e },
 	{ CCI_REG16(0x0308), 0x0008 },
 	{ CCI_REG16(0x030a), 0x0001 },
 	{ CCI_REG16(0x030c), 0x0000 },
-	{ CCI_REG16(0x030e), 0x0003 },
-	{ CCI_REG16(0x0310), 0x0063 },
-	{ CCI_REG16(0x0312), 0x0001 },
+	{ CCI_REG16(0x030e), 0x0002 },
+	{ CCI_REG16(0x0310), 0x0048 },
+	{ CCI_REG16(0x0312), 0x0000 },
 
 	{ CCI_REG16(0x0b06), 0x0101 },
 	{ CCI_REG16(0x6028), 0x2000 },
@@ -700,7 +704,7 @@ static const struct s5k3m5_mode s5k3m5_supported_modes[] = {
 		.width = 4208,
 		.height = 3120,
 		.hts = 4848,
-		.vts = 3314,
+		.vts = 3322,
 		.exposure = 256,
 		.crop = {
 			.left = 0,
@@ -717,7 +721,7 @@ static const struct s5k3m5_mode s5k3m5_supported_modes[] = {
 		.width = 2104,
 		.height = 1184,
 		.hts = 4928,
-		.vts = 1624,
+		.vts = 1634,
 		.exposure = 256,
 		/* Rows 384 to 2751, binned 2x2: 376 rows below the full mode's */
 		.crop = {
@@ -793,16 +797,11 @@ static const struct v4l2_ctrl_ops s5k3m5_ctrl_ops = {
 	.s_ctrl = s5k3m5_set_ctrl,
 };
 
-static inline u64 s5k3m5_freq_to_pixel_rate(const u64 freq)
-{
-	return div_u64(freq * 2 * S5K3M5_DATA_LANES, 10);
-}
-
 static int s5k3m5_init_controls(struct s5k3m5 *s5k3m5)
 {
 	struct v4l2_ctrl_handler *ctrl_hdlr = &s5k3m5->ctrl_handler;
 	const struct s5k3m5_mode *mode = s5k3m5->mode;
-	s64 pixel_rate, hblank, vblank, exposure_max;
+	s64 hblank, vblank, exposure_max;
 	struct v4l2_fwnode_device_properties props;
 	int ret;
 
@@ -815,10 +814,10 @@ static int s5k3m5_init_controls(struct s5k3m5 *s5k3m5)
 	if (s5k3m5->link_freq)
 		s5k3m5->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
-	pixel_rate = s5k3m5_freq_to_pixel_rate(s5k3m5_link_freq_menu[0]);
 	s5k3m5->pixel_rate = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3m5_ctrl_ops,
 					       V4L2_CID_PIXEL_RATE,
-					       0, pixel_rate, 1, pixel_rate);
+					       0, S5K3M5_PIXEL_RATE, 1,
+					       S5K3M5_PIXEL_RATE);
 
 	hblank = mode->hts - mode->width;
 	s5k3m5->hblank = v4l2_ctrl_new_std(ctrl_hdlr, &s5k3m5_ctrl_ops,
@@ -941,7 +940,12 @@ static int s5k3m5_disable_streams(struct v4l2_subdev *sd,
 				  u64 streams_mask)
 {
 	struct s5k3m5 *s5k3m5 = to_s5k3m5(sd);
+	u64 frame;
 	int ret;
+
+	ret = cci_read(s5k3m5->regmap, S5K3M5_REG_FRAME_COUNT, &frame, NULL);
+	if (!ret)
+		dev_dbg(s5k3m5->dev, "stopping at frame 0x%02llx\n", frame);
 
 	ret = cci_write(s5k3m5->regmap, S5K3M5_REG_CTRL_MODE, 0, NULL);
 	if (ret)
@@ -1196,23 +1200,33 @@ static int s5k3m5_power_on(struct device *dev)
 {
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct s5k3m5 *s5k3m5 = to_s5k3m5(sd);
+	unsigned int i;
 	int ret;
 
-	ret = regulator_bulk_enable(S5K3M5_NUM_SUPPLIES, s5k3m5->supplies);
-	if (ret)
-		return ret;
+	for (i = 0; i < S5K3M5_NUM_SUPPLIES; i++) {
+		ret = regulator_enable(s5k3m5->supplies[i].consumer);
+		if (ret)
+			goto disable_regulators;
+		usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
+	}
+
+	/* The sensor leaves reset before its clock starts, as in stock */
+	gpiod_set_value_cansleep(s5k3m5->reset_gpio, 0);
+	usleep_range(USEC_PER_MSEC, 2 * USEC_PER_MSEC);
 
 	ret = clk_prepare_enable(s5k3m5->mclk);
 	if (ret)
-		goto disable_regulators;
+		goto assert_reset;
 
-	gpiod_set_value_cansleep(s5k3m5->reset_gpio, 0);
 	usleep_range(10 * USEC_PER_MSEC, 15 * USEC_PER_MSEC);
 
 	return 0;
 
+assert_reset:
+	gpiod_set_value_cansleep(s5k3m5->reset_gpio, 1);
 disable_regulators:
-	regulator_bulk_disable(S5K3M5_NUM_SUPPLIES, s5k3m5->supplies);
+	while (i--)
+		regulator_disable(s5k3m5->supplies[i].consumer);
 
 	return ret;
 }
@@ -1222,9 +1236,9 @@ static int s5k3m5_power_off(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct s5k3m5 *s5k3m5 = to_s5k3m5(sd);
 
-	gpiod_set_value_cansleep(s5k3m5->reset_gpio, 1);
-
 	clk_disable_unprepare(s5k3m5->mclk);
+
+	gpiod_set_value_cansleep(s5k3m5->reset_gpio, 1);
 
 	regulator_bulk_disable(S5K3M5_NUM_SUPPLIES, s5k3m5->supplies);
 
@@ -1256,7 +1270,7 @@ static int s5k3m5_probe(struct i2c_client *client)
 				     "failed to get MCLK clock\n");
 
 	freq = clk_get_rate(s5k3m5->mclk);
-	if (freq != S5K3M5_MCLK_FREQ_24MHZ)
+	if (freq != S5K3M5_MCLK_FREQ_19P2MHZ)
 		return dev_err_probe(s5k3m5->dev, -EINVAL,
 				     "MCLK clock frequency %lu is not supported\n",
 				     freq);

@@ -125,3 +125,17 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   data says is in them. Builds; not read on the tablet yet.
 
 - 2026-12-27 `4e38c950b` **ANDROID: gts6lwifi: config: Enable the AT24 EEPROM driver**
+
+- 2026-12-27 `e8811e073` **media: i2c: s5k3m5: Run the sensor from stock's 19.2 MHz clock**
+  With mainline's settings, for 24 MHz, the camera gave no picture at all on
+  the tablet. Builds; not run on the tablet yet, as the four below.
+
+- 2026-12-27 `5b979a868` **media: i2c: s5k3m5: Power the sensor up in stock's order**
+
+- 2026-12-27 `dd42cba1c` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Use stock's clocks for the cameras**
+
+- 2026-12-27 `e25f3b997` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Wait for the cameras' I/O supply**
+  Each EEPROM's first read timed out.
+
+- 2026-12-27 `fb759c871` **media: i2c: s5k3m5: Log the sensor's frame count when stopping**
+  To see it: `echo 'module s5k3m5 +p' > /proc/dynamic_debug/control`.

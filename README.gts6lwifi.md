@@ -25,7 +25,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again. Its charger mode, palms told from fingers, and starting it again after an error are to be tested | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), without hangs or page faults | [GPU](bringup-notes/gpu.md) |
 | Video encoder and decoder: Venus (IRIS1) | H.264, HEVC, VP8 and VP9 play, with seeking, and screen recording works. To be tested: 10-bit HEVC and VP9 | [video codecs](bringup-notes/video-codecs.md) |
-| Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; the AOSP tree's camera HAL uses them, not tested on the tablet yet | [cameras](bringup-notes/cameras.md) |
+| Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; the front and ultra wide cameras give pictures; the rear one didn't, and its new settings are not tested yet | [cameras](bringup-notes/cameras.md) |
 | Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from three of the ADSP's streams (fast, deep buffer and multichannel). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
 | USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. USB with a PC works after a display was unplugged, and with the screen off. While the tablet powers another phone or tablet, its boost cut out twice a second (fixed, to be tested). A 5120x1440 display drops the connection after some seconds, likely because of its adapter. The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested). Moisture detection, a cable check before 9 V, and turning USB data off (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
@@ -732,15 +732,14 @@ have.
 
 | Camera | Sensor | CSI port | Control bus | MCLK | Reset | Analogue supply |
 |---|---|---|---|---|---|---|
-| Rear wide, 13 MP | S5K3M5 | CSIPHY0, 4 lanes, 602.5 MHz | CCI0 bus 0, 0x2d | MCLK0, 24 MHz | GPIO 92 | GPIO 22, also the autofocus actuator's |
+| Rear wide, 13 MP | S5K3M5 | CSIPHY0, 4 lanes, 691.2 MHz | CCI0 bus 0, 0x2d | MCLK0, 19.2 MHz | GPIO 92 | GPIO 22, also the autofocus actuator's |
 | Front, 8 MP | S5K4HA | CSIPHY1, 4 lanes, 396 MHz | CCI0 bus 1, 0x2d | MCLK2, 19.2 MHz | GPIO 82 | GPIO 29 |
 | Rear ultra wide, 5 MP | S5K5E9 | CSIPHY2, 2 lanes, 448.8 MHz | CCI1 bus 0, 0x10 | MCLK1, 19.2 MHz | GPIO 21 | GPIO 16 |
 
 The wiring is stock's. GPIO 54 turns on the I/O supply of all three
 sensors, and the table's GPIOs each sensor's analogue supply. The CSI PHYs
-take L3C (1.2 V) and L5A (0.88 V). Stock runs all three sensors from a
-19.2 MHz MCLK; mainline's S5K3M5 driver only has settings for 24 MHz, so the
-rear wide camera's MCLK runs at 24 MHz.
+take L3C (1.2 V) and L5A (0.88 V). All three sensors run from a
+19.2 MHz MCLK, as in stock.
 
 Relative to the panel, which is mounted in landscape, all three sensors are
 upright. Stock's angles (90 degrees for the rear cameras, 270 for the front
@@ -755,7 +754,9 @@ software ISP needs: the AOSP tree has stock's tuning for it (`camera/`).
 The IFEs' own image pipeline, and the offline ISP (IPE and BPS), have no
 mainline driver.
 
-The S5K3M5 has mainline's driver. The S5K4HA and S5K5E9 share a register
+The S5K3M5 has mainline's driver, whose PLL settings were for 24 MHz: they are
+now stock's, and so is the order of its power-up. With mainline's the camera
+gave no picture on the tablet; with stock's it is not tested yet. The S5K4HA and S5K5E9 share a register
 map, and `s5k4ha.c`: the S5K4HA's initial settings are Samsung's setfile
 from the GPL MediaTek camera sources (revision 37); its PLL and MIPI
 settings, and all of the S5K5E9's, are the ones this tablet's camera
@@ -774,13 +775,14 @@ driver exposes read-only, to root, in `/sys/bus/nvmem/devices/`: `cam-rear`
 (0x58 on CCI1 bus 1; it needs GPIOs 22 and 54 for its supplies), `cam-uw`
 (0x50 on the same bus) and `cam-front` (0x51 on the I2C bus of QUPv3 SE9).
 Nothing uses them yet. Stock's camera data (`com.samsung.sensormodule.*.bin`)
-describes what is in them, in little endian; not checked against a real one:
+describes what is in them, in little endian. One tablet's EEPROMs have the
+lens positions and the shading where it says, but not the white balance, so
+that is left out here. Shading is 4095 at its brightest:
 
 | Calibration | Rear wide | Rear ultra wide | Front |
 |---|---|---|---|
 | Size read by stock | 0x1e00 | 0xb00 | 0xa00 |
-| Lens position, macro and infinity | 0x10c, 0x110 | - | - |
-| White balance (R/G, B/G, Gr/Gb) | 0x900, 0x904, 0x908 | 0x4, 0x6, 0x8 | not decoded |
+| Lens positions, far and near (171 and 259 on that tablet) | 0x104, 0x110 | - | - |
 | Lens shading, 17x13 (R, Gr, Gb, B) | 0x30c, 0x4c6, 0x680, 0x83a | 0x20c, 0x3c6, 0x580, 0x73a | 0x20c, 0x3c6, 0x580, 0x73a |
 | Phase detection | 0xb00 | - | - |
 

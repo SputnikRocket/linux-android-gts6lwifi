@@ -3,6 +3,7 @@
  * Copyright (c) 2012-2016, The Linux Foundation. All rights reserved.
  * Copyright (C) 2017 Linaro Ltd.
  */
+#include <linux/bitfield.h>
 #include <linux/dma-buf.h>
 #include <linux/idr.h>
 #include <linux/list.h>
@@ -1013,10 +1014,13 @@ static u32 find_hfi_id(u32 v4l2_id, const struct id_mapping *array, unsigned int
 }
 
 static void
-v4l2_id_profile_level(u32 hfi_codec, struct hfi_profile_level *pl, u32 *profile, u32 *level)
+v4l2_id_profile_level(u32 hfi_codec, struct hfi_profile_level *pl, u32 *profile, u32 *level,
+		      u32 *tier)
 {
 	u32 hfi_pf = pl->profile;
 	u32 hfi_lvl = pl->level;
+
+	*tier = 0;
 
 	switch (hfi_codec) {
 	case HFI_VIDEO_CODEC_H264:
@@ -1041,7 +1045,10 @@ v4l2_id_profile_level(u32 hfi_codec, struct hfi_profile_level *pl, u32 *profile,
 		break;
 	case HFI_VIDEO_CODEC_HEVC:
 		*profile = find_v4l2_id(hfi_pf, hevc_profiles, ARRAY_SIZE(hevc_profiles));
-		*level = find_v4l2_id(hfi_lvl, hevc_levels, ARRAY_SIZE(hevc_levels));
+		*level = find_v4l2_id(FIELD_GET(HFI_HEVC_LEVEL_MASK, hfi_lvl), hevc_levels,
+				      ARRAY_SIZE(hevc_levels));
+		*tier = FIELD_GET(HFI_HEVC_TIER_MASK, hfi_lvl) == HFI_HEVC_TIER_HIGH0 ?
+			V4L2_MPEG_VIDEO_HEVC_TIER_HIGH : V4L2_MPEG_VIDEO_HEVC_TIER_MAIN;
 		break;
 	default:
 		break;
@@ -1081,7 +1088,7 @@ hfi_id_profile_level(u32 hfi_codec, u32 v4l2_pf, u32 v4l2_lvl, struct hfi_profil
 	}
 }
 
-int venus_helper_get_profile_level(struct venus_inst *inst, u32 *profile, u32 *level)
+int venus_helper_get_profile_level(struct venus_inst *inst, u32 *profile, u32 *level, u32 *tier)
 {
 	const u32 ptype = HFI_PROPERTY_PARAM_PROFILE_LEVEL_CURRENT;
 	union hfi_get_property hprop;
@@ -1091,7 +1098,7 @@ int venus_helper_get_profile_level(struct venus_inst *inst, u32 *profile, u32 *l
 	if (ret)
 		return ret;
 
-	v4l2_id_profile_level(inst->hfi_codec, &hprop.profile_level, profile, level);
+	v4l2_id_profile_level(inst->hfi_codec, &hprop.profile_level, profile, level, tier);
 
 	return 0;
 }
@@ -1156,8 +1163,8 @@ static u32 get_framesize_raw_p010(u32 width, u32 height)
 {
 	u32 y_plane, uv_plane, y_stride, uv_stride, y_sclines, uv_sclines;
 
-	y_stride = ALIGN(width * 2, 128);
-	uv_stride = ALIGN(width * 2, 128);
+	y_stride = ALIGN(width * 2, 256);
+	uv_stride = ALIGN(width * 2, 256);
 	y_sclines = ALIGN(height, 32);
 	uv_sclines = ALIGN((height + 1) >> 1, 16);
 	y_plane = y_stride * y_sclines;

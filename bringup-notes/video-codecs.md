@@ -18,6 +18,8 @@ with the next picture.
 The clock rate is worked out as Qualcomm's driver does for IRIS1's two pipes,
 which leaves it at 240 MHz for a screen recording, instead of 338, and has room
 for encoding 3840x2160 at 60 frames per second (to be tested).
+HEVC Main 10 and VP9 profile 2 are decoded to P010, 10 bits per sample, or to
+NV12 if the client asks (to be tested; needs the AOSP tree's patches).
 Android's V4L2 codecs look for Venus among /dev/video0 to 9, so the camera
 subsystem is a module loaded after Venus.
 
@@ -180,3 +182,17 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-27 `6d3d80f67` **media: venus: Allow for 480 frames per second**
   For 1920x1080, which is what the hardware does at most.
+
+- 2026-12-27 `1d3cb448a` **media: venus: vdec: Use a stride of 256 bytes for P010**
+  To be tested on the tablet, as the three below. The picture's size only
+  matters for widths such as 1088 or 1344: 1920, 2560 and 3840 were right.
+
+- 2026-12-27 `8230f60e8` **media: venus: Take streams with 9 bits, or mixed depths, for 10 bit ones**
+  Rare streams: nearly all 10-bit video has 10 bits in both luma and chroma.
+
+- 2026-12-27 `6047587a4` **media: venus: vdec: Don't offer VP9 profiles 1 and 3**
+  The hardware never had them.
+
+- 2026-12-27 `db03fa88b` **media: venus: vdec: Add the HEVC profile, level and tier controls**
+  Android's codec service only passes on streams that these list, and took
+  the decoder for one of 8-bit video.

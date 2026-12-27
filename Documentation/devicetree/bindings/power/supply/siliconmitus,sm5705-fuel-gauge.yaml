@@ -27,7 +27,9 @@ properties:
 
   interrupts:
     maxItems: 1
-    description: Alert (low state of charge or voltage), active low
+    description: |
+      Alert (low state of charge or voltage), active low. The line can stay
+      low for as long as the alert's cause lasts, so use its falling edge.
 
   io-channels:
     items:
@@ -44,6 +46,23 @@ properties:
       - device-chemistry
       - alert-celsius and operating-range-celsius, for the battery's
         health, against the temperature from io-channels
+
+  siliconmitus,battery-model:
+    $ref: /schemas/types.yaml#/definitions/uint16-array
+    minItems: 49
+    maxItems: 49
+    description: |
+      The gauge's model of the battery, from the battery's or the device's
+      manufacturer, to load into a gauge that has lost it with its power.
+      The values are those of the gauge's registers:
+      - 16 open-circuit voltages (0xa0 to 0xaf), and the charges at them
+        (0xb0 to 0xbf)
+      - RCE0, RCE1, RCE2, DTCD (0x20 to 0x23)
+      - AUTO_RS_MAN (0x24), VIT_PERIOD (0x1a)
+      - RS_MIX_FACTOR, RS_MAX, RS_MIN (0x25 to 0x27)
+      - MIX_RATE, MIX_INIT_BLANK (0x1b, 0x1c)
+      - VOLT_CAL, CURR_OFFSET, CURR_P_SLOPE, CURR_N_SLOPE (0x50 to 0x53)
+      - MISC (0x90), TOPOFF_SOC (0x12)
 
 required:
   - compatible
@@ -62,7 +81,7 @@ examples:
         fuel-gauge@71 {
             compatible = "siliconmitus,sm5705-fuel-gauge";
             reg = <0x71>;
-            interrupts = <37 IRQ_TYPE_LEVEL_LOW>;
+            interrupts = <37 IRQ_TYPE_EDGE_FALLING>;
             io-channels = <&pm8150l_adc 0x4d>;
             io-channel-names = "temp";
             monitored-battery = <&battery>;

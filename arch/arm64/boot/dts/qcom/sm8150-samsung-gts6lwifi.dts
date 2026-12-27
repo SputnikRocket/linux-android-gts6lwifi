@@ -81,12 +81,14 @@
 	/*
 	 * Stock's charging: to 4.35 V at up to 3 A (with a fast charger; the
 	 * charger takes 2.1 A from a plain one), none outside 0 to 50 degrees,
-	 * 1.2 A below 15 degrees, and 1.8 A to 4.15 V above 41 degrees
+	 * 1.2 A below 15 degrees, to 4.15 V below 5 degrees, and 1.8 A to
+	 * 4.15 V above 41 degrees; done at 300 mA
 	 */
 	battery: battery {
 		compatible = "simple-battery";
 		device-chemistry = "lithium-ion";
 		charge-full-design-microamp-hours = <7040000>;
+		charge-term-current-microamp = <300000>;
 		constant-charge-current-max-microamp = <3000000>;
 		constant-charge-voltage-max-microvolt = <4350000>;
 		operating-range-celsius = <0 50>;
@@ -1380,6 +1382,7 @@
 		power-supplies = <&muic>;
 
 		monitored-battery = <&battery>;
+		siliconmitus,fuel-gauge = <&fuel_gauge>;
 
 		/* USB OTG: the charger's boost powers the port */
 		otg_vbus: usb-otg-vbus {
@@ -1465,11 +1468,11 @@
 
 	status = "okay";
 
-	fuel-gauge@71 {
+	fuel_gauge: fuel-gauge@71 {
 		compatible = "siliconmitus,sm5705-fuel-gauge";
 		reg = <0x71>;
 
-		interrupts-extended = <&tlmm 37 IRQ_TYPE_LEVEL_LOW>;
+		interrupts-extended = <&tlmm 37 IRQ_TYPE_EDGE_FALLING>;
 		pinctrl-0 = <&fuel_int_n>;
 		pinctrl-names = "default";
 
@@ -1484,6 +1487,20 @@
 		power-supplies = <&muic>;
 
 		monitored-battery = <&battery>;
+
+		/* Samsung's model of the new battery (battery_params) */
+		siliconmitus,battery-model =
+			/bits/ 16
+			<0x1400 0x1bc2 0x1cfe 0x1d7a 0x1d8c 0x1de9 0x1e0c 0x1e41
+			 0x1e88 0x1ef0 0x1f6a 0x1ff8 0x207f 0x20e0 0x2235 0x2400
+			 0x0000 0x0077 0x01b9 0x031c 0x05e2 0x0a0b 0x0cd1 0x10fa
+			 0x17e9 0x1d75 0x203b 0x25c7 0x288d 0x2b53 0x32d0 0x32dd
+			 0x04e1 0x03e6 0x01d7 0x0001
+			 0x0051 0x3506
+			 0x047a 0x3800 0x00a4
+			 0x0503 0x0004
+			 0x8000 0x0000 0x0099 0x00b6
+			 0x0060 0x0003>;
 	};
 };
 

@@ -74,3 +74,15 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   btqca) as a module, as GKI does, for Android to load with the Wi-Fi stack
   from /vendor/lib/modules; without the Broadcom protocol, which would pull in
   btbcm.
+
+- 2026-12-27 `aa628f28f` **serial: qcom-geni: give RX back to the UART after requesting its wakeup interrupt**
+  Requesting the interrupt muxes the RX pin to GPIO behind pinctrl's back, and
+  hci_qca opened the port before the UART had been suspended once, which gave
+  the pin back. Without this, the wakeup interrupt cost Bluetooth its answers
+  (`f9e9e9283`).
+
+- 2026-12-27 `2f1d5b5aa` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Let Bluetooth wake the system**
+  The wakeup interrupt again, on RX (GPIO 46), as on stock, with a sleep state
+  for RX alone: the modem's WLAN firmware mostly failed to start with the
+  other three pins on GPIO. To be tested; if Bluetooth stops answering, revert
+  this one first.

@@ -746,6 +746,10 @@ exit:
 		switch (ar->state) {
 		case ATH10K_STATE_ON:
 			ar->state = ATH10K_STATE_RESTARTING;
+			/* mac80211 starts the device again, but doesn't stop
+			 * it first
+			 */
+			ath10k_halt(ar);
 			ret = 1;
 			break;
 		case ATH10K_STATE_OFF:
@@ -761,6 +765,15 @@ exit:
 	}
 
 	mutex_unlock(&ar->conf_mutex);
+
+	/* A recovery may have been requested meanwhile. This restart replaces
+	 * it: run after ath10k_start(), it would take the device for wedged.
+	 */
+	if (ret == 1) {
+		cancel_work_sync(&ar->recovery_check_work);
+		cancel_work_sync(&ar->restart_work);
+	}
+
 	return ret;
 }
 

@@ -23,7 +23,7 @@ each. Commits that only edit the documentation are left out.
 | [Vibrator](vibrator.md) | 4 |
 | [Keys and cover](keys-and-cover.md) | 16 |
 | [Storage](storage.md) | 14 |
-| [Power and thermal](power-and-thermal.md) | 12 |
+| [Power and thermal](power-and-thermal.md) | 14 |
 | [Platform](platform.md) | 15 |
 | [Boot and diagnostics](boot-and-diagnostics.md) | 28 |
 | [Build and CI](build-and-ci.md) | 29 |

@@ -589,47 +589,30 @@ legacy:
 	return 0;
 }
 
-static int poweroff_coreid(struct venus_core *core, unsigned int coreid_mask)
+static void poweroff_one_coreid(struct venus_core *core, u32 coreid, struct clk **clks)
 {
-	int ret;
+	/*
+	 * A core that hangs may not get out of the firmware's control: turn it
+	 * off nonetheless, which also makes it work again.
+	 */
+	if (vcodec_control_v4(core, coreid, true))
+		dev_warn(core->dev, "failed to take core %u back from the firmware\n", coreid);
 
-	if (coreid_mask & VIDC_CORE_ID_1) {
-		ret = vcodec_control_v4(core, VIDC_CORE_ID_1, true);
-		if (ret)
-			return ret;
+	vcodec_clks_disable(core, clks);
 
-		vcodec_clks_disable(core, core->vcodec0_clks);
+	if (!core->hwmode_dev && vcodec_control_v4(core, coreid, false))
+		dev_warn(core->dev, "failed to turn core %u off\n", coreid);
 
-		if (!core->hwmode_dev) {
-			ret = vcodec_control_v4(core, VIDC_CORE_ID_1, false);
-			if (ret)
-				return ret;
-		}
+	pm_runtime_put_sync(core->pmdomains->pd_devs[coreid]);
+}
 
-		ret = pm_runtime_put_sync(core->pmdomains->pd_devs[1]);
-		if (ret < 0)
-			return ret;
-	}
+static void poweroff_coreid(struct venus_core *core, unsigned int coreid_mask)
+{
+	if (coreid_mask & VIDC_CORE_ID_1)
+		poweroff_one_coreid(core, VIDC_CORE_ID_1, core->vcodec0_clks);
 
-	if (coreid_mask & VIDC_CORE_ID_2) {
-		ret = vcodec_control_v4(core, VIDC_CORE_ID_2, true);
-		if (ret)
-			return ret;
-
-		vcodec_clks_disable(core, core->vcodec1_clks);
-
-		if (!core->hwmode_dev) {
-			ret = vcodec_control_v4(core, VIDC_CORE_ID_2, false);
-			if (ret)
-				return ret;
-		}
-
-		ret = pm_runtime_put_sync(core->pmdomains->pd_devs[2]);
-		if (ret < 0)
-			return ret;
-	}
-
-	return 0;
+	if (coreid_mask & VIDC_CORE_ID_2)
+		poweroff_one_coreid(core, VIDC_CORE_ID_2, core->vcodec1_clks);
 }
 
 static int poweron_coreid(struct venus_core *core, unsigned int coreid_mask)
@@ -895,7 +878,6 @@ static int release_core(struct venus_inst *inst)
 {
 	struct venus_core *core = inst->core;
 	unsigned int coreid_mask = 0;
-	int ret;
 
 	if (!inst->core_acquired)
 		return 0;
@@ -914,9 +896,7 @@ static int release_core(struct venus_inst *inst)
 		coreid_mask |= VIDC_CORE_ID_2;
 	}
 
-	ret = poweroff_coreid(core, coreid_mask);
-	if (ret)
-		return ret;
+	poweroff_coreid(core, coreid_mask);
 
 done:
 	inst->clk_data.core_id = VIDC_CORE_ID_DEFAULT;

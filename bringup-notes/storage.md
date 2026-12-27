@@ -82,3 +82,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   Not seen on the tablet yet. The statistics are in
   `/sys/kernel/debug/qcom_stats`: `aosd` and `cxsd` should count up with each
   longer suspend.
+
+- 2026-12-27 `c4f882aac` **arm64: dts: qcom: sm8150: Vote for the microSD controller's bandwidth**
+  With the figures of Samsung's kernel. Without a vote, the card only had what
+  other devices ask for. Not seen on the tablet yet.

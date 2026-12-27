@@ -188,3 +188,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-24 `8ae0069f3` **ANDROID: gts6lwifi: Drop the options that turn lockdep off**
   This base's gki_defconfig doesn't turn it on: the configuration is the same
   without them.
+
+- 2026-12-27 `454cbe5f3` **ANDROID: gts6lwifi: CI: Check the device trees, and pin the actions**
+  The build warns if a device tree doesn't follow its bindings. The actions are
+  up to date, and each is pinned to a commit.

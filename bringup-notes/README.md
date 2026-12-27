@@ -19,11 +19,11 @@ each. Commits that only edit the documentation are left out.
 | [Wi-Fi](wifi.md) | 34 |
 | [Bluetooth](bluetooth.md) | 12 |
 | [Remote processors](remote-processors.md) | 7 |
-| [Sensors](sensors.md) | 11 |
+| [Sensors](sensors.md) | 12 |
 | [Vibrator](vibrator.md) | 4 |
 | [Keys and cover](keys-and-cover.md) | 16 |
-| [Storage](storage.md) | 13 |
+| [Storage](storage.md) | 14 |
 | [Power and thermal](power-and-thermal.md) | 12 |
-| [Platform](platform.md) | 14 |
+| [Platform](platform.md) | 15 |
 | [Boot and diagnostics](boot-and-diagnostics.md) | 28 |
-| [Build and CI](build-and-ci.md) | 28 |
+| [Build and CI](build-and-ci.md) | 29 |

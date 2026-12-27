@@ -276,7 +276,7 @@
 		};
 	};
 
-	i2c-grip-wifi {
+	i2c-gripwifi {
 		compatible = "i2c-gpio";
 		sda-gpios = <&tlmm 104 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 		scl-gpios = <&tlmm 102 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;

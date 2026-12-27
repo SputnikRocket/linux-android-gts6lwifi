@@ -49,7 +49,10 @@
 #define S5K4HA_REG_EXPOSURE		CCI_REG16(0x0202)
 #define S5K4HA_EXPOSURE_MIN		4
 #define S5K4HA_EXPOSURE_STEP		1
-#define S5K4HA_EXPOSURE_MARGIN		4
+
+/* Lines between the longest exposure and the frame length */
+#define S5K4HA_EXPOSURE_MARGIN		8
+#define S5K5E9_EXPOSURE_MARGIN		4
 
 /* Analogue gain: 32 is 1x, up to 16x */
 #define S5K4HA_REG_AGAIN		CCI_REG16(0x0204)
@@ -94,6 +97,7 @@ struct s5k4ha_model {
 	unsigned int lanes;
 	s64 link_freq;			/* MIPI clock, Hz: half the lane rate */
 	u64 pixel_rate;			/* Pixel array rate, Hz */
+	u32 exposure_margin;		/* Lines short of the frame length */
 	u32 array_width;
 	u32 array_height;
 
@@ -394,7 +398,7 @@ static const struct s5k4ha_mode s5k5e9_modes[] = {
 		.height = 1932,
 		.hts = 3112,
 		.vts = 2030,
-		.exposure = 2030 - S5K4HA_EXPOSURE_MARGIN,
+		.exposure = 2030 - S5K5E9_EXPOSURE_MARGIN,
 		.crop = { .left = 16, .top = 14, .width = 2576, .height = 1932 },
 		.reg_list = {
 			.regs = s5k5e9_2576x1932_mode,
@@ -410,6 +414,7 @@ static const struct s5k4ha_model s5k4ha_model = {
 	.lanes = 4,
 	.link_freq = 396000000,
 	.pixel_rate = 278400000,
+	.exposure_margin = S5K4HA_EXPOSURE_MARGIN,
 	.array_width = 3280,
 	.array_height = 2464,
 	.init = { s5k4ha_init, ARRAY_SIZE(s5k4ha_init) },
@@ -425,6 +430,7 @@ static const struct s5k4ha_model s5k5e9_model = {
 	.lanes = 2,
 	.link_freq = 448800000,
 	.pixel_rate = 189866667,
+	.exposure_margin = S5K5E9_EXPOSURE_MARGIN,
 	.array_width = 2608,
 	.array_height = 1960,
 	.init = { s5k5e9_init, ARRAY_SIZE(s5k5e9_init) },
@@ -449,7 +455,8 @@ static int s5k4ha_set_ctrl(struct v4l2_ctrl *ctrl)
 		return 0;
 	case V4L2_CID_VBLANK:
 		/* Update max exposure while meeting expected vblanking */
-		exposure_max = mode->height + ctrl->val - S5K4HA_EXPOSURE_MARGIN;
+		exposure_max = mode->height + ctrl->val -
+			       s5k4ha->model->exposure_margin;
 		__v4l2_ctrl_modify_range(s5k4ha->exposure,
 					 s5k4ha->exposure->minimum,
 					 exposure_max,
@@ -532,7 +539,7 @@ static int s5k4ha_init_controls(struct s5k4ha *s5k4ha)
 			  S5K4HA_AGAIN_MIN, S5K4HA_AGAIN_MAX,
 			  S5K4HA_AGAIN_STEP, S5K4HA_AGAIN_DEFAULT);
 
-	exposure_max = mode->vts - S5K4HA_EXPOSURE_MARGIN;
+	exposure_max = mode->vts - s5k4ha->model->exposure_margin;
 	s5k4ha->exposure = v4l2_ctrl_new_std(ctrl_hdlr, &s5k4ha_ctrl_ops,
 					     V4L2_CID_EXPOSURE,
 					     S5K4HA_EXPOSURE_MIN,
@@ -712,7 +719,7 @@ static int s5k4ha_set_pad_format(struct v4l2_subdev *sd,
 				 S5K4HA_VTS_MAX - mode->height, 1, vblank);
 	__v4l2_ctrl_s_ctrl(s5k4ha->vblank, vblank);
 
-	exposure_max = mode->vts - S5K4HA_EXPOSURE_MARGIN;
+	exposure_max = mode->vts - s5k4ha->model->exposure_margin;
 	__v4l2_ctrl_modify_range(s5k4ha->exposure, S5K4HA_EXPOSURE_MIN,
 				 exposure_max, S5K4HA_EXPOSURE_STEP,
 				 mode->exposure);

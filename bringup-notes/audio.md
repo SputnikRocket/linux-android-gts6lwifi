@@ -211,3 +211,14 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   After pulling the plug, the sound took four and a half seconds to go on from
   the speakers, three of them this wait. Without a plug pulled, closing the
   stream stops the port, as above.
+
+- 2026-12-27 `538cde680` **ASoC: qcom: common: Power a back end's codecs down before its port stops**
+  The amplifiers powered down after their frame sync had stopped. Needed for
+  the next one, which stops their bit clock as well.
+
+- 2026-12-27 `23f65edeb` **ASoC: qcom: sm8250: Stop a TDM interface's bit clock with its last stream**
+  It ran from the first sound on, for good. To be tested: no pop, and no
+  "Enable(0) failed" from the amplifiers, as a stream ends.
+
+- 2026-12-27 `070dd24b3` **ASoC: qcom: q6asm-dai: Don't miss a volume set as a compressed stream opens**
+  Set in between, it was kept for the next stream only.

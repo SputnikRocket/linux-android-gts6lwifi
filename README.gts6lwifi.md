@@ -540,8 +540,9 @@ Four speakers, two at each end, each with a Cirrus Logic CS35L41 amplifier
 * The DSP sends 16-bit samples, a channel per amplifier, each at the start
   of a 32-bit slot. The SM8250 machine driver gives each codec its slot and
   the slots' width, which CS35L41 takes (it used to take the slot width
-  from the sample width), and asks for 16-bit samples only. It takes any
-  TDM port, and `qcom,sm8150-sndcard`.
+  from the sample width), and asks for 16-bit samples only. The bit clock
+  runs while a stream is open. It takes any TDM port, and
+  `qcom,sm8150-sndcard`.
 * The audio DSP services (APR: q6core, q6afe, q6asm, q6adm) are the ADSP's,
   as on SDM845; their buffers use SMMU stream `0x1b21`.
 * The sound card has six of the DSP's streams (front ends), in device

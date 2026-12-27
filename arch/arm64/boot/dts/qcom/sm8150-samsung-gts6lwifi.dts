@@ -1096,6 +1096,9 @@
  * landscape orientation, all three are upright.
  */
 &cci0_i2c0 {
+	/* Stock's rate for both of this controller's sensors */
+	clock-frequency = <400000>;
+
 	/* Rear wide camera, 13 MP */
 	camera@2d {
 		compatible = "samsung,s5k3m5";
@@ -1103,7 +1106,7 @@
 
 		clocks = <&camcc CAM_CC_MCLK0_CLK>;
 		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
-		assigned-clock-rates = <24000000>;
+		assigned-clock-rates = <19200000>;
 
 		reset-gpios = <&tlmm 92 GPIO_ACTIVE_LOW>;
 
@@ -1121,7 +1124,7 @@
 		port {
 			cam_rear_ep: endpoint {
 				data-lanes = <1 2 3 4>;
-				link-frequencies = /bits/ 64 <602500000>;
+				link-frequencies = /bits/ 64 <691200000>;
 				remote-endpoint = <&camss_csiphy0_ep>;
 			};
 		};
@@ -1129,6 +1132,8 @@
 };
 
 &cci0_i2c1 {
+	clock-frequency = <400000>;
+
 	/* Front camera, 8 MP */
 	camera@2d {
 		compatible = "samsung,s5k4ha";

@@ -362,6 +362,9 @@
 #define HFI_HEVC_LEVEL_61			0x00000800
 #define HFI_HEVC_LEVEL_62			0x00001000
 
+/* A HEVC level has the tier in its upper bits */
+#define HFI_HEVC_LEVEL_MASK			GENMASK(27, 0)
+#define HFI_HEVC_TIER_MASK			GENMASK(31, 28)
 #define HFI_HEVC_TIER_MAIN			0x1
 #define HFI_HEVC_TIER_HIGH0			0x2
 

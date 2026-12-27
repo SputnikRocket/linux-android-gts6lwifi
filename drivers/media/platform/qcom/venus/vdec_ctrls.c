@@ -23,12 +23,17 @@ static int vdec_op_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_MPEG4_PROFILE:
 	case V4L2_CID_MPEG_VIDEO_VP8_PROFILE:
 	case V4L2_CID_MPEG_VIDEO_VP9_PROFILE:
+	case V4L2_CID_MPEG_VIDEO_HEVC_PROFILE:
 		ctr->profile = ctrl->val;
 		break;
 	case V4L2_CID_MPEG_VIDEO_H264_LEVEL:
 	case V4L2_CID_MPEG_VIDEO_MPEG4_LEVEL:
 	case V4L2_CID_MPEG_VIDEO_VP9_LEVEL:
+	case V4L2_CID_MPEG_VIDEO_HEVC_LEVEL:
 		ctr->level = ctrl->val;
+		break;
+	case V4L2_CID_MPEG_VIDEO_HEVC_TIER:
+		ctr->tier = ctrl->val;
 		break;
 	case V4L2_CID_MPEG_VIDEO_DEC_DISPLAY_DELAY:
 		ctr->display_delay = ctrl->val;
@@ -52,7 +57,7 @@ static int vdec_op_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
 	struct vdec_controls *ctr = &inst->controls.dec;
 	struct hfi_buffer_requirements bufreq;
 	enum hfi_version ver = inst->core->res->hfi_version;
-	u32 profile, level;
+	u32 profile, level, tier;
 	int ret;
 
 	switch (ctrl->id) {
@@ -60,7 +65,8 @@ static int vdec_op_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_MPEG4_PROFILE:
 	case V4L2_CID_MPEG_VIDEO_VP8_PROFILE:
 	case V4L2_CID_MPEG_VIDEO_VP9_PROFILE:
-		ret = venus_helper_get_profile_level(inst, &profile, &level);
+	case V4L2_CID_MPEG_VIDEO_HEVC_PROFILE:
+		ret = venus_helper_get_profile_level(inst, &profile, &level, &tier);
 		if (!ret)
 			ctr->profile = profile;
 		ctrl->val = ctr->profile;
@@ -68,10 +74,17 @@ static int vdec_op_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_H264_LEVEL:
 	case V4L2_CID_MPEG_VIDEO_MPEG4_LEVEL:
 	case V4L2_CID_MPEG_VIDEO_VP9_LEVEL:
-		ret = venus_helper_get_profile_level(inst, &profile, &level);
+	case V4L2_CID_MPEG_VIDEO_HEVC_LEVEL:
+		ret = venus_helper_get_profile_level(inst, &profile, &level, &tier);
 		if (!ret)
 			ctr->level = level;
 		ctrl->val = ctr->level;
+		break;
+	case V4L2_CID_MPEG_VIDEO_HEVC_TIER:
+		ret = venus_helper_get_profile_level(inst, &profile, &level, &tier);
+		if (!ret)
+			ctr->tier = tier;
+		ctrl->val = ctr->tier;
 		break;
 	case V4L2_CID_MPEG_VIDEO_DECODER_MPEG4_DEBLOCK_FILTER:
 		ctrl->val = ctr->post_loop_deb_mode;
@@ -98,7 +111,7 @@ int vdec_ctrl_init(struct venus_inst *inst)
 	struct v4l2_ctrl *ctrl;
 	int ret;
 
-	ret = v4l2_ctrl_handler_init(&inst->ctrl_handler, 12);
+	ret = v4l2_ctrl_handler_init(&inst->ctrl_handler, 15);
 	if (ret)
 		return ret;
 
@@ -158,6 +171,27 @@ int vdec_ctrl_init(struct venus_inst *inst)
 				      V4L2_CID_MPEG_VIDEO_VP9_LEVEL,
 				      V4L2_MPEG_VIDEO_VP9_LEVEL_6_2,
 				      0, V4L2_MPEG_VIDEO_VP9_LEVEL_1_0);
+	if (ctrl)
+		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
+
+	ctrl = v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &vdec_ctrl_ops,
+				      V4L2_CID_MPEG_VIDEO_HEVC_PROFILE,
+				      V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10,
+				      0, V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN);
+	if (ctrl)
+		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
+
+	ctrl = v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &vdec_ctrl_ops,
+				      V4L2_CID_MPEG_VIDEO_HEVC_LEVEL,
+				      V4L2_MPEG_VIDEO_HEVC_LEVEL_6,
+				      0, V4L2_MPEG_VIDEO_HEVC_LEVEL_1);
+	if (ctrl)
+		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
+
+	ctrl = v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &vdec_ctrl_ops,
+				      V4L2_CID_MPEG_VIDEO_HEVC_TIER,
+				      V4L2_MPEG_VIDEO_HEVC_TIER_HIGH,
+				      0, V4L2_MPEG_VIDEO_HEVC_TIER_MAIN);
 	if (ctrl)
 		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
 

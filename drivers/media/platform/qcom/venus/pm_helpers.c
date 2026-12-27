@@ -747,7 +747,7 @@ min_loaded_core(struct venus_inst *inst, u32 *min_coreid, u32 *min_load, bool lo
 		coreid = inst_pos->clk_data.core_id;
 
 		mbs_per_sec = load_per_instance(inst_pos);
-		load = mbs_per_sec * vpp_freq;
+		load = mbs_per_sec * vpp_freq / inst_pos->clk_data.work_route;
 
 		if ((coreid & VIDC_CORE_ID_3) == VIDC_CORE_ID_3) {
 			core1_load += load / 2;
@@ -796,11 +796,11 @@ static int decide_core(struct venus_inst *inst)
 
 	cur_inst_load = load_per_instance(inst);
 	cur_inst_load *= inst->clk_data.vpp_freq;
-	/*TODO : divide this inst->load by work_route */
+	cur_inst_load /= inst->clk_data.work_route;
 
 	cur_inst_lp_load = load_per_instance(inst);
 	cur_inst_lp_load *= inst->clk_data.low_power_freq;
-	/*TODO : divide this inst->load by work_route */
+	cur_inst_lp_load /= inst->clk_data.work_route;
 
 	opp = dev_pm_opp_find_freq_floor(dev, &max_freq);
 	if (!IS_ERR(opp))
@@ -1198,6 +1198,54 @@ static int core_power_v4(struct venus_core *core, int on)
 	return ret;
 }
 
+/* What the firmware itself takes for each frame */
+#define IRIS1_FW_CYCLES		760000
+#define IRIS1_FW_VPP_CYCLES	166667
+
+/*
+ * As Qualcomm's driver has it for IRIS1 (msm_vidc_calc_freq()): the pipes
+ * share the pixel processor's work, for a small overhead, and the bitstream
+ * processor takes half a bit in a cycle.
+ */
+static unsigned long calculate_inst_freq_iris1(struct venus_inst *inst,
+					       unsigned long filled_len)
+{
+	const struct clock_data *clk_data = &inst->clk_data;
+	u64 vpp_cycles, vsp_cycles, fw_vpp_cycles, bitrate;
+	u32 mbs_per_sec = load_per_instance(inst);
+	u32 fps = (u32)inst->fps;
+
+	if (inst->state != INST_START || !mbs_per_sec)
+		return 0;
+
+	if (inst->session_type == VIDC_SESSION_TYPE_ENC) {
+		vpp_cycles = inst->flags & VENUS_LOW_POWER ?
+			clk_data->low_power_freq : clk_data->vpp_freq;
+		bitrate = inst->controls.enc.bitrate;
+	} else {
+		vpp_cycles = clk_data->vpp_freq;
+		bitrate = (u64)fps * filled_len * 8;
+	}
+
+	vpp_cycles = div_u64(vpp_cycles * mbs_per_sec, clk_data->work_route);
+	vsp_cycles = (u64)mbs_per_sec * clk_data->vsp_freq + bitrate * 2;
+
+	fw_vpp_cycles = (u64)fps * IRIS1_FW_VPP_CYCLES;
+	if (vpp_cycles)
+		vsp_cycles += max(div_u64(vsp_cycles, 20),
+				  div64_u64(vsp_cycles * fw_vpp_cycles, vpp_cycles));
+	vpp_cycles += max(div_u64(vpp_cycles, 20), fw_vpp_cycles);
+
+	if (clk_data->work_route > 1) {
+		if (inst->session_type == VIDC_SESSION_TYPE_ENC)
+			vpp_cycles += div_u64(vpp_cycles * 14, 1000);
+		else
+			vpp_cycles += div_u64(vpp_cycles, 17);
+	}
+
+	return max3(vpp_cycles, vsp_cycles, (u64)fps * IRIS1_FW_CYCLES);
+}
+
 static unsigned long calculate_inst_freq(struct venus_inst *inst,
 					 unsigned long filled_len)
 {
@@ -1249,7 +1297,10 @@ static int load_scale_v4(struct venus_inst *inst)
 	if (inst->session_type == VIDC_SESSION_TYPE_DEC && !filled_len)
 		return ret;
 
-	freq = calculate_inst_freq(inst, filled_len);
+	if (IS_IRIS1(core))
+		freq = calculate_inst_freq_iris1(inst, filled_len);
+	else
+		freq = calculate_inst_freq(inst, filled_len);
 	inst->clk_data.freq = freq;
 
 	mutex_lock(&core->lock);

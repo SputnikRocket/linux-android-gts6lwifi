@@ -1249,6 +1249,10 @@ static int vdec_start_streaming(struct vb2_queue *q, unsigned int count)
 		if (ret)
 			goto error;
 
+		/* vdec_set_work_route()'s, for the core and its clock rate */
+		if (IS_IRIS1(inst->core))
+			inst->clk_data.work_route = inst->core->res->num_vpp_pipes;
+
 		ret = venus_pm_acquire_core(inst);
 		if (ret)
 			goto put_power;
@@ -1758,6 +1762,7 @@ static int vdec_open(struct file *file)
 	inst->codec_state = VENUS_DEC_STATE_DEINIT;
 	inst->buf_count = 0;
 	inst->clk_data.core_id = VIDC_CORE_ID_DEFAULT;
+	inst->clk_data.work_route = 1;
 	inst->core_acquired = false;
 	inst->bit_depth = VIDC_BITDEPTH_8;
 	inst->pic_struct = HFI_INTERLACE_FRAME_PROGRESSIVE;

@@ -356,8 +356,20 @@ struct venus_buffer {
 	size_t joined_size;
 };
 
+/**
+ * struct clock_data - what the instance's clock rate is worked out from
+ *
+ * @core_id:	the cores that it runs on
+ * @work_route:	how many of the core's pipes share its macroblocks, 1 where
+ *		the clock rate doesn't take them into account
+ * @freq:	the clock rate that it needs
+ * @vpp_freq:	pixel processor cycles for a macroblock
+ * @vsp_freq:	bitstream processor cycles for a macroblock
+ * @low_power_freq:	pixel processor cycles in the encoder's power save mode
+ */
 struct clock_data {
 	u32 core_id;
+	u32 work_route;
 	unsigned long freq;
 	unsigned long vpp_freq;
 	unsigned long vsp_freq;

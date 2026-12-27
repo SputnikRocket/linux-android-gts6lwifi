@@ -137,6 +137,12 @@ struct csid_hw_ops {
 	 * @is_clear: Indicate if it is clearing reg update or setting reg update
 	 */
 	void (*reg_update)(struct csid_device *csid, int port_id, bool is_clear);
+
+	/*
+	 * log_rx - Log what the CSI2 receiver got since the last reset
+	 * @csid: CSID device
+	 */
+	void (*log_rx)(struct csid_device *csid);
 };
 
 struct csid_subdev_resources {

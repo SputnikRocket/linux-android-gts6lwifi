@@ -742,7 +742,7 @@ have.
 
 | Camera | Sensor | CSI port | Control bus | MCLK | Reset | Analogue supply |
 |---|---|---|---|---|---|---|
-| Rear wide, 13 MP | S5K3M5 | CSIPHY0, 4 lanes, 691.2 MHz | CCI0 bus 0, 0x2d | MCLK0, 19.2 MHz | GPIO 92 | GPIO 22, also the autofocus actuator's |
+| Rear wide, 13 MP | S5K3M5 | CSIPHY0, 4 lanes, 691.2 MHz (binned: 393.6 MHz) | CCI0 bus 0, 0x2d | MCLK0, 19.2 MHz | GPIO 92 | GPIO 22, also the autofocus actuator's |
 | Front, 8 MP | S5K4HA | CSIPHY1, 4 lanes, 396 MHz | CCI0 bus 1, 0x2d | MCLK2, 19.2 MHz | GPIO 82 | GPIO 29 |
 | Rear ultra wide, 5 MP | S5K5E9 | CSIPHY2, 2 lanes, 448.8 MHz | CCI1 bus 0, 0x10 | MCLK1, 19.2 MHz | GPIO 21 | GPIO 16 |
 
@@ -757,20 +757,26 @@ one) are from portrait.
 
 The camera subsystem (CAMSS) is Titan 175: SDM845's Titan 170 blocks (CSID
 gen2, VFE 170), with a second lite CSID and IFE, and a CSIPHY v1.1, whose
-lane settings differ from SDM845's in one value. Its clocks run at the
+lane settings differ from SDM845's in one value, and whose settle count is
+stock's for all link rates. Its clocks run at the
 camera clock controller's low SVS levels (from stock's device tree). That
 is enough for raw capture (the IFEs' RDI paths), which is all libcamera's
 software ISP needs: the AOSP tree has stock's tuning for it (`camera/`).
 The IFEs' own image pipeline, and the offline ISP (IPE and BPS), have no
 mainline driver.
 
-The S5K3M5 has mainline's driver, whose PLL settings were for 24 MHz: they are
-now stock's, and so is the order of its power-up. With mainline's the camera
-gave no picture on the tablet; with stock's it is not tested yet. The S5K4HA and S5K5E9 share a register
-map, and `s5k4ha.c`: the S5K4HA's initial settings are Samsung's setfile
-from the GPL MediaTek camera sources (revision 37); its PLL and MIPI
-settings, and all of the S5K5E9's, are the ones this tablet's camera
-modules use at 19.2 MHz.
+The S5K3M5 has mainline's driver, whose PLL settings were for 24 MHz: they
+are now stock's, and so is the order of its power-up. With these the sensor
+runs on the tablet, but CAMSS gets no frame from it. Since then the settle
+count, the sensor's D-PHY timing and the binned mode's link rate have
+changed, which is not tested yet. To see what arrives, log CAMSS's debug
+messages (`echo 'module qcom_camss +p' > /proc/dynamic_debug/control`): when
+a camera stops, they have the number of packets received, their errors, and
+the last packet with an unexpected virtual channel or data type. The S5K4HA
+and S5K5E9 share a register map, and `s5k4ha.c`: the S5K4HA's initial
+settings are Samsung's setfile from the GPL MediaTek camera sources
+(revision 37); its PLL and MIPI settings, and all of the S5K5E9's, are the
+ones this tablet's camera modules use at 19.2 MHz.
 
 The rear wide camera's autofocus actuator is a Dongwoon DW9808 (CCI1 bus 1,
 0x0c), which mainline's DW9768 driver runs, with stock's settings. Stock's

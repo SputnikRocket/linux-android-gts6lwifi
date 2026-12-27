@@ -1504,6 +1504,9 @@
 		/* High with the pen on the magnets on the tablet's back */
 		pen-inserted-gpios = <&tlmm 53 GPIO_ACTIVE_HIGH>;
 
+		/* Reports the keyboard cover, which the controller allows for */
+		extcon = <&muic>;
+
 		panel = <&panel>;
 
 		/*

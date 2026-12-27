@@ -75,3 +75,12 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   Not seen on the tablet yet. The statistics are in
   `/sys/kernel/debug/qcom_stats`: `aosd` and `cxsd` should count up with each
   longer suspend.
+
+- 2026-12-27 `b03a46037` **ANDROID: gts6lwifi: Run no 32-bit programs**
+  GKI's kernels have arm64.no32bit_el0 in their built-in command line, which
+  this one ignored. Android is built for 64 bits alone here: the 32-bit system
+  calls only gave an app more of the kernel to attack.
+
+- 2026-12-27 `21ecdbe28` **ANDROID: gts6lwifi: Only load signed modules**
+  A module without a signature by the key of the kernel's own build was noted,
+  and loaded anyway. Not seen on the tablet yet.

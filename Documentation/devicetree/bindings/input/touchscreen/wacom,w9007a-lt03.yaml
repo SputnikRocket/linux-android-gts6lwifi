@@ -31,6 +31,12 @@ properties:
 
   vdd-supply: true
 
+  extcon:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The extcon device that reports a keyboard cover as a dock. The controller
+      compensates for the cover's effect on the pen's position.
+
   flash-mode-gpios:
     maxItems: 1
 
@@ -59,6 +65,7 @@ allOf:
               const: wacom,w9021
     then:
       properties:
+        extcon: false
         pen-inserted-gpios: false
 
 unevaluatedProperties: false
@@ -103,6 +110,8 @@ examples:
             interrupts-extended = <&tlmm 5 IRQ_TYPE_LEVEL_LOW>;
 
             vdd-supply = <&digitizer_vdd>;
+
+            extcon = <&muic>;
 
             flash-mode-gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
             pen-inserted-gpios = <&tlmm 53 GPIO_ACTIVE_HIGH>;

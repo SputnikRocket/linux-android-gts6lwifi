@@ -220,7 +220,6 @@
 			linux,code = <KEY_VOLUMEUP>;
 			debounce-interval = <15>;
 			linux,can-disable;
-			wakeup-source;
 		};
 
 		/* Book cover / keyboard cover magnet */
@@ -1504,6 +1503,9 @@
 		flash-mode-gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
 		/* High with the pen on the magnets on the tablet's back */
 		pen-inserted-gpios = <&tlmm 53 GPIO_ACTIVE_HIGH>;
+
+		/* Reports the keyboard cover, which the controller allows for */
+		extcon = <&muic>;
 
 		panel = <&panel>;
 

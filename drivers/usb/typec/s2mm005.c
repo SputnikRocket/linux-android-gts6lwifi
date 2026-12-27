@@ -1144,28 +1144,39 @@ static irqreturn_t s2mm005_irq(int irq, void *data)
 static int s2mm005_swap(struct s2mm005 *s, u8 mode)
 {
 	const u8 cmd[] = { S2MM005_CMD_MODE, mode };
+	bool swapped;
 	int ret;
 
 	scoped_guard(mutex, &s->lock) {
 		if (!s->attached || s->swap_pending)
 			return -EBUSY;
+		/* Only USB PD has the messages */
+		if (s->opmode != TYPEC_PWR_MODE_PD)
+			return -EOPNOTSUPP;
 
 		reinit_completion(&s->swap_done);
 		s->swap_pending = true;
 		s->swap_pwr_role = s->pwr_role;
 		s->swap_data_role = s->data_role;
 		/* The roles are the chip's from now */
+		swapped = s->swapped;
 		s->swapped = true;
 		ret = s2mm005_write(s, S2MM005_REG_CMD, cmd, sizeof(cmd));
 		if (ret) {
 			s->swap_pending = false;
+			s->swapped = swapped;
 			return ret;
 		}
 	}
 
-	if (!wait_for_completion_timeout(&s->swap_done,
-					 msecs_to_jiffies(S2MM005_SWAP_TIMEOUT_MS))) {
-		guard(mutex)(&s->lock);
+	wait_for_completion_timeout(&s->swap_done,
+				    msecs_to_jiffies(S2MM005_SWAP_TIMEOUT_MS));
+
+	guard(mutex)(&s->lock);
+	/* No swap after all, or a detach, which forgot the ones before */
+	if (s->pwr_role == s->swap_pwr_role && s->data_role == s->swap_data_role)
+		s->swapped = s->swapped && swapped;
+	if (s->swap_pending) {
 		s->swap_pending = false;
 		return -ETIMEDOUT;
 	}

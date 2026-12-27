@@ -23,6 +23,9 @@
 #define S5K3M5_REG_CHIP_ID		CCI_REG16(0x0000)
 #define S5K3M5_CHIP_ID			0x30d5
 
+/* Counts the frames since streaming started, 0xff before the first one */
+#define S5K3M5_REG_FRAME_COUNT		CCI_REG8(0x0005)
+
 /* Both streaming and flipping settings are controlled at the same time */
 #define S5K3M5_REG_CTRL_MODE		CCI_REG16(0x0100)
 #define S5K3M5_MODE_STREAMING		BIT(8)
@@ -937,7 +940,12 @@ static int s5k3m5_disable_streams(struct v4l2_subdev *sd,
 				  u64 streams_mask)
 {
 	struct s5k3m5 *s5k3m5 = to_s5k3m5(sd);
+	u64 frame;
 	int ret;
+
+	ret = cci_read(s5k3m5->regmap, S5K3M5_REG_FRAME_COUNT, &frame, NULL);
+	if (!ret)
+		dev_dbg(s5k3m5->dev, "stopping at frame 0x%02llx\n", frame);
 
 	ret = cci_write(s5k3m5->regmap, S5K3M5_REG_CTRL_MODE, 0, NULL);
 	if (ret)

@@ -76,6 +76,10 @@
 #define FTS_DEVICE_ID0			0x39
 #define FTS_DEVICE_ID1			0x36
 
+/* Tries at reading the events, and the wait in between, as Samsung's driver */
+#define FTS_READ_TRIES			3
+#define FTS_READ_RETRY_US		10000
+
 #define FTS_EVENT_SIZE			8
 #define FTS_EVENT_FIFO_MAX		32
 #define FTS_MAX_FINGERS			10
@@ -90,6 +94,7 @@
 #define FTS_EID_COORDINATE		0
 #define FTS_EID_STATUS			1
 #define FTS_EID_GESTURE			2
+#define FTS_EID_VENDOR			3
 
 /* Gesture event: Samsung's feature (SF), its type (STYPE) and byte 1, its ID */
 #define FTS_SF_SAMSUNG			1
@@ -177,6 +182,24 @@ static int fts1ba90a_read(struct fts1ba90a *ts, const u8 *cmd, int cmd_len,
 	if (ret < 0)
 		return ret;
 	return ret == ARRAY_SIZE(msgs) ? 0 : -EIO;
+}
+
+/* Read events for the interrupt handler, which has no caller to try again */
+static int fts1ba90a_read_events(struct fts1ba90a *ts, u8 cmd, u8 *events,
+				 unsigned int count)
+{
+	int i, ret;
+
+	for (i = 0; i < FTS_READ_TRIES; i++) {
+		if (i)
+			usleep_range(FTS_READ_RETRY_US, FTS_READ_RETRY_US + 1000);
+
+		ret = fts1ba90a_read(ts, &cmd, 1, events, count * FTS_EVENT_SIZE);
+		if (!ret)
+			return 0;
+	}
+
+	return ret;
 }
 
 static int fts1ba90a_read_one_event(struct fts1ba90a *ts, u8 *event)
@@ -403,6 +426,18 @@ static void fts1ba90a_report_coordinate(struct fts1ba90a *ts, const u8 *event)
 			 max(FIELD_GET(FTS_EVENT_Z, event[6]), 1UL));
 }
 
+static void fts1ba90a_release_contacts(struct fts1ba90a *ts)
+{
+	unsigned int i;
+
+	for (i = 0; i < FTS_MAX_FINGERS; i++) {
+		input_mt_slot(ts->input, i);
+		input_mt_report_slot_inactive(ts->input);
+	}
+	input_mt_sync_frame(ts->input);
+	input_sync(ts->input);
+}
+
 static void fts1ba90a_handle_status(struct fts1ba90a *ts, const u8 *event)
 {
 	struct device *dev = &ts->client->dev;
@@ -417,11 +452,32 @@ static void fts1ba90a_handle_status(struct fts1ba90a *ts, const u8 *event)
 		break;
 	case FTS_STYPE_ERROR:
 		if (event[1] == FTS_ERR_QUEUE_FULL) {
+			/* Releases may be among the events lost */
 			dev_warn_ratelimited(dev, "event queue full\n");
+			fts1ba90a_release_contacts(ts);
 		} else if (event[1] == FTS_ERR_ESD) {
 			dev_warn_ratelimited(dev, "ESD event\n");
 			schedule_work(&ts->reset_work);
 		}
+		break;
+	}
+}
+
+/*
+ * The errors after which Samsung's driver sets the controller up again; it
+ * only logs the others
+ */
+static void fts1ba90a_handle_vendor(struct fts1ba90a *ts, const u8 *event)
+{
+	if (event[0] != FTS_EVENT_ERROR_REPORT)
+		return;
+
+	dev_warn_ratelimited(&ts->client->dev, "error report %8ph\n", event);
+
+	switch (event[1]) {
+	case 0x00 ... 0x05:
+	case 0x12 ... 0x17:
+		schedule_work(&ts->reset_work);
 		break;
 	}
 }
@@ -443,26 +499,21 @@ static void fts1ba90a_handle_gesture(struct fts1ba90a *ts, const u8 *event)
 
 static irqreturn_t fts1ba90a_irq(int irq, void *data)
 {
-	static const u8 read_all = FTS_CMD_READ_ALL_EVENT;
 	struct fts1ba90a *ts = data;
 	unsigned int left, i;
 	int ret;
 
-	ret = fts1ba90a_read_one_event(ts, ts->events);
-	if (ret) {
-		dev_err_ratelimited(&ts->client->dev,
-				    "failed to read event: %d\n", ret);
-		return IRQ_HANDLED;
-	}
+	ret = fts1ba90a_read_events(ts, FTS_CMD_READ_ONE_EVENT, ts->events, 1);
+	if (ret)
+		goto reset;
 
 	left = FIELD_GET(FTS_EVENT_LEFT, ts->events[7]);
 	left = min(left, FTS_EVENT_FIFO_MAX - 1);
 	if (left) {
-		ret = fts1ba90a_read(ts, &read_all, 1,
-				     &ts->events[FTS_EVENT_SIZE],
-				     left * FTS_EVENT_SIZE);
+		ret = fts1ba90a_read_events(ts, FTS_CMD_READ_ALL_EVENT,
+					    &ts->events[FTS_EVENT_SIZE], left);
 		if (ret)
-			left = 0;
+			goto reset;
 	}
 
 	for (i = 0; i <= left; i++) {
@@ -478,11 +529,21 @@ static irqreturn_t fts1ba90a_irq(int irq, void *data)
 		case FTS_EID_GESTURE:
 			fts1ba90a_handle_gesture(ts, event);
 			break;
+		case FTS_EID_VENDOR:
+			fts1ba90a_handle_vendor(ts, event);
+			break;
 		}
 	}
 
 	input_mt_sync_frame(ts->input);
 	input_sync(ts->input);
+
+	return IRQ_HANDLED;
+
+reset:
+	/* The events are lost, releases perhaps among them: start afresh */
+	dev_err_ratelimited(&ts->client->dev, "failed to read events: %d\n", ret);
+	schedule_work(&ts->reset_work);
 
 	return IRQ_HANDLED;
 }
@@ -527,18 +588,6 @@ static int fts1ba90a_start(struct fts1ba90a *ts)
 		str_on_off(ts->panel_on));
 
 	return 0;
-}
-
-static void fts1ba90a_release_contacts(struct fts1ba90a *ts)
-{
-	unsigned int i;
-
-	for (i = 0; i < FTS_MAX_FINGERS; i++) {
-		input_mt_slot(ts->input, i);
-		input_mt_report_slot_inactive(ts->input);
-	}
-	input_mt_sync_frame(ts->input);
-	input_sync(ts->input);
 }
 
 /* Lift the contacts still down and power off, as Samsung's driver does */
@@ -701,8 +750,9 @@ static int fts1ba90a_update(struct fts1ba90a *ts, bool open)
 }
 
 /*
- * The controller reset itself, or reported ESD: power it off, let it
- * discharge, and start it again, as Samsung's driver does
+ * The controller reset itself, reported ESD or another error, or no longer
+ * answers: power it off, let it discharge, and start it again, as Samsung's
+ * driver does
  */
 static void fts1ba90a_reset_work(struct work_struct *work)
 {

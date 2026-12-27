@@ -494,6 +494,14 @@ frozen until the next power-on.
   management frame protection), without waking it, if it says it can. With
   `ath10k_core`'s `debug_mask` at `0x2` (WMI), the log then has "wmi tlv
   arp ns offload" and "wmi tlv gtk offload" lines at each suspend.
+* Also in sleep, and **to be tested**: the firmware sends a frame after 30
+  idle seconds, so that the access point doesn't drop the tablet, and
+  listens to every third DTIM beacon, at least once a second, as stock has
+  it (unless it says that it chooses the interval itself).
+* The factory's MAC address is in a file on stock's `efs` partition. The
+  AOSP build gives it to ath10k (`ath10k_core`'s `mac_address` parameter)
+  before it starts the modem. Without it, ath10k takes the firmware's, or a
+  random one at each boot.
 * ath10k's debug messages are built in, off until `ath10k_core`'s
   `debug_mask` is set (e.g. `0x300030` for boot, MAC, SNOC and QMI).
 

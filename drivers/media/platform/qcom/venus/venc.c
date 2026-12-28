@@ -314,14 +314,14 @@ static int venc_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
 		return -EINVAL;
 
 	pixmp->pixelformat = fmt->pixfmt;
+	pixmp->colorspace = inst->colorspace;
+	pixmp->ycbcr_enc = inst->ycbcr_enc;
+	pixmp->quantization = inst->quantization;
+	pixmp->xfer_func = inst->xfer_func;
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		pixmp->width = inst->width;
 		pixmp->height = inst->height;
-		pixmp->colorspace = inst->colorspace;
-		pixmp->ycbcr_enc = inst->ycbcr_enc;
-		pixmp->quantization = inst->quantization;
-		pixmp->xfer_func = inst->xfer_func;
 		/* The size S_FMT agreed on, which the buffers must have */
 		pixmp->plane_fmt[0].sizeimage = inst->output_buf_size;
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
@@ -708,6 +708,111 @@ static int venc_set_work_route(struct venus_inst *inst)
 	return hfi_session_set_property(inst, HFI_PROPERTY_PARAM_WORK_ROUTE, &wr);
 }
 
+/* The streams have the code points of ITU-T H.273 */
+static u32 venc_color_primaries(u32 colorspace)
+{
+	switch (colorspace) {
+	case V4L2_COLORSPACE_REC709:
+	case V4L2_COLORSPACE_SRGB:
+	case V4L2_COLORSPACE_JPEG:
+		return 1;
+	case V4L2_COLORSPACE_470_SYSTEM_M:
+		return 4;
+	case V4L2_COLORSPACE_470_SYSTEM_BG:
+		return 5;
+	case V4L2_COLORSPACE_SMPTE170M:
+		return 6;
+	case V4L2_COLORSPACE_SMPTE240M:
+		return 7;
+	case V4L2_COLORSPACE_BT2020:
+		return 9;
+	case V4L2_COLORSPACE_DCI_P3:
+		return 11;
+	default:
+		return 2;
+	}
+}
+
+static u32 venc_transfer_characteristics(u32 xfer_func)
+{
+	switch (xfer_func) {
+	case V4L2_XFER_FUNC_709:
+		return 1;
+	case V4L2_XFER_FUNC_SMPTE240M:
+		return 7;
+	case V4L2_XFER_FUNC_NONE:
+		return 8;
+	case V4L2_XFER_FUNC_SRGB:
+		return 13;
+	case V4L2_XFER_FUNC_SMPTE2084:
+		return 16;
+	case V4L2_XFER_FUNC_DCI_P3:
+		return 17;
+	default:
+		return 2;
+	}
+}
+
+static u32 venc_matrix_coeffs(u32 ycbcr_enc)
+{
+	switch (ycbcr_enc) {
+	case V4L2_YCBCR_ENC_709:
+	case V4L2_YCBCR_ENC_XV709:
+		return 1;
+	case V4L2_YCBCR_ENC_601:
+	case V4L2_YCBCR_ENC_XV601:
+		return 6;
+	case V4L2_YCBCR_ENC_SMPTE240M:
+		return 7;
+	case V4L2_YCBCR_ENC_BT2020:
+		return 9;
+	case V4L2_YCBCR_ENC_BT2020_CONST_LUM:
+		return 10;
+	default:
+		return 2;
+	}
+}
+
+/* Have the stream say what colours the pictures have, if that is known */
+static int venc_set_signal_info(struct venus_inst *inst)
+{
+	const u32 ptype = HFI_PROPERTY_PARAM_VENC_VIDEO_SIGNAL_INFO;
+	struct hfi_video_signal_info info = {
+		.enable = 1,
+		.video_format = HFI_VIDEO_FORMAT_UNSPECIFIED,
+		.color_description = 1,
+	};
+	u32 xfer_func = inst->xfer_func;
+	u32 ycbcr_enc = inst->ycbcr_enc;
+	u32 quantization = inst->quantization;
+
+	if (!IS_V4(inst->core) && !IS_V6(inst->core))
+		return 0;
+
+	if (inst->fmt_cap->pixfmt != V4L2_PIX_FMT_H264 &&
+	    inst->fmt_cap->pixfmt != V4L2_PIX_FMT_HEVC)
+		return 0;
+
+	if (inst->colorspace == V4L2_COLORSPACE_DEFAULT ||
+	    inst->colorspace == V4L2_COLORSPACE_RAW)
+		return 0;
+
+	if (xfer_func == V4L2_XFER_FUNC_DEFAULT)
+		xfer_func = V4L2_MAP_XFER_FUNC_DEFAULT(inst->colorspace);
+	if (ycbcr_enc == V4L2_YCBCR_ENC_DEFAULT)
+		ycbcr_enc = V4L2_MAP_YCBCR_ENC_DEFAULT(inst->colorspace);
+	if (quantization == V4L2_QUANTIZATION_DEFAULT)
+		quantization = V4L2_MAP_QUANTIZATION_DEFAULT(false, inst->colorspace,
+							     ycbcr_enc);
+
+	info.video_full_range = quantization == V4L2_QUANTIZATION_FULL_RANGE;
+	info.color_primaries = venc_color_primaries(inst->colorspace);
+	info.transfer_characteristics = venc_transfer_characteristics(xfer_func);
+	info.matrix_coeffs = venc_matrix_coeffs(ycbcr_enc);
+
+	return hfi_session_set_property(inst, ptype, &info);
+}
+
 static int venc_set_properties(struct venus_inst *inst)
 {
 	struct venc_controls *ctr = &inst->controls.enc;
@@ -811,6 +916,10 @@ static int venc_set_properties(struct venus_inst *inst)
 			}
 		}
 	}
+
+	ret = venc_set_signal_info(inst);
+	if (ret)
+		return ret;
 
 	if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_H264 ||
 	    inst->fmt_cap->pixfmt == V4L2_PIX_FMT_HEVC) {

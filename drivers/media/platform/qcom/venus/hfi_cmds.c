@@ -1289,6 +1289,13 @@ pkt_session_set_property_4xx(struct hfi_session_set_property_pkt *pkt,
 		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*range);
 		break;
 	}
+	case HFI_PROPERTY_PARAM_VENC_VIDEO_SIGNAL_INFO: {
+		struct hfi_video_signal_info *in = pdata, *info = prop_data;
+
+		*info = *in;
+		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*info);
+		break;
+	}
 	case HFI_PROPERTY_CONFIG_VENC_MAX_BITRATE:
 	case HFI_PROPERTY_CONFIG_VDEC_POST_LOOP_DEBLOCKER:
 	case HFI_PROPERTY_PARAM_BUFFER_ALLOC_MODE:

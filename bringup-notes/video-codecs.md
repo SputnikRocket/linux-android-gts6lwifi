@@ -260,3 +260,6 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-28 `a994bcaf4` **media: venus: vdec: Give IRIS1's clients the decoder's compressed pictures**
   Each picture is written once then, not twice, and the driver's own buffers go.
+
+- 2026-12-28 `82531e8ca` **media: venus: vdec: Keep the crop as the client picks another format**
+  For compressed pictures, and for 10-bit videos that an app takes with 8 bits.

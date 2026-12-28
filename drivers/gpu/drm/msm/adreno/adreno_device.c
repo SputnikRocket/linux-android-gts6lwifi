@@ -20,6 +20,10 @@ int enable_preemption = -1;
 MODULE_PARM_DESC(enable_preemption, "Enable preemption (A7xx+ only) (1=on , 0=disable, -1=auto (default))");
 module_param(enable_preemption, int, 0600);
 
+int enable_ifpc = -1;
+MODULE_PARM_DESC(enable_ifpc, "Enable inter-frame power collapse where supported (1=on , 0=disable, -1=auto (default))");
+module_param(enable_ifpc, int, 0400);
+
 bool disable_acd;
 MODULE_PARM_DESC(disable_acd, "Forcefully disable GPU ACD");
 module_param_unsafe(disable_acd, bool, 0400);

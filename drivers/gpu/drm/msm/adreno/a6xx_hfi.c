@@ -857,7 +857,13 @@ static int a6xx_hfi_feature_ctrl_msg(struct a6xx_gmu *gmu, u32 feature, u32 enab
 
 static int a6xx_hfi_enable_ifpc(struct a6xx_gmu *gmu)
 {
+	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
+
 	if (gmu->idle_level != GMU_IDLE_STATE_IFPC)
+		return 0;
+
+	/* On A6xx, a6xx_gmu_power_config() enables it through registers */
+	if (a6xx_gpu->base.info->family < ADRENO_7XX_GEN1)
 		return 0;
 
 	return a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_IFPC, 1, IFPC_LONG_HYST);

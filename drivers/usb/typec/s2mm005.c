@@ -18,7 +18,8 @@
  * up to 9 V that gives the most power, up to 15 W, if that is another. The
  * capabilities of both sides are in the USB Power Delivery class.
  *
- * The chip also tells when there is moisture in the connector.
+ * The chip also tells when there is moisture in the connector, and when an
+ * analog audio adapter is plugged in.
  *
  * The register interface is from Samsung's driver for the Galaxy Tab S6
  * (SM-T860), drivers/ccic/s2mm005*.c and ccic_alternate.c.
@@ -75,6 +76,8 @@
 #define S2MM005_LP_DRY			BIT(5)
 #define S2MM005_LP_CABLE_ONLY		BIT(8)
 #define S2MM005_LP_SBU_CHECKED		BIT(9)
+/* Both CC lines at Ra: an analog audio adapter */
+#define S2MM005_LP_AUDIO		BIT(11)
 /* Messages received: message header, VDM header, VDOs */
 #define S2MM005_REG_RX_DIS_ID		0x0520
 #define S2MM005_REG_RX_DIS_SVID		0x0540
@@ -232,6 +235,8 @@ struct s2mm005 {
 	/* As a sink, the cable: POWER_SUPPLY_HEALTH_x */
 	int health;
 	bool attached;
+	/* The partner is an analog audio adapter; not attached with it */
+	bool audio;
 	bool vbus_on;
 	/* A role swap since the attach: the roles are the chip's, from now */
 	bool swapped;
@@ -922,6 +927,39 @@ static void s2mm005_detach(struct s2mm005 *s)
 	}
 }
 
+/*
+ * An analog audio adapter. The tablet has no switch to put its headphones on
+ * the connector's data lines, so there is only a partner to tell the user of:
+ * the port keeps its roles and its lines, and gives no VBUS.
+ */
+static void s2mm005_update_audio(struct s2mm005 *s, bool audio)
+{
+	struct typec_partner_desc desc = {
+		.accessory = TYPEC_ACCESSORY_AUDIO,
+	};
+	struct typec_partner *partner;
+
+	if (audio == s->audio)
+		return;
+
+	if (audio) {
+		partner = typec_register_partner(s->port, &desc);
+		if (IS_ERR(partner)) {
+			dev_err(s->dev, "cannot register the audio adapter: %pe\n",
+				partner);
+			return;
+		}
+		s->partner = partner;
+	} else {
+		typec_unregister_partner(s->partner);
+		s->partner = NULL;
+	}
+
+	s->audio = audio;
+	dev_dbg(s->dev, "analog audio adapter %s\n",
+		audio ? "attached" : "detached");
+}
+
 static bool s2mm005_is_source_state(u8 pd_state)
 {
 	return pd_state >= S2MM005_PD_SRC_STARTUP &&
@@ -1351,6 +1389,7 @@ static void s2mm005_update(struct s2mm005 *s)
 	s2mm005_update_moisture(s, lp_state);
 	s2mm005_update_health(s, lp_state);
 	if (s->wet) {
+		s2mm005_update_audio(s, false);
 		if (s->attached && pd_state == S2MM005_PD_DETACHED)
 			s2mm005_detach(s);
 		s2mm005_clear_irq(s);
@@ -1381,6 +1420,12 @@ static void s2mm005_update(struct s2mm005 *s)
 			s2mm005_set_lpm(s, S2MM005_LPM_AUTO);
 		s2mm005_start_alt_mode(s);
 	}
+
+	s2mm005_update_audio(s, !s->attached &&
+			     pd_state == S2MM005_PD_SRC_WAIT_NEW_CAP &&
+			     (lp_state & (S2MM005_LP_AUDIO |
+					  S2MM005_LP_CABLE_ONLY)) ==
+			     S2MM005_LP_AUDIO);
 
 	/* A cable with nothing at its other end: the chip can sleep, as stock */
 	if (pd_state == S2MM005_PD_SRC_WAIT_NEW_CAP &&
@@ -1803,6 +1848,7 @@ static void s2mm005_stop(void *data)
 	disable_irq(s->client->irq);
 
 	guard(mutex)(&s->lock);
+	s2mm005_update_audio(s, false);
 	if (s->attached)
 		s2mm005_detach(s);
 }

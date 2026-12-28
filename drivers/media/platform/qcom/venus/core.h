@@ -340,6 +340,7 @@ struct venc_controls {
 		u32 hevc;
 		u32 vp9;
 	} level;
+	u32 hevc_tier;
 
 	u32 base_priority_id;
 	u32 ltr_count;

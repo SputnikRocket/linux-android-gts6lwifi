@@ -1,3 +1,30 @@
+What:		/sys/bus/i2c/devices/<busnum>-<addr>/double_tap
+What:		/sys/bus/i2c/devices/<busnum>-<addr>/single_tap
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	linux-input@vger.kernel.org
+Description:
+		The gestures that the controller watches for while its panel is
+		off, each a boolean. They wake the system from suspend, so
+		neither works unless power/wakeup is enabled.
+
+		A double tap is reported as KEY_WAKEUP, and is on by default. A
+		single tap is reported as the event MSC_GESTURE with the value
+		1, for userspace to show the time, say, and is off by default.
+
+		With both off, the controller is off while the panel is.
+
+What:		/sys/bus/i2c/devices/<busnum>-<addr>/external_display
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	linux-input@vger.kernel.org
+Description:
+		Whether an external display is connected, as a boolean, for the
+		controller to cope with the electrical noise that brings.
+		Userspace writes it, as Samsung's software does. The setting is
+		kept while the controller is off, and set again whenever it
+		next scans.
+
 What:		/sys/bus/i2c/devices/<busnum>-<addr>/game_mode
 Date:		December 2026
 KernelVersion:	7.4
@@ -10,3 +37,16 @@ Description:
 		the cost of more power, as Samsung's software has it while a
 		game is in the foreground. The setting is kept while the
 		controller is off, and set again whenever it next scans.
+
+What:		/sys/bus/i2c/devices/<busnum>-<addr>/glove_mode
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	linux-input@vger.kernel.org
+Description:
+		Reading this file returns 1 if the controller also reports weak
+		touches, as through a glove or a thick screen protector, 0
+		otherwise. Writing a boolean turns it on or off.
+
+		It is off by default, as a finger close to the screen may then
+		count as a touch. The setting is kept while the controller is
+		off, and set again whenever it next scans.

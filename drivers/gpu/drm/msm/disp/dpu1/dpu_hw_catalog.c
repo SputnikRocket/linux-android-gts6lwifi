@@ -241,6 +241,20 @@ static const u32 wb2_formats_rgb_yuv[] = {
 	.rotation_cfg = NULL, \
 	}
 
+#define _VIG_SBLK_GAMUT(scaler_ver) \
+	{ \
+	.scaler_blk = {.name = "scaler", \
+		.version = scaler_ver, \
+		.base = 0xa00, .len = 0xa0,}, \
+	.csc_blk = {.name = "csc", \
+		.base = 0x1a00, .len = 0x100,}, \
+	.gamut_blk = {.name = "gamut", \
+		.base = 0x1d00, .len = 0x1c4,}, \
+	.format_list = plane_formats_yuv, \
+	.num_formats = ARRAY_SIZE(plane_formats_yuv), \
+	.rotation_cfg = NULL, \
+	}
+
 /* kaanapali SSPP common configuration */
 #define _VIG_SBLK_REC0_REC1(scaler_ver) \
 	{ \
@@ -303,6 +317,16 @@ static const u32 wb2_formats_rgb_yuv[] = {
 	.num_formats = ARRAY_SIZE(plane_formats), \
 	}
 
+#define _DMA_SBLK_DGM() \
+	{ \
+	.dgm_blk = { \
+		{.name = "dgm_0", .base = 0x200, .len = 0x60c,}, \
+		{.name = "dgm_1", .base = 0x1200, .len = 0x60c,}, \
+	}, \
+	.format_list = plane_formats, \
+	.num_formats = ARRAY_SIZE(plane_formats), \
+	}
+
 #define _DMA_SBLK_V13() \
 	{ \
 	.sspp_rec0_blk = {.name = "sspp_rec0", \
@@ -334,6 +358,9 @@ static const struct dpu_sspp_sub_blks dpu_vig_sblk_qseed3_1_3 =
 static const struct dpu_sspp_sub_blks dpu_vig_sblk_qseed3_1_4 =
 				_VIG_SBLK(SSPP_SCALER_VER(1, 4));
 
+static const struct dpu_sspp_sub_blks dpu_vig_sblk_qseed3_1_4_gamut =
+				_VIG_SBLK_GAMUT(SSPP_SCALER_VER(1, 4));
+
 static const struct dpu_sspp_sub_blks dpu_vig_sblk_qseed3_2_4 =
 				_VIG_SBLK(SSPP_SCALER_VER(2, 4));
 
@@ -362,6 +389,8 @@ static const struct dpu_sspp_sub_blks dpu_vig_sblk_qseed3_3_5 =
 static const struct dpu_sspp_sub_blks dpu_rgb_sblk = _RGB_SBLK();
 
 static const struct dpu_sspp_sub_blks dpu_dma_sblk = _DMA_SBLK();
+
+static const struct dpu_sspp_sub_blks dpu_dma_sblk_dgm = _DMA_SBLK_DGM();
 
 static const struct dpu_sspp_sub_blks dpu_dma_sblk_v13 = _DMA_SBLK_V13();
 

@@ -2628,6 +2628,7 @@ static int qmp_v3_calibrate_dp_phy(struct qmp_combo *qmp);
 static void qmp_v4_dp_aux_init(struct qmp_combo *qmp);
 static void qmp_v4_configure_dp_tx(struct qmp_combo *qmp);
 static int qmp_v4_configure_dp_phy(struct qmp_combo *qmp);
+static int qmp_v4_calibrate_dp_phy(struct qmp_combo *qmp);
 
 static void qmp_v8_dp_aux_init(struct qmp_combo *qmp);
 static int qmp_v8_configure_dp_clocks(struct qmp_combo *qmp);
@@ -2922,6 +2923,7 @@ static const struct qmp_phy_cfg sc8180x_usb3dpphy_cfg = {
 	.configure_dp_tx	= qmp_v4_configure_dp_tx,
 	.configure_dp_clocks	= qmp_v3_configure_dp_clocks,
 	.configure_dp_phy	= qmp_v4_configure_dp_phy,
+	.calibrate_dp_phy	= qmp_v4_calibrate_dp_phy,
 
 	.reset_list		= msm8996_usb3phy_reset_l,
 	.num_resets		= ARRAY_SIZE(msm8996_usb3phy_reset_l),
@@ -3671,6 +3673,9 @@ static int qmp_v3_calibrate_dp_phy(struct qmp_combo *qmp)
 	return 0;
 }
 
+/* The first is the default, the others are for sinks that don't answer */
+static const u8 qmp_v4_dp_aux_cfg2[] = { 0xa4, 0x24, 0x64, 0xe4 };
+
 static void qmp_v4_dp_aux_init(struct qmp_combo *qmp)
 {
 	const struct qmp_phy_cfg *cfg = qmp->cfg;
@@ -3682,9 +3687,11 @@ static void qmp_v4_dp_aux_init(struct qmp_combo *qmp)
 	/* Turn on BIAS current for PHY/PLL */
 	writel(0x17, qmp->dp_serdes + cfg->regs[QPHY_COM_BIAS_EN_CLKBUFLR_EN]);
 
+	qmp->dp_aux_cfg = 0;
+
 	writel(0x00, qmp->dp_dp_phy + QSERDES_DP_PHY_AUX_CFG0);
 	writel(0x13, qmp->dp_dp_phy + QSERDES_DP_PHY_AUX_CFG1);
-	writel(0xa4, qmp->dp_dp_phy + QSERDES_DP_PHY_AUX_CFG2);
+	writel(qmp_v4_dp_aux_cfg2[0], qmp->dp_dp_phy + QSERDES_DP_PHY_AUX_CFG2);
 	writel(0x00, qmp->dp_dp_phy + QSERDES_DP_PHY_AUX_CFG3);
 	writel(0x0a, qmp->dp_dp_phy + QSERDES_DP_PHY_AUX_CFG4);
 	writel(0x26, qmp->dp_dp_phy + QSERDES_DP_PHY_AUX_CFG5);
@@ -3804,7 +3811,8 @@ static int qmp_v456_configure_dp_phy(struct qmp_combo *qmp)
 	qmp_combo_configure_dp_mode(qmp);
 
 	writel(0x13, qmp->dp_dp_phy + QSERDES_DP_PHY_AUX_CFG1);
-	writel(0xa4, qmp->dp_dp_phy + QSERDES_DP_PHY_AUX_CFG2);
+	writel(qmp_v4_dp_aux_cfg2[qmp->dp_aux_cfg],
+	       qmp->dp_dp_phy + QSERDES_DP_PHY_AUX_CFG2);
 
 	writel(0x05, qmp->dp_dp_phy + QSERDES_V4_DP_PHY_TX0_TX1_LANE_CTL);
 	writel(0x05, qmp->dp_dp_phy + QSERDES_V4_DP_PHY_TX2_TX3_LANE_CTL);
@@ -3919,6 +3927,21 @@ static int qmp_v4_configure_dp_phy(struct qmp_combo *qmp)
 
 	writel(0x20, qmp->dp_tx + cfg->regs[QPHY_TX_TX_EMP_POST1_LVL]);
 	writel(0x20, qmp->dp_tx2 + cfg->regs[QPHY_TX_TX_EMP_POST1_LVL]);
+
+	return 0;
+}
+
+/*
+ * Another AUX setting each time that the sink hasn't answered several requests,
+ * as Qualcomm's driver does
+ */
+static int qmp_v4_calibrate_dp_phy(struct qmp_combo *qmp)
+{
+	qmp->dp_aux_cfg++;
+	qmp->dp_aux_cfg %= ARRAY_SIZE(qmp_v4_dp_aux_cfg2);
+
+	writel(qmp_v4_dp_aux_cfg2[qmp->dp_aux_cfg],
+	       qmp->dp_dp_phy + QSERDES_DP_PHY_AUX_CFG2);
 
 	return 0;
 }

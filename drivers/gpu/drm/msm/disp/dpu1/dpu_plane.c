@@ -515,7 +515,8 @@ static void _dpu_plane_setup_pixel_ext(struct dpu_hw_scaler3_cfg *scale_cfg,
 	}
 }
 
-static const struct dpu_csc_cfg *_dpu_plane_get_csc(struct dpu_sw_pipe *pipe,
+static const struct dpu_csc_cfg *_dpu_plane_get_csc(const struct drm_plane_state *state,
+						    struct dpu_sw_pipe *pipe,
 						    const struct msm_format *fmt)
 {
 	const struct dpu_csc_cfg *csc_ptr;
@@ -524,7 +525,8 @@ static const struct dpu_csc_cfg *_dpu_plane_get_csc(struct dpu_sw_pipe *pipe,
 		return NULL;
 
 	if (BIT(DPU_SSPP_CSC_10BIT) & pipe->sspp->cap->features)
-		csc_ptr = &dpu_csc10_YUV2RGB_601L;
+		csc_ptr = dpu_hw_get_csc10_yuv2rgb(state->color_encoding,
+						   state->color_range);
 	else
 		csc_ptr = &dpu_csc_YUV2RGB_601L;
 
@@ -1449,7 +1451,7 @@ static void dpu_plane_flush_csc(struct dpu_plane *pdpu, struct dpu_sw_pipe *pipe
 	if (!pipe->sspp || !pipe->sspp->ops.setup_csc)
 		return;
 
-	csc_ptr = _dpu_plane_get_csc(pipe, format);
+	csc_ptr = _dpu_plane_get_csc(pdpu->base.state, pipe, format);
 	if (!csc_ptr)
 		return;
 
@@ -1881,6 +1883,7 @@ static struct drm_plane *dpu_plane_init_common(struct drm_device *dev,
 					       bool inline_rotation,
 					       const uint32_t *format_list,
 					       uint32_t num_formats,
+					       bool csc10,
 					       enum dpu_sspp pipe)
 {
 	struct drm_plane *plane = NULL;
@@ -1921,6 +1924,19 @@ static struct drm_plane *dpu_plane_init_common(struct drm_device *dev,
 	drm_plane_create_rotation_property(plane,
 		    DRM_MODE_ROTATE_0, supported_rotations);
 
+	if (csc10) {
+		ret = drm_plane_create_color_properties(plane,
+				BIT(DRM_COLOR_YCBCR_BT601) |
+				BIT(DRM_COLOR_YCBCR_BT709) |
+				BIT(DRM_COLOR_YCBCR_BT2020),
+				BIT(DRM_COLOR_YCBCR_LIMITED_RANGE) |
+				BIT(DRM_COLOR_YCBCR_FULL_RANGE),
+				DRM_COLOR_YCBCR_BT601,
+				DRM_COLOR_YCBCR_LIMITED_RANGE);
+		if (ret)
+			DPU_ERROR("failed to install color properties, rc = %d\n", ret);
+	}
+
 	drm_plane_enable_fb_damage_clips(plane);
 
 	DPU_DEBUG("%s created for pipe:%u id:%u\n", plane->name,
@@ -1958,6 +1974,7 @@ struct drm_plane *dpu_plane_init(struct drm_device *dev,
 				      pipe_hw->cap->features & BIT(DPU_SSPP_INLINE_ROTATION),
 				      pipe_hw->cap->sblk->format_list,
 				      pipe_hw->cap->sblk->num_formats,
+				      pipe_hw->cap->features & BIT(DPU_SSPP_CSC_10BIT),
 				      pipe);
 	if (IS_ERR(plane))
 		return plane;
@@ -1986,6 +2003,7 @@ struct drm_plane *dpu_plane_init_virtual(struct drm_device *dev,
 	struct msm_drm_private *priv = dev->dev_private;
 	struct dpu_kms *kms = to_dpu_kms(priv->kms);
 	bool has_inline_rotation = false;
+	bool has_csc10 = false;
 	const u32 *format_list = NULL;
 	u32 num_formats = 0;
 	int i;
@@ -1996,6 +2014,8 @@ struct drm_plane *dpu_plane_init_virtual(struct drm_device *dev,
 
 		if (test_bit(DPU_SSPP_INLINE_ROTATION, &cfg->features))
 			has_inline_rotation = true;
+
+		has_csc10 |= test_bit(DPU_SSPP_CSC_10BIT, &cfg->features);
 
 		if (!format_list ||
 		    cfg->sblk->csc_blk.len) {
@@ -2008,6 +2028,7 @@ struct drm_plane *dpu_plane_init_virtual(struct drm_device *dev,
 				      has_inline_rotation,
 				      format_list,
 				      num_formats,
+				      has_csc10,
 				      SSPP_NONE);
 	if (IS_ERR(plane))
 		return plane;

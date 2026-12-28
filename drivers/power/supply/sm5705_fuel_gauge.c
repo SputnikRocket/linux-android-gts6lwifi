@@ -9,8 +9,14 @@
  * or another kernel loaded stays across reboots. After the battery was
  * disconnected, or its protection cut it off, the model is gone: this driver
  * then loads the one from the device tree, if there is one, the way Samsung's
- * does. It leaves a gauge that has a model alone. With none, the state of
- * charge is unknown.
+ * does, also when the gauge loses it while the system runs. It leaves a gauge
+ * that has a model alone. With none, the state of charge is unknown.
+ *
+ * The model is for a battery and a gauge at 25 degrees. Every half minute, as
+ * Samsung's driver does, this one corrects the gauge's calibration for their
+ * temperatures and for the current, and sets the resistance that the gauge
+ * takes the battery to have, for the state of charge to reach 0 as the
+ * voltage does. When the state of charge changed, it tells userspace.
  *
  * The gauge doesn't measure the battery's temperature: a thermistor in the
  * battery does, through an ADC of the board's (an IIO channel), if there
@@ -27,26 +33,32 @@
  */
 
 #include <linux/bits.h>
+#include <linux/cleanup.h>
 #include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/iio/consumer.h>
 #include <linux/interrupt.h>
+#include <linux/ktime.h>
 #include <linux/limits.h>
 #include <linux/math.h>
 #include <linux/math64.h>
 #include <linux/minmax.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/pm.h>
 #include <linux/pm_wakeirq.h>
 #include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/workqueue.h>
 
 #define SM5705_FG_REG_DEVICE_ID		0x00
 #define SM5705_FG_REG_CNTL		0x01
 #define SM5705_FG_CNTL_MIX_MODE		BIT(15)	/* current and voltage */
 #define SM5705_FG_CNTL_MEASURE_TEMP	BIT(14)	/* the gauge's own */
+#define SM5705_FG_CNTL_MANUAL_RS	BIT(11)	/* takes RS_MAN */
 #define SM5705_FG_CNTL_MANUAL_OCV	BIT(10)	/* starts from IOCV_MAN */
 #define SM5705_FG_CNTL_ALARMS		GENMASK(3, 0)
 #define SM5705_FG_REG_INT		0x02	/* cleared by reading it */
@@ -57,6 +69,8 @@
 #define SM5705_FG_REG_OCV		0x06	/* volts, 4.11 */
 #define SM5705_FG_REG_VOLTAGE		0x07	/* volts, 3.11 */
 #define SM5705_FG_REG_CURRENT		0x08	/* amperes, sign and 2.11 */
+#define SM5705_FG_REG_TEMP		0x09	/* degrees, sign and 7.8 */
+#define SM5705_FG_REG_SOC_CYCLE		0x0a
 #define SM5705_FG_REG_V_ALARM		0x0c	/* volts, 8.8 */
 #define SM5705_FG_REG_OP_STATUS		0x10
 #define SM5705_FG_OP_STATUS_MODEL	BIT(4)	/* a battery model is loaded */
@@ -65,6 +79,8 @@
 #define SM5705_FG_PARAM_UNLOCK		0x3700
 #define SM5705_FG_PARAM_LOCK		0x0000
 #define SM5705_FG_PARAM_TABLE_LAST	(SM5705_FG_TABLE_LEN - 1)
+#define SM5705_FG_REG_PARAM_RUN_UPDATE	0x14
+#define SM5705_FG_REG_SOC_CYCLE_CFG	0x15
 #define SM5705_FG_REG_VIT_PERIOD	0x1a
 #define SM5705_FG_REG_MIX_RATE		0x1b
 #define SM5705_FG_REG_MIX_INIT_BLANK	0x1c
@@ -76,6 +92,7 @@
 #define SM5705_FG_REG_RS_MIX_FACTOR	0x25
 #define SM5705_FG_REG_RS_MAX		0x26
 #define SM5705_FG_REG_RS_MIN		0x27
+#define SM5705_FG_REG_RS_MAN		0x29
 #define SM5705_FG_REG_IOCV_MAN		0x2e	/* volts, 4.11 */
 #define SM5705_FG_REG_IOCV_STATUS	0x2f
 #define SM5705_FG_IOCV_LATER		BIT(4)	/* the later samples are there */
@@ -96,6 +113,7 @@
 #define SM5705_FG_RESET_DONE		GENMASK(15, 12)	/* 0 until initialised */
 #define SM5705_FG_RESET_MARK		0xa000
 #define SM5705_FG_RESET_CODE		0x00a6
+#define SM5705_FG_RESET_OTP_CODE	0x01a6	/* its factory settings too */
 #define SM5705_FG_REG_TABLES		0xa0	/* voltages, then charges */
 #define SM5705_FG_TABLE_LEN		16
 
@@ -103,6 +121,15 @@
 #define SM5705_FG_VOLTAGE_MASK		GENMASK(13, 0)
 #define SM5705_FG_CURRENT_MASK		GENMASK(12, 0)
 #define SM5705_FG_CURRENT_SIGN		BIT(15)
+#define SM5705_FG_TEMP_MASK		GENMASK(14, 0)
+#define SM5705_FG_TEMP_SIGN		BIT(15)
+#define SM5705_FG_SOC_CYCLE_MASK	GENMASK(9, 0)
+
+/* VOLT_CAL: a slope above an offset; the offsets are a sign and 7 bits */
+#define SM5705_FG_VOLT_CAL_SLOPE_ONE	0x100
+#define SM5705_FG_VOLT_CAL_OFFSET	GENMASK(7, 0)
+#define SM5705_FG_OFFSET_SIGN		BIT(7)
+#define SM5705_FG_OFFSET_MAX		GENMASK(6, 0)
 
 /* Below this, either way, the battery is neither charging nor discharging */
 #define SM5705_FG_IDLE_CURRENT_UA	10000
@@ -123,6 +150,46 @@
 #define SM5705_FG_ALARM_EMPTY_DECIDEG	(-100)
 /* For userspace to see the battery's state before the system suspends again */
 #define SM5705_FG_ALARM_AWAKE_MS	5000
+
+/* How often the gauge is corrected: Samsung's */
+#define SM5705_FG_UPDATE_MS		30000
+
+/*
+ * Samsung's running corrections (battery0,* of its device tree for the
+ * Galaxy Tab S6). Temperatures are in degrees, voltages in uV and currents
+ * in uA.
+ */
+#define SM5705_FG_TEMP_STD		25	/* the model's */
+#define SM5705_FG_CYCLE_CFG		0x7103	/* what counts as a cycle */
+/* RS_MIX_FACTOR while charging or at a high load; otherwise the model's */
+#define SM5705_FG_RS_MIX_LOADED		0x147
+#define SM5705_FG_LOAD_UA		(-2000000)
+#define SM5705_FG_CHARGING_UA		30000
+/*
+ * The voltage that the charge current adds on the way to the battery: a step
+ * of VOLT_CAL's offset for each 130 mA
+ */
+#define SM5705_FG_CANCEL_MIN_UA		100000
+#define SM5705_FG_CANCEL_STEP_UA	130000
+/*
+ * The battery is nearly empty below these voltages, warm and cold, and more
+ * so 50 mV further down
+ */
+#define SM5705_FG_WARM			15
+#define SM5705_FG_LOW_WARM_UV		3380000
+#define SM5705_FG_LOW_COLD_UV		3320000
+#define SM5705_FG_VERY_LOW_UV		50000
+/*
+ * With next to no current, or at the end of a charge, the battery's voltage
+ * is close to its open-circuit voltage: if the gauge's is off by more, for
+ * more than so many checks, and the voltage is steady, it is the gauge
+ */
+#define SM5705_FG_REST_UA		40000
+#define SM5705_FG_TOPOFF_UA		350000
+#define SM5705_FG_TOPOFF_PERCENT	15
+#define SM5705_FG_OCV_OFF_UV		30000
+#define SM5705_FG_OCV_OFF_CHECKS	5
+#define SM5705_FG_OCV_STEADY_UV		15000
 
 /* Up to this (some 50 mA), a current barely moves the battery's voltage */
 #define SM5705_FG_IOCI_IDLE		0x67
@@ -163,6 +230,18 @@ struct sm5705_fg {
 	struct power_supply *psy;
 	struct power_supply_battery_info *info;
 	struct iio_channel *temp;	/* the battery's thermistor, if any */
+	struct mutex lock;	/* the loading of the model */
+	struct delayed_work work;
+	ktime_t updated;	/* when the work last ran */
+	u16 model[SM5705_FG_MODEL_LEN];
+	bool have_model;	/* the device tree has the model */
+	bool model_failed;	/* the model couldn't be loaded */
+	unsigned int ocv;	/* the last open-circuit voltage, as the register */
+	int uv;			/* the last voltage */
+	int avg_ua;		/* the average current, as avg_known says */
+	bool avg_known;
+	unsigned int ocv_off;	/* checks that found the gauge's voltage off */
+	int percent;		/* the last state of charge, or an error */
 	bool full;	/* charged full, and still plugged in */
 	bool low;	/* the voltage fell to the alarm's, and hasn't recovered */
 };
@@ -281,9 +360,13 @@ static int sm5705_fg_write_regs(struct sm5705_fg *fg, const u16 *model,
 	return 0;
 }
 
-/* In the order of Samsung's driver */
-static int sm5705_fg_write_model(struct sm5705_fg *fg, const u16 *model)
+/*
+ * In the order of Samsung's driver. The state of charge starts from the
+ * open-circuit voltage ocv, or if it is 0, from the gauge's samples.
+ */
+static int sm5705_fg_write_model(struct sm5705_fg *fg, unsigned int ocv)
 {
+	const u16 *model = fg->model;
 	unsigned int val, i;
 	int ret;
 
@@ -329,10 +412,10 @@ static int sm5705_fg_write_model(struct sm5705_fg *fg, const u16 *model)
 		ret = regmap_write(fg->regmap, SM5705_FG_REG_PARAM_CTRL,
 				   SM5705_FG_PARAM_LOCK |
 				   SM5705_FG_PARAM_TABLE_LAST);
+	if (!ret && !ocv)
+		ret = sm5705_fg_get_initial_ocv(fg, &ocv);
 	if (!ret)
-		ret = sm5705_fg_get_initial_ocv(fg, &val);
-	if (!ret)
-		ret = regmap_write(fg->regmap, SM5705_FG_REG_IOCV_MAN, val);
+		ret = regmap_write(fg->regmap, SM5705_FG_REG_IOCV_MAN, ocv);
 	if (ret)
 		return ret;
 
@@ -340,19 +423,76 @@ static int sm5705_fg_write_model(struct sm5705_fg *fg, const u16 *model)
 	return sm5705_fg_model_loaded(fg) ? 0 : -EIO;
 }
 
-/* The battery's model, from the device tree, for a gauge that has none */
-static int sm5705_fg_load_model(struct sm5705_fg *fg)
+/* The value that the battery's model has for a register */
+static unsigned int sm5705_fg_model_reg(struct sm5705_fg *fg, unsigned int reg)
 {
-	u16 model[SM5705_FG_MODEL_LEN];
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(sm5705_fg_model_regs); i++)
+		if (sm5705_fg_model_regs[i] == reg)
+			return fg->model[SM5705_FG_TABLES_LEN + i];
+	return 0;
+}
+
+/* The voltage alarm only, as Samsung's */
+static int sm5705_fg_enable_alarm(struct sm5705_fg *fg)
+{
+	unsigned int val;
 	int ret;
 
-	ret = device_property_read_u16_array(fg->dev,
-					     "siliconmitus,battery-model",
-					     model, ARRAY_SIZE(model));
-	if (ret)
-		return ret;
+	ret = regmap_write(fg->regmap, SM5705_FG_REG_INT_MASK,
+			   SM5705_FG_CNTL_ALARMS & ~SM5705_FG_ALARM_VOLTAGE);
+	if (!ret)
+		ret = regmap_write(fg->regmap, SM5705_FG_REG_V_ALARM,
+				   SM5705_FG_ALARM_MV * 256 / 1000);
+	if (!ret)
+		ret = regmap_update_bits(fg->regmap, SM5705_FG_REG_CNTL,
+					 SM5705_FG_CNTL_ALARMS,
+					 SM5705_FG_ALARM_VOLTAGE);
+	/* What was pending would hold the interrupt's line */
+	if (!ret)
+		ret = regmap_read(fg->regmap, SM5705_FG_REG_INT, &val);
+	return ret;
+}
 
-	return sm5705_fg_write_model(fg, model);
+/*
+ * Checks that the gauge has the battery's model, and if a dip of its supply
+ * reset it, starts it again as Samsung's driver does, from the last
+ * open-circuit voltage. Once that failed, only the periodic update retries.
+ */
+static int sm5705_fg_ensure_model(struct sm5705_fg *fg, bool retry)
+{
+	int ret;
+
+	guard(mutex)(&fg->lock);
+
+	ret = sm5705_fg_check_model(fg);
+	if (ret)
+		return ret < 0 ? ret : 0;
+	if (!fg->have_model || (fg->model_failed && !retry))
+		return -ENODATA;
+
+	ret = regmap_write(fg->regmap, SM5705_FG_REG_RESET,
+			   SM5705_FG_RESET_OTP_CODE);
+	if (!ret) {
+		msleep(100);
+		ret = sm5705_fg_write_model(fg, fg->ocv);
+	}
+	if (!ret)
+		ret = regmap_write(fg->regmap, SM5705_FG_REG_SOC_CYCLE_CFG,
+				   SM5705_FG_CYCLE_CFG);
+	if (!ret && to_i2c_client(fg->dev)->irq > 0)
+		ret = sm5705_fg_enable_alarm(fg);
+
+	fg->model_failed = ret;
+	if (ret) {
+		dev_err_ratelimited(fg->dev,
+				    "cannot load the battery model again: %d\n",
+				    ret);
+		return -ENODATA;
+	}
+	dev_warn(fg->dev, "the gauge was reset: loaded the battery model again\n");
+	return 0;
 }
 
 static int sm5705_fg_get_voltage(struct sm5705_fg *fg, int *uv)
@@ -410,8 +550,9 @@ static int sm5705_fg_get_capacity(struct sm5705_fg *fg, int *percent)
 		return 0;
 	}
 
-	if (!sm5705_fg_model_loaded(fg))
-		return -ENODATA;
+	ret = sm5705_fg_ensure_model(fg, false);
+	if (ret)
+		return ret;
 
 	ret = sm5705_fg_read(fg, SM5705_FG_REG_SOC, &val);
 	if (ret)
@@ -431,9 +572,12 @@ static int sm5705_fg_get_charge_counter(struct sm5705_fg *fg, int *uah)
 	unsigned int val;
 	int ret;
 
-	if (!fg->info || fg->info->charge_full_design_uah < 0 ||
-	    !sm5705_fg_model_loaded(fg))
+	if (!fg->info || fg->info->charge_full_design_uah < 0)
 		return -ENODATA;
+
+	ret = sm5705_fg_ensure_model(fg, false);
+	if (ret)
+		return ret;
 
 	ret = sm5705_fg_read(fg, SM5705_FG_REG_SOC, &val);
 	if (ret)
@@ -584,6 +728,17 @@ static int sm5705_fg_get_property(struct power_supply *psy,
 		return ret;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		return sm5705_fg_get_current(fg, &val->intval);
+	case POWER_SUPPLY_PROP_CURRENT_AVG:
+		if (!READ_ONCE(fg->avg_known))
+			return sm5705_fg_get_current(fg, &val->intval);
+		val->intval = READ_ONCE(fg->avg_ua);
+		return 0;
+	case POWER_SUPPLY_PROP_CYCLE_COUNT:
+		/* From when the gauge last lost its power */
+		ret = sm5705_fg_read(fg, SM5705_FG_REG_SOC_CYCLE, &reg);
+		if (!ret)
+			val->intval = reg & SM5705_FG_SOC_CYCLE_MASK;
+		return ret;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
 		if (!fg->info || fg->info->charge_full_design_uah < 0)
 			return -ENODATA;
@@ -607,6 +762,8 @@ static const enum power_supply_property sm5705_fg_properties[] = {
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_VOLTAGE_OCV,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_CURRENT_AVG,
+	POWER_SUPPLY_PROP_CYCLE_COUNT,
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
 	POWER_SUPPLY_PROP_TEMP,
@@ -621,6 +778,229 @@ static const struct power_supply_desc sm5705_fg_desc = {
 	/* Plugged in or out: the status changes */
 	.external_power_changed = power_supply_changed,
 };
+
+static int sm5705_fg_get_offset(unsigned int val)
+{
+	int offset = val & SM5705_FG_OFFSET_MAX;
+
+	return val & SM5705_FG_OFFSET_SIGN ? -offset : offset;
+}
+
+static unsigned int sm5705_fg_make_offset(int offset)
+{
+	unsigned int val = min(abs(offset), SM5705_FG_OFFSET_MAX);
+
+	return offset < 0 ? val | SM5705_FG_OFFSET_SIGN : val;
+}
+
+/* Writes a register that doesn't have the value yet */
+static int sm5705_fg_set(struct sm5705_fg *fg, unsigned int reg,
+			 unsigned int val)
+{
+	return regmap_update_bits(fg->regmap, reg, U16_MAX, val);
+}
+
+/*
+ * The calibration of the voltage and the current: the model's, with
+ * Samsung's corrections for the current and for how far the gauge (gauge)
+ * and the battery (battery) are from the model's temperature, in degrees
+ */
+static int sm5705_fg_calibrate(struct sm5705_fg *fg, int ua, int gauge,
+			       int battery)
+{
+	unsigned int volt_cal = sm5705_fg_model_reg(fg, SM5705_FG_REG_VOLT_CAL);
+	int volt_offset = sm5705_fg_get_offset(volt_cal);
+	int curr_offset = sm5705_fg_get_offset(sm5705_fg_model_reg(fg,
+						SM5705_FG_REG_CURR_OFFSET));
+	int charge = sm5705_fg_model_reg(fg, SM5705_FG_REG_CURR_P_SLOPE);
+	int discharge = sm5705_fg_model_reg(fg, SM5705_FG_REG_CURR_N_SLOPE);
+	unsigned int mix;
+	int ret;
+
+	if (ua > SM5705_FG_CANCEL_MIN_UA)
+		volt_offset -= ua / SM5705_FG_CANCEL_STEP_UA;
+	volt_cal &= ~SM5705_FG_VOLT_CAL_OFFSET;
+	volt_cal += gauge / 15 * SM5705_FG_VOLT_CAL_SLOPE_ONE;
+	volt_cal |= sm5705_fg_make_offset(volt_offset);
+
+	if (gauge > 0) {
+		curr_offset += gauge / 11;
+		charge += gauge / 6;
+		discharge -= gauge / 11;
+	} else {
+		curr_offset -= -gauge / 8;
+		charge += -gauge / 6;
+		discharge += -gauge / 9;
+	}
+
+	if (battery > 0) {
+		discharge += battery / 3;
+	} else {
+		charge += -battery / 2 * 3;
+		discharge += -battery / 2 * 3;
+	}
+
+	if (ua >= SM5705_FG_CHARGING_UA || ua < SM5705_FG_LOAD_UA)
+		mix = SM5705_FG_RS_MIX_LOADED;
+	else
+		mix = sm5705_fg_model_reg(fg, SM5705_FG_REG_RS_MIX_FACTOR);
+
+	ret = sm5705_fg_set(fg, SM5705_FG_REG_RS_MIX_FACTOR, mix);
+	if (!ret)
+		ret = sm5705_fg_set(fg, SM5705_FG_REG_VOLT_CAL, volt_cal);
+	if (!ret)
+		ret = sm5705_fg_set(fg, SM5705_FG_REG_CURR_OFFSET,
+				    sm5705_fg_make_offset(curr_offset));
+	if (!ret)
+		ret = sm5705_fg_set(fg, SM5705_FG_REG_CURR_P_SLOPE, charge);
+	if (!ret)
+		ret = sm5705_fg_set(fg, SM5705_FG_REG_CURR_N_SLOPE, discharge);
+	return ret;
+}
+
+/*
+ * The battery's resistance: the gauge works it out by itself, or with a
+ * given low one, trusts the voltage more
+ */
+static int sm5705_fg_set_resistance(struct sm5705_fg *fg, unsigned int rs)
+{
+	unsigned int val;
+	int ret, ret2;
+
+	if (!rs)
+		return regmap_clear_bits(fg->regmap, SM5705_FG_REG_CNTL,
+					 SM5705_FG_CNTL_MANUAL_RS);
+
+	ret = regmap_read(fg->regmap, SM5705_FG_REG_RS_MAN, &val);
+	if (ret)
+		return ret;
+	if (val != rs) {
+		ret = regmap_write(fg->regmap, SM5705_FG_REG_PARAM_RUN_UPDATE, 1);
+		if (!ret)
+			ret = regmap_write(fg->regmap, SM5705_FG_REG_RS_MAN, rs);
+		/* Left at 1, the gauge would stop */
+		ret2 = regmap_write(fg->regmap, SM5705_FG_REG_PARAM_RUN_UPDATE, 0);
+		if (ret || ret2)
+			return ret ?: ret2;
+	}
+	return regmap_set_bits(fg->regmap, SM5705_FG_REG_CNTL,
+			       SM5705_FG_CNTL_MANUAL_RS);
+}
+
+/* The resistance to set: 0, for the gauge's own, but near empty or when off */
+static unsigned int sm5705_fg_resistance(struct sm5705_fg *fg, int ua, int uv,
+					 int percent, int degrees)
+{
+	unsigned int rs = sm5705_fg_model_reg(fg, SM5705_FG_REG_AUTO_RS_MAN);
+	int ocv = sm5705_fg_to_micro(fg->ocv);
+	int highest = max(uv, fg->uv);
+	int low;
+
+	if (abs(ua) >= SM5705_FG_REST_UA &&
+	    (ua <= SM5705_FG_TOPOFF_UA / 3 || ua >= SM5705_FG_TOPOFF_UA ||
+	     percent < SM5705_FG_TOPOFF_PERCENT))
+		fg->ocv_off = 0;
+	else if (abs(ocv - uv) > SM5705_FG_OCV_OFF_UV &&
+		 fg->ocv_off <= SM5705_FG_OCV_OFF_CHECKS)
+		fg->ocv_off++;
+
+	if (fg->ocv_off > SM5705_FG_OCV_OFF_CHECKS) {
+		if (abs(uv - fg->uv) <= SM5705_FG_OCV_STEADY_UV)
+			return rs;
+		fg->ocv_off = 0;
+		return 0;
+	}
+
+	low = degrees > SM5705_FG_WARM ? SM5705_FG_LOW_WARM_UV :
+					 SM5705_FG_LOW_COLD_UV;
+	/* Both this voltage and the last */
+	if (!fg->uv || ua >= SM5705_FG_CHARGING_UA || highest >= low)
+		return 0;
+	return highest < low - SM5705_FG_VERY_LOW_UV ? rs / 2 : rs;
+}
+
+/* With the model's own values to correct */
+static int sm5705_fg_correct(struct sm5705_fg *fg, int ua, int percent)
+{
+	int degrees = SM5705_FG_TEMP_STD, gauge, uv, ret;
+	unsigned int val;
+
+	ret = sm5705_fg_get_voltage(fg, &uv);
+	if (!ret)
+		ret = sm5705_fg_read(fg, SM5705_FG_REG_OCV, &val);
+	if (ret)
+		return ret;
+	fg->ocv = val & SM5705_FG_OCV_MASK;
+
+	ret = sm5705_fg_read(fg, SM5705_FG_REG_TEMP, &val);
+	if (ret)
+		return ret;
+	gauge = (val & SM5705_FG_TEMP_MASK) / 256;
+	if (val & SM5705_FG_TEMP_SIGN)
+		gauge = -gauge;
+
+	if (!sm5705_fg_get_temp(fg, &degrees))
+		degrees /= 10;
+
+	ret = sm5705_fg_set_resistance(fg, sm5705_fg_resistance(fg, ua, uv,
+								percent,
+								degrees));
+	fg->uv = uv;
+	if (ret)
+		return ret;
+
+	/* As Samsung's: an update that was left open stops the gauge */
+	ret = sm5705_fg_set(fg, SM5705_FG_REG_PARAM_RUN_UPDATE, 0);
+	if (ret)
+		return ret;
+
+	return sm5705_fg_calibrate(fg, ua, gauge - SM5705_FG_TEMP_STD,
+				   degrees - SM5705_FG_TEMP_STD);
+}
+
+static void sm5705_fg_work(struct work_struct *work)
+{
+	struct sm5705_fg *fg = container_of(to_delayed_work(work),
+					    struct sm5705_fg, work);
+	int percent, ua, ret;
+
+	fg->updated = ktime_get_boottime();
+
+	ret = sm5705_fg_ensure_model(fg, true);
+	if (!ret)
+		ret = sm5705_fg_get_current(fg, &ua);
+	if (!ret) {
+		/* Samsung's average */
+		WRITE_ONCE(fg->avg_ua, fg->avg_known ? (fg->avg_ua + ua) / 2 : ua);
+		WRITE_ONCE(fg->avg_known, true);
+
+		ret = sm5705_fg_get_capacity(fg, &percent);
+	}
+	if (!ret && fg->have_model) {
+		ret = sm5705_fg_correct(fg, ua, percent);
+		if (ret)
+			dev_err_ratelimited(fg->dev,
+					    "cannot correct the gauge: %d\n", ret);
+		ret = 0;
+	}
+
+	if (ret)
+		percent = ret;
+	if (percent != fg->percent) {
+		fg->percent = percent;
+		power_supply_changed(fg->psy);
+	}
+
+	queue_delayed_work(system_freezable_power_efficient_wq, &fg->work,
+			   msecs_to_jiffies(SM5705_FG_UPDATE_MS));
+}
+
+static void sm5705_fg_stop(void *data)
+{
+	struct sm5705_fg *fg = data;
+
+	cancel_delayed_work_sync(&fg->work);
+}
 
 static irqreturn_t sm5705_fg_irq(int irq, void *data)
 {
@@ -641,24 +1021,11 @@ static irqreturn_t sm5705_fg_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-/* The voltage alarm only, as Samsung's */
 static int sm5705_fg_setup_alarm(struct sm5705_fg *fg, int irq)
 {
-	unsigned int val;
 	int ret;
 
-	ret = regmap_write(fg->regmap, SM5705_FG_REG_INT_MASK,
-			   SM5705_FG_CNTL_ALARMS & ~SM5705_FG_ALARM_VOLTAGE);
-	if (!ret)
-		ret = regmap_write(fg->regmap, SM5705_FG_REG_V_ALARM,
-				   SM5705_FG_ALARM_MV * 256 / 1000);
-	if (!ret)
-		ret = regmap_update_bits(fg->regmap, SM5705_FG_REG_CNTL,
-					 SM5705_FG_CNTL_ALARMS,
-					 SM5705_FG_ALARM_VOLTAGE);
-	/* What was pending would hold the interrupt's line */
-	if (!ret)
-		ret = regmap_read(fg->regmap, SM5705_FG_REG_INT, &val);
+	ret = sm5705_fg_enable_alarm(fg);
 	if (ret)
 		return ret;
 
@@ -673,6 +1040,20 @@ static int sm5705_fg_setup_alarm(struct sm5705_fg *fg, int irq)
 
 	return devm_pm_set_wake_irq(fg->dev, irq);
 }
+
+/* The work's timer doesn't count the time in suspend */
+static int sm5705_fg_resume(struct device *dev)
+{
+	struct sm5705_fg *fg = i2c_get_clientdata(to_i2c_client(dev));
+
+	if (ktime_ms_delta(ktime_get_boottime(), fg->updated) >=
+	    SM5705_FG_UPDATE_MS)
+		mod_delayed_work(system_freezable_power_efficient_wq, &fg->work, 0);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(sm5705_fg_pm_ops, NULL,
+				sm5705_fg_resume);
 
 static const struct regmap_config sm5705_fg_regmap_config = {
 	.reg_bits = 8,
@@ -695,6 +1076,13 @@ static int sm5705_fg_probe(struct i2c_client *client)
 		return -ENOMEM;
 
 	fg->dev = dev;
+	fg->percent = -ENODATA;
+	i2c_set_clientdata(client, fg);
+	INIT_DEFERRABLE_WORK(&fg->work, sm5705_fg_work);
+	ret = devm_mutex_init(dev, &fg->lock);
+	if (ret)
+		return ret;
+
 	fg->regmap = devm_regmap_init_i2c(client, &sm5705_fg_regmap_config);
 	if (IS_ERR(fg->regmap))
 		return dev_err_probe(dev, PTR_ERR(fg->regmap),
@@ -712,13 +1100,20 @@ static int sm5705_fg_probe(struct i2c_client *client)
 		fg->temp = NULL;
 	}
 
+	ret = device_property_read_u16_array(dev, "siliconmitus,battery-model",
+					     fg->model, ARRAY_SIZE(fg->model));
+	if (ret && ret != -EINVAL)
+		return dev_err_probe(dev, ret, "invalid battery model\n");
+	fg->have_model = !ret;
+
 	ret = sm5705_fg_check_model(fg);
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "cannot read the gauge's state\n");
 	if (ret) {
 		dev_dbg(dev, "device ID %#x, battery model loaded\n", id);
 	} else {
-		ret = sm5705_fg_load_model(fg);
+		ret = fg->have_model ? sm5705_fg_write_model(fg, 0) : -ENODATA;
+		fg->model_failed = ret;
 		if (ret)
 			dev_warn(dev,
 				 "device ID %#x, no battery model loaded (%d): state of charge unknown\n",
@@ -727,6 +1122,10 @@ static int sm5705_fg_probe(struct i2c_client *client)
 			dev_info(dev, "device ID %#x, loaded the battery model\n",
 				 id);
 	}
+
+	ret = sm5705_fg_set(fg, SM5705_FG_REG_SOC_CYCLE_CFG, SM5705_FG_CYCLE_CFG);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot set up the cycle count\n");
 
 	psy_cfg.drv_data = fg;
 	psy_cfg.fwnode = dev_fwnode(dev);
@@ -743,10 +1142,21 @@ static int sm5705_fg_probe(struct i2c_client *client)
 		ret = sm5705_fg_setup_alarm(fg, client->irq);
 		if (ret)
 			return dev_err_probe(dev, ret,
-					     "cannot set up the voltage alarm\n");
+					     "cannot set up the alarms\n");
 	}
 
+	ret = devm_add_action_or_reset(dev, sm5705_fg_stop, fg);
+	if (ret)
+		return ret;
+	queue_delayed_work(system_freezable_power_efficient_wq, &fg->work, 0);
+
 	return 0;
+}
+
+/* The gauge goes on by itself; the bus doesn't */
+static void sm5705_fg_shutdown(struct i2c_client *client)
+{
+	sm5705_fg_stop(i2c_get_clientdata(client));
 }
 
 static const struct of_device_id sm5705_fg_of_match[] = {
@@ -765,8 +1175,10 @@ static struct i2c_driver sm5705_fg_driver = {
 	.driver = {
 		.name = "sm5705-fuel-gauge",
 		.of_match_table = sm5705_fg_of_match,
+		.pm = pm_sleep_ptr(&sm5705_fg_pm_ops),
 	},
 	.probe = sm5705_fg_probe,
+	.shutdown = sm5705_fg_shutdown,
 	.id_table = sm5705_fg_id,
 };
 module_i2c_driver(sm5705_fg_driver);

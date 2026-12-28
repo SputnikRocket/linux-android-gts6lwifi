@@ -73,7 +73,7 @@ board's configuration, documentation and boot diagnostics.
 | `drivers/power/supply/sm5705_fuel_gauge.c`, `sm5705_charger.c`, `power_supply_core.c` | The SM5705's fuel gauge and charger (whose boost powers the USB port for OTG; fast charging; a cooling device; userspace's charge behaviour and float voltage), and the battery's charging past its alert temperatures |
 | `drivers/media/platform/qcom/venus/` | SM8150's video encoder and decoder (IRIS1) |
 | `drivers/media/platform/qcom/camss/`, `drivers/media/i2c/s5k4ha.c` | SM8150's camera subsystem (Titan 175), and the S5K4HA and S5K5E9 sensors |
-| `sound/soc/qcom/sm8250.c`, `sound/soc/codecs/cs35l41*`, `cs48l32*` | TDM speakers and Quinary MI2S capture on the SM8250 machine driver (which now takes SM8150); the amplifiers' slot width and brownout controls; the CS48L33 and its microphone supply and bias |
+| `sound/soc/qcom/sm8250.c`, `sound/soc/codecs/cs35l41*`, `cs48l32*` | TDM speakers and Quinary MI2S capture on the SM8250 machine driver (which now takes SM8150); the amplifiers' slot width and brownout controls; the CS48L33 and its microphone supply and bias, and its DSP, which can listen for hotwords and wake the tablet |
 | `sound/soc/qcom/qdsp6/q6asm.c`, `q6asm-dai.c` | Compressed playback's volume and position, its pause and end while it drains, and the gapless next track's stream; a stream that starts again after an underrun |
 | `drivers/net/wireless/ath/ath10k/` | WCN3990-family fixes, some of them posted upstream: protected management frames, disconnecting, and recovering from a firmware crash |
 | `net/qrtr/`, `drivers/soc/qcom/qcom_pd_mapper.c`, `drivers/misc/fastrpc.c` | QRTR announcements, SM8150's sensor protection domain, and FastRPC buffers for SM8150's SLPI |
@@ -504,6 +504,14 @@ frozen until the next power-on.
   idle seconds, so that the access point doesn't drop the tablet, and
   listens to every third DTIM beacon, at least once a second, as stock has
   it (unless it says that it chooses the interval itself).
+* **To be tested**: the firmware looks for known networks by itself while
+  nothing is connected (a scheduled scan, `WMI_SERVICE_NLO`), also while
+  the tablet sleeps; it runs Android's packet filter
+  (`WMI_SERVICE_BPF_OFFLOAD`), which reaches ath10k through Qualcomm's
+  vendor command; and it counts the radio's time, which is in the survey
+  (`iw dev wlan0 survey dump`). `wmi_services` in ath10k's debugfs
+  directory says what the firmware has. An access point on another channel
+  than the station's needs `WMI_SERVICE_ADAPTIVE_OCS`.
 * The factory's MAC address is in a file on stock's `efs` partition. The
   AOSP build gives it to ath10k (`ath10k_core`'s `mac_address` parameter)
   before it starts the modem. Without it, ath10k takes the firmware's, or a
@@ -651,6 +659,9 @@ Four speakers, two at each end, each with a Cirrus Logic CS35L41 amplifier
   data line (GPIOs 149 to 152), the SoC being the I2S master at 48 kHz; its
   SYSCLK (98.304 MHz) runs from its FLL, locked to the bit clock, which the
   SM8250 machine driver sets up.
+* The CS48L33's DSP can listen for a hotword on its own, which the AOSP tree's
+  sound trigger HAL sets up: its FLL then runs from the 32 kHz sleep clock,
+  so that it goes on in suspend, and its interrupt wakes the tablet.
 
 ### Sensors
 

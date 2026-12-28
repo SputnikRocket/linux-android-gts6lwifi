@@ -233,3 +233,33 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-27 `774cbf993` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Give the amplifiers' DSPs stock's input**
   Found by comparing with stock's driver, for clicks at volume steps 14 and 15.
   Whether it is their cause is to be tested.
+
+- 2026-12-28 `aa5954448` **ASoC: wm_adsp: Give a card that is bound again its firmware controls**
+  After the ADSP restarts, the sound card is a new one, and the amplifiers'
+  speaker protection had no controls on it. The HAL's side is in the AOSP tree.
+  To be tested: sound a few seconds after the ADSP is made to restart.
+
+- 2026-12-28 `25f9c9e19` **ASoC: qcom: sm8250: Play 24 bits on TDM ports**
+  Stock plays 16. To be tested: the speakers are as loud as before. Far too
+  quiet would mean that the ADSP takes the samples from the upper 24 bits.
+
+- 2026-12-28 `6ac8798cd` **ASoC: wm_adsp: Report a voice trigger of any buffer**
+  The CS48L33's firmware has three; a trigger was lost unless the last one had it.
+
+- 2026-12-28 `fe30e2948` **ASoC: dt-bindings: cirrus,cs48l32: Allow a wakeup source**
+  For the board's device tree, below.
+
+- 2026-12-28 `e7f3a6c2d` **ASoC: cs48l32: Add the second voice control stream**
+  The one that stock's hotword detector writes what it heard to.
+
+- 2026-12-28 `db97b6f45` **ASoC: cs48l32: Let a voice trigger wake the system**
+  The codec stays on in suspend while its DSP listens.
+
+- 2026-12-28 `7827af5a2` **ASoC: qcom: sm8250: Clock the CS48L32 while its DSP listens**
+  From the 32 kHz sleep clock, as on stock, since the ADSP's clock stops in
+  suspend.
+
+- 2026-12-28 `e87defeb0` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Let the codec listen for hotwords**
+  With the AOSP tree's sound trigger HAL. To be tested: recordings as before,
+  also while a hotword is listened for, and a hotword waking the tablet. Its
+  stream is the sound card's device 9: a link added before it moves it.

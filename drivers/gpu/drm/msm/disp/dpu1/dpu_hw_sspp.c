@@ -2,6 +2,7 @@
 /* Copyright (c) 2015-2018, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/bitfield.h>
 #include <linux/debugfs.h>
 
 #include "dpu_hwio.h"
@@ -10,6 +11,7 @@
 #include "dpu_hw_sspp.h"
 #include "dpu_kms.h"
 
+#include <drm/drm_color_mgmt.h>
 #include <drm/drm_file.h>
 #include <drm/drm_managed.h>
 
@@ -140,6 +142,43 @@
 #define VIG_CSC_10_SRC_DATAFMT BIT(1)
 #define VIG_CSC_10_EN          BIT(0)
 #define CSC_10BIT_OFFSET       4
+
+/* Gamut block: a 1D and a 3D LUT, each with two banks */
+#define GAMUT_OP_MODE			0x0
+#define GAMUT_OP_LUT1D_BANK		BIT(9)
+#define GAMUT_OP_LUT1D_EN		BIT(8)
+#define GAMUT_OP_MODE_MASK		GENMASK(4, 2)
+#define GAMUT_OP_MODE_17A		0
+#define GAMUT_OP_MODE_17B		4
+#define GAMUT_OP_EN			BIT(0)
+#define GAMUT_TABLE_SEL			0x4
+#define GAMUT_TABLE_SEL_TABLE(n)	(BIT(12) << (n))
+#define GAMUT_TABLE_SEL_BANK_B		BIT(11)
+#define GAMUT_UPPER_COLOR		0x8
+#define GAMUT_LOWER_COLOR		0xc
+#define GAMUT_UNPREMULT			0x1a0
+#define GAMUT_UNPREMULT_EN		BIT(0)
+#define GAMUT_LUT1D_INDEX		0x1b0
+#define GAMUT_LUT1D_GREEN		0x1b4
+#define GAMUT_LUT1D_BLUE		0x1b8
+#define GAMUT_LUT1D_RED			0x1bc
+#define GAMUT_LUT1D_DITHER		0x1c0
+#define GAMUT_NUM_TABLES		4
+#define GAMUT_LUT_BITS			10
+
+/* DGM block, one for each rectangle */
+#define DGM_CSC_OP_MODE			0x0
+#define DGM_CSC_EN			BIT(0)
+#define DGM_CSC_COEFF			0x4
+#define DGM_LUT				0x200
+#define DGM_POST_LUT			0x400
+#define DGM_OP_MODE			0x604
+#define DGM_OP_POST_LUT_EN		BIT(2)
+#define DGM_OP_LUT_EN			BIT(1)
+#define DGM_OP_UNPREMULT_EN		BIT(0)
+#define DGM_LUT_DITHER			0x608
+#define DGM_LUT_BITS			12
+#define DGM_POST_LUT_BITS		10
 
 /* traffic shaper clock in Hz */
 #define TS_CLK			19200000
@@ -550,6 +589,186 @@ void dpu_hw_sspp_setup_csc(struct dpu_hw_sspp *ctx,
 	dpu_hw_csc_setup(&ctx->hw, offset, data, csc10);
 }
 
+static u32 dpu_hw_sspp_pack_lut(u32 even, u32 odd, int bits)
+{
+	return drm_color_lut32_extract(even, bits) |
+	       drm_color_lut32_extract(odd, bits) << 16;
+}
+
+static void dpu_hw_sspp_load_gamut_lut1d(struct dpu_hw_sspp *ctx, u32 base,
+					 const struct drm_color_lut32 *lut)
+{
+	struct dpu_hw_blk_reg_map *c = &ctx->hw;
+	int i;
+
+	DPU_REG_WRITE(c, base + GAMUT_LUT1D_INDEX, 0);
+	for (i = 0; i < DPU_SSPP_LUT_SIZE; i += 2)
+		DPU_REG_WRITE(c, base + GAMUT_LUT1D_GREEN,
+			      dpu_hw_sspp_pack_lut(lut[i].green, lut[i + 1].green,
+						   GAMUT_LUT_BITS));
+
+	DPU_REG_WRITE(c, base + GAMUT_LUT1D_INDEX, 0);
+	for (i = 0; i < DPU_SSPP_LUT_SIZE; i += 2)
+		DPU_REG_WRITE(c, base + GAMUT_LUT1D_BLUE,
+			      dpu_hw_sspp_pack_lut(lut[i].blue, lut[i + 1].blue,
+						   GAMUT_LUT_BITS));
+
+	DPU_REG_WRITE(c, base + GAMUT_LUT1D_INDEX, 0);
+	for (i = 0; i < DPU_SSPP_LUT_SIZE; i += 2)
+		DPU_REG_WRITE(c, base + GAMUT_LUT1D_RED,
+			      dpu_hw_sspp_pack_lut(lut[i].red, lut[i + 1].red,
+						   GAMUT_LUT_BITS));
+
+	DPU_REG_WRITE(c, base + GAMUT_LUT1D_DITHER, 0);
+}
+
+static void dpu_hw_sspp_load_gamut_lut(struct dpu_hw_sspp *ctx, u32 base,
+				       u32 bank,
+				       const struct drm_color_lut32 *lut)
+{
+	const int size = DPU_SSPP_GAMUT_LUT_SIZE * DPU_SSPP_GAMUT_LUT_SIZE *
+			 DPU_SSPP_GAMUT_LUT_SIZE;
+	struct dpu_hw_blk_reg_map *c = &ctx->hw;
+	int i, table;
+
+	/* Four tables, to read the corners of a tetrahedron at once */
+	for (table = 0; table < GAMUT_NUM_TABLES; table++) {
+		DPU_REG_WRITE(c, base + GAMUT_TABLE_SEL,
+			      GAMUT_TABLE_SEL_TABLE(table) | bank);
+
+		for (i = table; i < size; i += GAMUT_NUM_TABLES) {
+			u32 red = drm_color_lut32_extract(lut[i].red, GAMUT_LUT_BITS);
+			u32 green = drm_color_lut32_extract(lut[i].green, GAMUT_LUT_BITS);
+			u32 blue = drm_color_lut32_extract(lut[i].blue, GAMUT_LUT_BITS);
+
+			/* The upper color completes the entry */
+			DPU_REG_WRITE(c, base + GAMUT_LOWER_COLOR, green << 16 | blue);
+			DPU_REG_WRITE(c, base + GAMUT_UPPER_COLOR, red);
+		}
+	}
+}
+
+/* Load the bank of a LUT that is not in use, and switch to it */
+static void dpu_hw_sspp_setup_gamut(struct dpu_sw_pipe *pipe,
+				    const struct dpu_sspp_color_cfg *cfg)
+{
+	struct dpu_hw_sspp *ctx = pipe->sspp;
+	u32 base = ctx->cap->sblk->gamut_blk.base;
+	bool enable = cfg->block == DPU_SSPP_COLOR_GAMUT;
+	u32 op_mode = 0;
+	u32 old_op_mode;
+
+	if (!enable) {
+		DPU_REG_WRITE(&ctx->hw, base + GAMUT_OP_MODE, 0);
+		DPU_REG_WRITE(&ctx->hw, base + GAMUT_UNPREMULT, 0);
+		return;
+	}
+
+	old_op_mode = DPU_REG_READ(&ctx->hw, base + GAMUT_OP_MODE);
+
+	if (cfg->lut.entries) {
+		u32 bank = old_op_mode & GAMUT_OP_LUT1D_BANK;
+
+		if (cfg->lut.seq != ctx->lut_seq[0] ||
+		    !(old_op_mode & GAMUT_OP_LUT1D_EN)) {
+			if (old_op_mode & GAMUT_OP_LUT1D_EN)
+				bank ^= GAMUT_OP_LUT1D_BANK;
+			dpu_hw_sspp_load_gamut_lut1d(ctx, base, cfg->lut.entries);
+			ctx->lut_seq[0] = cfg->lut.seq;
+		}
+
+		op_mode |= bank | GAMUT_OP_LUT1D_EN;
+	}
+
+	if (cfg->gamut_lut.entries) {
+		u32 mode = FIELD_GET(GAMUT_OP_MODE_MASK, old_op_mode);
+
+		if (cfg->gamut_lut.seq != ctx->gamut_lut_seq ||
+		    !(old_op_mode & GAMUT_OP_EN)) {
+			mode = mode == GAMUT_OP_MODE_17B ? GAMUT_OP_MODE_17A :
+							   GAMUT_OP_MODE_17B;
+			dpu_hw_sspp_load_gamut_lut(ctx, base,
+						   mode == GAMUT_OP_MODE_17B ?
+							GAMUT_TABLE_SEL_BANK_B : 0,
+						   cfg->gamut_lut.entries);
+			ctx->gamut_lut_seq = cfg->gamut_lut.seq;
+		}
+
+		op_mode |= FIELD_PREP(GAMUT_OP_MODE_MASK, mode) | GAMUT_OP_EN;
+	}
+
+	DPU_REG_WRITE(&ctx->hw, base + GAMUT_UNPREMULT,
+		      cfg->unpremult ? GAMUT_UNPREMULT_EN : 0);
+	DPU_REG_WRITE(&ctx->hw, base + GAMUT_OP_MODE, op_mode);
+}
+
+static void dpu_hw_sspp_load_dgm_lut(struct dpu_hw_sspp *ctx, u32 offset,
+				     const struct drm_color_lut32 *lut, int bits)
+{
+	int i;
+
+	for (i = 0; i < DPU_SSPP_LUT_SIZE; i += 2)
+		DPU_REG_WRITE(&ctx->hw, offset + i * 2,
+			      dpu_hw_sspp_pack_lut(lut[i].red, lut[i + 1].red, bits));
+}
+
+static void dpu_hw_sspp_setup_dgm(struct dpu_sw_pipe *pipe,
+				  const struct dpu_sspp_color_cfg *cfg)
+{
+	struct dpu_hw_sspp *ctx = pipe->sspp;
+	int rect = pipe->multirect_index == DPU_SSPP_RECT_1;
+	u32 base = ctx->cap->sblk->dgm_blk[rect].base;
+	u32 op_mode = 0;
+
+	if (cfg->block != DPU_SSPP_COLOR_DGM) {
+		DPU_REG_WRITE(&ctx->hw, base + DGM_OP_MODE, 0);
+		DPU_REG_WRITE(&ctx->hw, base + DGM_CSC_OP_MODE, 0);
+		return;
+	}
+
+	if (cfg->unpremult)
+		op_mode |= DGM_OP_UNPREMULT_EN;
+
+	if (cfg->lut.entries) {
+		if (cfg->lut.seq != ctx->lut_seq[rect]) {
+			dpu_hw_sspp_load_dgm_lut(ctx, base + DGM_LUT,
+						 cfg->lut.entries, DGM_LUT_BITS);
+			DPU_REG_WRITE(&ctx->hw, base + DGM_LUT_DITHER, 0);
+			ctx->lut_seq[rect] = cfg->lut.seq;
+		}
+		op_mode |= DGM_OP_LUT_EN;
+	}
+
+	if (cfg->csc)
+		dpu_hw_csc_matrix_setup(&ctx->hw, base + DGM_CSC_COEFF, cfg->csc);
+
+	if (cfg->post_lut.entries) {
+		if (cfg->post_lut.seq != ctx->post_lut_seq) {
+			dpu_hw_sspp_load_dgm_lut(ctx, base + DGM_POST_LUT,
+						 cfg->post_lut.entries,
+						 DGM_POST_LUT_BITS);
+			ctx->post_lut_seq = cfg->post_lut.seq;
+		}
+		op_mode |= DGM_OP_POST_LUT_EN;
+	}
+
+	DPU_REG_WRITE(&ctx->hw, base + DGM_CSC_OP_MODE, cfg->csc ? DGM_CSC_EN : 0);
+	DPU_REG_WRITE(&ctx->hw, base + DGM_OP_MODE, op_mode);
+}
+
+/**
+ * dpu_hw_sspp_reset_color - forget which color LUTs are loaded
+ * @ctx: Pointer to pipe context
+ *
+ * To be called once the hardware may have lost them.
+ */
+void dpu_hw_sspp_reset_color(struct dpu_hw_sspp *ctx)
+{
+	memset(ctx->lut_seq, 0, sizeof(ctx->lut_seq));
+	ctx->gamut_lut_seq = 0;
+	ctx->post_lut_seq = 0;
+}
+
 static void dpu_hw_sspp_setup_solidfill(struct dpu_sw_pipe *pipe, u32 color)
 {
 	struct dpu_hw_sspp *ctx = pipe->sspp;
@@ -653,6 +872,11 @@ static void _setup_layer_ops(struct dpu_hw_sspp *c,
 	if (test_bit(DPU_SSPP_CSC, &features) ||
 		test_bit(DPU_SSPP_CSC_10BIT, &features))
 		c->ops.setup_csc = dpu_hw_sspp_setup_csc;
+
+	if (c->cap->sblk->gamut_blk.len)
+		c->ops.setup_color = dpu_hw_sspp_setup_gamut;
+	else if (c->cap->sblk->dgm_blk[0].len)
+		c->ops.setup_color = dpu_hw_sspp_setup_dgm;
 
 	if (test_bit(DPU_SSPP_SMART_DMA_V1, &c->cap->features) ||
 		test_bit(DPU_SSPP_SMART_DMA_V2, &c->cap->features))

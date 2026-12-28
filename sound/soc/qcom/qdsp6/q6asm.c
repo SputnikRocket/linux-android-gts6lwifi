@@ -898,7 +898,8 @@ struct audio_client *q6asm_audio_client_alloc(struct device *dev, q6asm_cb cb,
 	ac = q6asm_get_audio_client(a, session_id + 1);
 	if (ac) {
 		dev_err(dev, "Audio Client already active\n");
-		return ac;
+		kref_put(&ac->refcount, q6asm_audio_client_release);
+		return ERR_PTR(-EBUSY);
 	}
 
 	ac = kzalloc_obj(*ac);

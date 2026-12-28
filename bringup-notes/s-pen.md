@@ -2,8 +2,8 @@
 
 The S Pen's digitizer is a Wacom W9021, behind the panel, on I2C 14 at 0x56.
 Mainline's `wacom_w9000` drives it: position, pressure (12 bits), height,
-tilt, the side button, and whether the pen is on the magnets on the tablet's
-back (`SW_PEN_INSERTED`).
+tilt, the side button, whether the pen is on the magnets on the tablet's
+back (`SW_PEN_INSERTED`), gestures on the dark screen, and charging the pen.
 
 **Untested on the tablet** so far. The driver was tested against a simulated
 controller only, whose messages follow Samsung's driver.
@@ -13,22 +13,28 @@ controller only, whose messages follow Samsung's driver.
   the axes, for a portrait that is a quarter turn from that scan, and in which
   the touchscreen reports too: undone as for the touchscreen, nothing is left.
 * **Power**: it scans while the panel is on. With the panel off, and in
-  suspend, it stays powered in its survey mode, as on stock, where it only
-  senses the pen on the tablet's back. Unlike stock, that doesn't wake the
-  tablet: the switch is read again on resume.
-* **Firmware**: the driver uses what is in the controller, which stock's last
-  update left there. Stock's kernel also updates it, with
-  `epen/w9021_gts5l.fw`. This one can't.
+  suspend, it stays powered in a survey mode, as on stock. With the pen on
+  the tablet's back it only senses that. Else, it watches for gestures of the
+  pen too.
+* **Dark screen**: the side button held over the screen is KEY_MEMO, a double
+  tap KEY_WAKEUP. Both wake the tablet, and so does putting the pen on or
+  taking it off, by which the driver changes the survey mode. Writing
+  "disabled" to the device's `power/wakeup` turns all of this off, and has
+  the controller sense the tablet's back only.
+* **Charging**: the controller charges the pen on the tablet's back, for its
+  button's Bluetooth radio. The power supply `wacom-w9000-pen` says whether it
+  does, and `charge_behaviour` (`auto` or `inhibit-charge`) stops it. Only the
+  pen itself knows its battery's level, and tells it over Bluetooth.
+* **Firmware**: the driver uses what is in the controller, 0x402a, which is
+  the newest that stock has (`epen/w9021_gts5l.fw`), so it can't update it.
 * **Keyboard cover**: its magnets and metal bend the digitizer's field, so the
   controller has a compensation for it, which the driver turns on while the
   MUIC senses the cover, as stock does.
-* **Not there**: writing on the dark screen (stock's "screen off memo"), and
-  stock's commands for charging the pen's battery, which only its Bluetooth
-  button needs. Whether the controller charges the pen without them
-  is to be seen.
 
 To check: `getevent -lp` lists "Wacom W9021 Digitizer", and `getevent -lt`
-shows its events. The hall sensor on GPIO 81 ("hall_wacom") isn't described:
+shows its events. With the screen off, the gestures above show there too, and
+`/sys/class/power_supply/wacom-w9000-pen/status` says Charging for a pen on
+the back that isn't full. The hall sensor on GPIO 81 ("hall_wacom") isn't described:
 stock only shows its state in sysfs.
 
 See also: the AOSP tree's bringup-notes/s-pen.md, for the other tree's side.
@@ -119,3 +125,38 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-27 `c337aebde` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Tell the digitizer of the cover**
   The SM5705's MUIC senses the keyboard cover, which the S Pen's digitizer
   compensates for, as on stock.
+
+- 2026-12-28 `cd35fb80f` **dt-bindings: input: touchscreen: wacom,w9007a-lt03: Add wakeup-source**
+  With the display off, the W9021 watches for a few gestures of the pen on
+  the screen, which can wake the system.
+
+- 2026-12-28 `05b618969` **Input: wacom_w9000 - Report the pen's gestures on the dark screen**
+  With the display off, the W9021 can watch for the pen hovering with its
+  side button pressed, and for its double tap. Samsung's driver uses the
+  first to write a note on the dark screen, and the second to turn the
+  screen on: report them as KEY_MEMO and KEY_WAKEUP, and have them wake the
+  system, if the controller may do that (power/wakeup).
+
+  While the pen is in its slot, only that is sensed, which takes less power:
+  so a pen that is put in or taken out wakes the system too, for the change
+  of the mode.
+
+- 2026-12-28 `b9a0da8c8` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Let the pen wake the tablet**
+  The digitizer watches for the pen's gestures on the dark screen, as it
+  does with Samsung's kernel.
+
+- 2026-12-28 `76e54dc37` **Input: wacom_w9000 - Control the charging of the pen**
+  The W9021 charges the pen while that is in its slot, for the Bluetooth
+  radio of the pen's button. Tell whether it does, and let it be turned off,
+  through a power supply of the pen's: a pen that starts to be charged can
+  be found over Bluetooth for a while, which is how Samsung's tablets
+  connect to one.
+
+  The controller may stop to charge by itself, which it says in a notice. As
+  Samsung's driver does, turn it on again the next time the screen comes on.
+
+- 2026-12-28 `b20aef32d` **Input: wacom_w9000 - Keep the pen's events while the charger can't be read**
+  The power supply core sends no event at all if a property fails to read
+  with anything but a few errors. Say that there is no data while the
+  controller is off, suspended or doesn't answer, so that the pen's presence
+  is still told.

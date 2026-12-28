@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: ISC
 obj-$(CONFIG_ATH10K) += ath10k_core.o
 ath10k_core-y += mac.o \
+		 apf.o \
+		 ftm.o \
+		 nan.o \
 		 debug.o \
 		 core.o \
 		 htc.o \

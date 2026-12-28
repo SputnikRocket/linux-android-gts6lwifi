@@ -7,7 +7,11 @@ USB OTG. The port's supply reports what a charger offers, and the charger
 takes up to 15 W and 3 A of it: Samsung's Adaptive Fast Charging and Quick
 Charge 2.0 at 9 V, and a USB PD contract up to 9 V. The charger is a thermal
 cooling device, and userspace can hold the charging off or lower the float
-voltage, for a charge limit and an ageing battery.
+voltage and the current, for a charge limit, an ageing battery and heat. A
+charging dock on the pogo pins is a supply of its own. The gauge is corrected
+for temperature, current and low voltage as it runs, as stock does. None of
+the changes of 2026-12-28 has run on the tablet yet; the dock needs one to
+test with.
 
 See also: the AOSP tree's bringup-notes/battery-and-charging.md, for the other tree's side, where it has one.
 
@@ -359,3 +363,70 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   seems to be connected to the input. Samsung's skin temperature model for
   this tablet doesn't use it, either; the LTE model's does. The AOSP tree's
   thermal HAL must not list the zone (pa-thermal): it doesn't start without it.
+
+- 2026-12-28 `5d986c23a` **power: supply: sm5705-fuel-gauge: Correct the gauge while it runs**
+  The battery's model is for 25 degrees and no load. Samsung's driver corrects
+  the gauge every half minute: its voltage and current calibration for the
+  gauge's and the battery's temperature and for the charge current, and the
+  battery's resistance near empty, or when the gauge's open-circuit voltage is
+  off, for the state of charge to follow the voltage. Without that, the state
+  of charge is off in the cold and in the heat, and the battery can be empty
+  before it is at 0. Do the same, with the values of its device tree. Unlike
+  Samsung's, start from the model's own current offset rather than from the
+  register's at boot, which already has a correction in it.
+  As Samsung's too, load the model again if the gauge was reset while the
+  system runs. The state of charge would be unknown, which userspace takes for
+  an empty battery.
+  This runs only while the system is awake, and lets idle CPUs sleep. It also
+  gives the average current, and tells userspace of a changed state of charge
+  at once. Set up the gauge's own cycle count as Samsung's driver does, and
+  report it.
+
+- 2026-12-28 `64df7be7d` **power: supply: sm5705-fuel-gauge: Wake for a low state of charge**
+  Userspace has to know of a low battery in suspend too, and wakes the system
+  every ten minutes to look. The gauge has an alarm for its state of charge,
+  which Samsung's driver doesn't use. Set it as the system suspends: to 15%,
+  where Android warns, and below that to the next percent. The alarm is turned
+  off as it comes, as it would hold the interrupt's line, which the voltage
+  alarm shares.
+
+- 2026-12-28 `21f64a06a` **dt-bindings: power: supply: sm5705-charger: Add the interrupt and a dock**
+  The charger has an interrupt for changes of its inputs and its state. Its
+  second input can take a charging dock's power, which is another supply for
+  the battery than the USB port, and which its fuel gauge refers to.
+
+- 2026-12-28 `41df48582` **power: supply: sm5705_charger: Charge from a dock**
+  The tablet's pogo pins also take 5 V from a charging dock, to the charger's
+  input for a wireless charger (WPCIN). Set that input up with Samsung's
+  limits: 1.5 A in, and 1.5 A to the battery, less for heat or for the
+  battery's temperature. Register it as a power supply of its own, for the
+  fuel gauge and userspace to know of it.
+  When the tablet also powers a device on its USB port, use the charger's mode
+  for that, in which the dock powers the device and the battery charges. Until
+  now, the battery would have powered it.
+  Follow the charger's operating mode in one place for that, with a lock of
+  its own: the port's side turns the regulator on and off while the charger's
+  side asks it for its state.
+
+- 2026-12-28 `afaf9eb24` **power: supply: sm5705_charger: Let userspace lower the charge current**
+  Samsung's heat policy charges with 1 A while the tablet is warm and its
+  screen is on, and faster with the screen off. The cooling device's levels
+  don't know of the screen. Take a charge current from userspace too, as the
+  float voltage already is: the charger charges with the lower one.
+
+- 2026-12-28 `84bad98d0` **power: supply: sm5705_charger: Use the interrupt**
+  The driver only looked at the charger every 30 seconds, and as the USB
+  port's detection told of a change. With the interrupt, it sees the end of a
+  charge, a dock and a fault at once. As Samsung's, turn the USB port's power
+  off when what is plugged into it takes too much, rather than have the boost
+  converter start over and over, and tell the regulator's consumers.
+  Tell userspace too when the charger's health changes: too much voltage at
+  the input, or the charger too hot.
+  Once the battery is charged or held off from charging, only its voltage
+  matters. Check that every five minutes, not every 30 seconds, as it wakes
+  the system.
+
+- 2026-12-28 `5c09a5dfc` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the charger's interrupt and dock**
+  The interrupt is on GPIO 41, set up as in Samsung's device tree. The dock on
+  the pogo pins is the charger's second input, and so another supply for the
+  battery.

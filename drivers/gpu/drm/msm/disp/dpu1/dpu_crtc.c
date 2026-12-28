@@ -340,7 +340,8 @@ static void _dpu_crtc_setup_blend_cfg(struct dpu_crtc_mixer *mixer,
 		blend_op = DPU_BLEND_FG_ALPHA_FG_CONST |
 			DPU_BLEND_BG_ALPHA_BG_CONST;
 		bg_alpha = DRM_BLEND_ALPHA_OPAQUE - fg_alpha;
-	} else if (pstate->base.pixel_blend_mode == DRM_MODE_BLEND_PREMULTI) {
+	} else if (pstate->base.pixel_blend_mode == DRM_MODE_BLEND_PREMULTI &&
+		   !pstate->color.unpremult) {
 		blend_op = DPU_BLEND_FG_ALPHA_FG_CONST |
 			DPU_BLEND_BG_ALPHA_FG_PIXEL;
 		if (fg_alpha != DRM_BLEND_ALPHA_OPAQUE) {

@@ -55,9 +55,17 @@ while it was negotiated again. New is that USB data can be turned off as
 charging goes on. None of it has run on the tablet yet. If nothing attaches any
 more, look for "moisture in the connector" in the kernel log.
 
-Left for later: the USB controller and its PHYs stay powered while the tablet is
-awake with nothing plugged in. The newer flattened binding for the controller
-could let them sleep, but it changes how every attach works.
+The second round, on 2026-12-28, brought what stock knows and this kernel didn't
+tell: power profiles, DisplayPort's state and analog headphone adapters. New is
+that the power drawn from the port can be limited, or stopped. Not tested on the
+tablet yet. If the tablet doesn't charge, look at the sm5705-usb supply's
+input_current_limit: 0 is off.
+
+With nothing plugged in, the USB controller and its PHYs can sleep while the
+tablet is awake: the AOSP tree allows it, through power/control of
+a600000.usb. Not tested on the tablet, and it changes how every attach works. If
+USB misbehaves, write "on" there. If that doesn't help, suspect the flattened
+node of the controller, whose path in sysfs has lost a6f8800.usb.
 
 See also: the AOSP tree's bringup-notes/usb-c-and-displayport.md, for the other tree's side, where it has one.
 
@@ -496,3 +504,32 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-27 `03faef82a` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Tune the USB redriver**
   Stock's values for this tablet.
+
+- 2026-12-28 `15eefd7e8` **usb: typec: s2mm005: Show the power profiles in the PD class**
+  The tablet's sink capabilities and the charger's, in the USB Power Delivery
+  class, for the USB HAL.
+
+- 2026-12-28 `c54f03c6b` **usb: typec: s2mm005: Report the partner's product type VDOs**
+  What a dock or adapter says it is, beside its id header.
+
+- 2026-12-28 `577fce426` **usb: typec: s2mm005: Show the DisplayPort alternate mode's state**
+  Pins, hot plug and the sink's status in sysfs, with uevents: the mode is the
+  chip's own, so the alternate mode class can't have it.
+
+- 2026-12-28 `47063a312` **usb: typec: s2mm005: Report analog audio adapters**
+  As stock's driver detects them. They only charge or are told of.
+
+- 2026-12-28 `9bc8528ef` **power: supply: sm5705: Let userspace limit the port's input current**
+  For Android's limitPowerTransfer: the charger is suspended, or takes less.
+
+- 2026-12-28 `e9960b938` **extcon: sm5705: Take a bad cable's charger for what it is**
+  Stock only lowers the current for moisture. Ours gave 500 mA over a cable with
+  a short, as the test PC's has, with any charger.
+
+- 2026-12-28 `e11e75907` **usb: dwc3: qcom: Keep the controller active in the device role**
+  A suspended controller misses a PC that wakes up long after the cable was
+  plugged in.
+
+- 2026-12-28 `e11044c09` **arm64: dts: qcom: sm8150: Flatten the first USB controller's node**
+  The old binding's driver isn't told of an unplugged cable, so it couldn't let
+  the controller sleep. All boards with the SM8150 change with it.

@@ -506,19 +506,34 @@ EXPORT_SYMBOL_GPL(venus_helper_get_ts_metadata);
 /* The most of them held for the next picture */
 #define PARAM_SETS_HELD_SIZE	SZ_16K
 
+/* Whether an MPEG-2 start code is of a header of the stream, not of a picture */
+static bool is_mpeg2_stream_header(u8 start_code)
+{
+	switch (start_code) {
+	case 0xb2:	/* user data */
+	case 0xb3:	/* sequence header */
+	case 0xb5:	/* extension */
+	case 0xb8:	/* group of pictures */
+		return true;
+	default:
+		return false;
+	}
+}
+
 /*
- * Whether a buffer of an H.264 or HEVC stream (Annex B) has parameter sets
- * only, and no picture.
+ * Whether a buffer of an H.264, HEVC (Annex B) or MPEG-2 stream has parameter
+ * sets, or MPEG-2's headers, only, and no picture.
  */
 static bool has_only_param_sets(struct venus_inst *inst, struct vb2_buffer *vb)
 {
 	const bool hevc = inst->hfi_codec == HFI_VIDEO_CODEC_HEVC;
+	const bool mpeg2 = inst->hfi_codec == HFI_VIDEO_CODEC_MPEG2;
 	unsigned int len = vb2_get_plane_payload(vb, 0);
 	unsigned int i = vb->planes[0].data_offset;
 	bool found = false;
 	const u8 *data;
 
-	if (!hevc && inst->hfi_codec != HFI_VIDEO_CODEC_H264)
+	if (!hevc && !mpeg2 && inst->hfi_codec != HFI_VIDEO_CODEC_H264)
 		return false;
 
 	if (len > PARAM_SETS_MAX_SIZE || len > vb2_plane_size(vb, 0))
@@ -533,6 +548,13 @@ static bool has_only_param_sets(struct venus_inst *inst, struct vb2_buffer *vb)
 			continue;
 
 		i += 3;
+		if (mpeg2) {
+			if (!is_mpeg2_stream_header(data[i]))
+				return false;
+			found = true;
+			continue;
+		}
+
 		switch (hevc ? data[i] >> 1 & 0x3f : data[i] & 0x1f) {
 		case 7:		/* H.264: SPS, PPS, SPS extension, subset SPS */
 		case 8:
@@ -673,9 +695,10 @@ session_process_buf(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 			 * it has announced their size. For H.264, a flag tells
 			 * it better. For HEVC, it makes the picture
 			 * nonetheless: send them along with the next one.
+			 * Do so for MPEG-2's headers, too.
 			 */
 			param_sets = has_only_param_sets(inst, vb);
-			if (inst->hfi_codec != HFI_VIDEO_CODEC_HEVC) {
+			if (inst->hfi_codec == HFI_VIDEO_CODEC_H264) {
 				if (param_sets)
 					fdata.flags |= HFI_BUFFERFLAG_CODECCONFIG;
 			} else if (param_sets && !(fdata.flags & HFI_BUFFERFLAG_EOS)) {
@@ -933,7 +956,7 @@ static const struct id_mapping h264_levels[] = {
 	{ HFI_H264_LEVEL_42, V4L2_MPEG_VIDEO_H264_LEVEL_4_2 },
 	{ HFI_H264_LEVEL_5, V4L2_MPEG_VIDEO_H264_LEVEL_5_0 },
 	{ HFI_H264_LEVEL_51, V4L2_MPEG_VIDEO_H264_LEVEL_5_1 },
-	{ HFI_H264_LEVEL_52, V4L2_MPEG_VIDEO_H264_LEVEL_5_1 },
+	{ HFI_H264_LEVEL_52, V4L2_MPEG_VIDEO_H264_LEVEL_5_2 },
 };
 
 static const struct id_mapping hevc_profiles[] = {
@@ -1056,7 +1079,8 @@ v4l2_id_profile_level(u32 hfi_codec, struct hfi_profile_level *pl, u32 *profile,
 }
 
 static void
-hfi_id_profile_level(u32 hfi_codec, u32 v4l2_pf, u32 v4l2_lvl, struct hfi_profile_level *pl)
+hfi_id_profile_level(u32 hfi_codec, u32 v4l2_pf, u32 v4l2_lvl, u32 v4l2_tier,
+		     struct hfi_profile_level *pl)
 {
 	switch (hfi_codec) {
 	case HFI_VIDEO_CODEC_H264:
@@ -1082,6 +1106,9 @@ hfi_id_profile_level(u32 hfi_codec, u32 v4l2_pf, u32 v4l2_lvl, struct hfi_profil
 	case HFI_VIDEO_CODEC_HEVC:
 		pl->profile = find_hfi_id(v4l2_pf, hevc_profiles, ARRAY_SIZE(hevc_profiles));
 		pl->level = find_hfi_id(v4l2_lvl, hevc_levels, ARRAY_SIZE(hevc_levels));
+		pl->level |= FIELD_PREP(HFI_HEVC_TIER_MASK,
+					v4l2_tier == V4L2_MPEG_VIDEO_HEVC_TIER_HIGH ?
+					HFI_HEVC_TIER_HIGH0 : HFI_HEVC_TIER_MAIN);
 		break;
 	default:
 		break;
@@ -1104,12 +1131,12 @@ int venus_helper_get_profile_level(struct venus_inst *inst, u32 *profile, u32 *l
 }
 EXPORT_SYMBOL_GPL(venus_helper_get_profile_level);
 
-int venus_helper_set_profile_level(struct venus_inst *inst, u32 profile, u32 level)
+int venus_helper_set_profile_level(struct venus_inst *inst, u32 profile, u32 level, u32 tier)
 {
 	const u32 ptype = HFI_PROPERTY_PARAM_PROFILE_LEVEL_CURRENT;
 	struct hfi_profile_level pl;
 
-	hfi_id_profile_level(inst->hfi_codec, profile, level, &pl);
+	hfi_id_profile_level(inst->hfi_codec, profile, level, tier, &pl);
 
 	return hfi_session_set_property(inst, ptype, &pl);
 }
@@ -1332,12 +1359,18 @@ static u32 venus_helper_get_work_mode(struct venus_inst *inst)
 		num_mbs = (ALIGN(inst->height, 16) * ALIGN(inst->width, 16)) / 256;
 		if (inst->hfi_codec == HFI_VIDEO_CODEC_MPEG2 ||
 		    inst->pic_struct != HFI_INTERLACE_FRAME_PROGRESSIVE ||
-		    num_mbs <= NUM_MBS_720P)
+		    num_mbs <= NUM_MBS_720P ||
+		    (IS_IRIS1(inst->core) && inst->controls.dec.display_delay_enable &&
+		     !inst->controls.dec.display_delay))
 			mode = VIDC_WORK_MODE_1;
 	} else {
 		num_mbs = (ALIGN(inst->out_height, 16) * ALIGN(inst->out_width, 16)) / 256;
 		if (inst->hfi_codec == HFI_VIDEO_CODEC_VP8 &&
 		    num_mbs <= NUM_MBS_4K)
+			mode = VIDC_WORK_MODE_1;
+		if (IS_IRIS1(inst->core) && inst->hfi_codec != HFI_VIDEO_CODEC_VP8 &&
+		    inst->controls.enc.rc_enable &&
+		    inst->controls.enc.bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CBR)
 			mode = VIDC_WORK_MODE_1;
 	}
 
@@ -1348,14 +1381,26 @@ int venus_helper_set_work_mode(struct venus_inst *inst)
 {
 	const u32 ptype = HFI_PROPERTY_PARAM_WORK_MODE;
 	struct hfi_video_work_mode wm;
+	struct hfi_enable en = { .enable = 1 };
 	u32 mode;
+	int ret;
 
 	if (!IS_V4(inst->core) && !IS_V6(inst->core))
 		return 0;
 
 	mode = venus_helper_get_work_mode(inst);
 	wm.video_work_mode = mode;
-	return hfi_session_set_property(inst, ptype, &wm);
+	ret = hfi_session_set_property(inst, ptype, &wm);
+	if (ret)
+		return ret;
+
+	if (IS_IRIS1(inst->core) && mode == VIDC_WORK_MODE_1 &&
+	    inst->session_type == VIDC_SESSION_TYPE_ENC)
+		return hfi_session_set_property(inst,
+						HFI_PROPERTY_PARAM_VENC_LOW_LATENCY_MODE,
+						&en);
+
+	return 0;
 }
 EXPORT_SYMBOL_GPL(venus_helper_set_work_mode);
 
@@ -1588,6 +1633,20 @@ void venus_helper_acquire_buf_ref(struct vb2_v4l2_buffer *vbuf)
 	buf->flags |= HFI_BUFFERFLAG_READONLY;
 }
 EXPORT_SYMBOL_GPL(venus_helper_acquire_buf_ref);
+
+/*
+ * Forget the capture buffers that wait for the firmware to release them, as
+ * they go back to the client. Whichever it queues again, and the firmware still
+ * refers to, waits anew.
+ */
+void venus_helper_cancel_delayed_bufs(struct venus_inst *inst)
+{
+	struct venus_buffer *buf, *n;
+
+	list_for_each_entry_safe(buf, n, &inst->delayed_process, ref_list)
+		list_del_init(&buf->ref_list);
+}
+EXPORT_SYMBOL_GPL(venus_helper_cancel_delayed_bufs);
 
 static int is_buf_refed(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 {
@@ -1838,6 +1897,9 @@ int venus_helper_process_initial_cap_bufs(struct venus_inst *inst)
 	int ret;
 
 	v4l2_m2m_for_each_dst_buf_safe(m2m_ctx, buf, n) {
+		if (is_buf_refed(inst, &buf->vb))
+			continue;
+
 		ret = session_process_buf(inst, &buf->vb);
 		if (ret) {
 			return_buf_error(inst, &buf->vb);

@@ -19,3 +19,36 @@ Description:
 		and charging go on.
 
 		D+ and D- are the MUIC's: see sysfs-driver-sm5705-muic.
+
+What:		/sys/bus/i2c/drivers/s2mm005/.../displayport/vdo
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	linux-usb@vger.kernel.org
+Description:
+		The partner's DisplayPort capabilities, the VDO it answers
+		Discover Modes with, as 0x and eight hexadecimal digits; 0 if
+		it has no DisplayPort alternate mode, or none is attached. The
+		controller's firmware enters and configures the mode, so there
+		is no alternate mode device of the typec class for it.
+
+		A change event of the device follows each change of the
+		attributes in displayport.
+
+What:		/sys/bus/i2c/drivers/s2mm005/.../displayport/pin_assignment
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	linux-usb@vger.kernel.org
+Description:
+		The pin assignments the partner supports, as letters with
+		spaces between them. The one in use is in square brackets,
+		once the mode is configured. For example::
+
+			[C] D E
+
+What:		/sys/bus/i2c/drivers/s2mm005/.../displayport/hpd
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	linux-usb@vger.kernel.org
+Description:
+		DisplayPort's hot plug detect: 1 while a display is connected
+		and the mode is configured, else 0.

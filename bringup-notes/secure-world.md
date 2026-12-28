@@ -78,7 +78,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-26 `52dbb6056` **ANDROID: gts6lwifi: Enable the QSEECOM TEE driver**
   Modules, `tee.ko` and `qseecomtee.ko`, which nothing loads yet.
 
-- 2026-12-28 `f4754bc28` **tee: qseecom: Return a request the application answers over**
+- 2026-12-28 `f4754bc28` **tee: qseecom: Return a request that the application answers over**
   `skeymast` does that when asked for the key that signs tokens.
 
 - 2026-12-28 `7c66015a1` **dt-bindings: gpio: Add the Egis ET713 fingerprint sensor**

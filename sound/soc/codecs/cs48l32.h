@@ -24,6 +24,9 @@
 #define CS48L32_SEEN_BOOT_DONE		BIT(0)
 #define CS48L32_BOOT_TIMEOUT_US		25000
 
+/* How long the system stays awake for userspace to take a voice trigger */
+#define CS48L32_TRIGGER_WAKE_MS		2000
+
 #define CS48L32_ASP_ENABLES1			0x00
 #define CS48L32_ASP_CONTROL1			0x04
 #define CS48L32_ASP_CONTROL2			0x08
@@ -76,7 +79,7 @@
 #define CS48L32_PDMCLK_SRC_AUXPDM1_CLK		0x8
 #define CS48L32_PDMCLK_SRC_AUXPDM2_CLK		0x9
 
-#define CS48L32_MAX_DAI				6
+#define CS48L32_MAX_DAI				8
 #define CS48L32_MAX_INPUT			4
 #define CS48L32_MAX_ANALOG_INPUT		2
 #define CS48L32_MAX_IN_MUX_WAYS			2
@@ -378,6 +381,9 @@ struct cs48l32_codec {
 	__be16 eq_coefficients[CS48L32_N_EQ_BLOCKS][CS48L32_EQ_BLOCK_SZ / 2];
 
 	const struct cs48l32_dsp_power_regs *dsp_power_regs;
+
+	/* The DSP listens for a voice trigger while the system sleeps */
+	bool listens;
 };
 
 #define cs48l32_fll_err(_fll, fmt, ...) \

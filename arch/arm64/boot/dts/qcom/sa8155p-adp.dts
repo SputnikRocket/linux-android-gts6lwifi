@@ -433,14 +433,12 @@
 };
 
 &usb_1 {
-	status = "okay";
-};
-
-&usb_1_dwc3 {
 	dr_mode = "host";
 
 	pinctrl-names = "default";
 	pinctrl-0 = <&usb2phy_ac_en1_default>;
+
+	status = "okay";
 };
 
 &usb_1_hsphy {

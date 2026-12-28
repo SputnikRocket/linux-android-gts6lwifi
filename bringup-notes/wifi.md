@@ -253,3 +253,40 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   comes without the end of its A-MSDU. Only that frame is dropped now. To be
   tested; the log then has "dropping a partial amsdu", and Wi-Fi stays
   connected.
+
+- 2026-12-28 `5ef609797` **wifi: ath10k: give the delay of net detect in milliseconds**
+  The firmware reads the delay before the first scan in milliseconds, and got
+  seconds.
+
+- 2026-12-28 `6d6a2b00f` **wifi: mac80211: let devices keep a scheduled scan in WoWLAN**
+  mac80211 stopped a scheduled scan before each suspend. A driver can now say
+  that its firmware keeps it.
+
+- 2026-12-28 `a5965072b` **wifi: ath10k: let the firmware run scheduled scans**
+  The firmware looks for the networks that Android names, by itself, also
+  while the tablet sleeps, and wakes it when it finds one (Qualcomm's network
+  list offload, which stock uses). Needs `WMI_SERVICE_NLO`. To be tested.
+
+- 2026-12-28 `94ab8deba` **wifi: ath10k: support the Android packet filter of the firmware**
+  Android's network stack writes a program for the firmware that drops the
+  packets nobody needs, before they wake the tablet. It comes in as Qualcomm's
+  vendor command, as AOSP has no standard one. Needs
+  `WMI_SERVICE_BPF_OFFLOAD`. To be tested.
+
+- 2026-12-28 `77a92234b` **wifi: ath10k: report the radio's statistics of WCN3990 in the survey**
+  How long the radio was on, sent, received and scanned, and how busy the
+  channel in use is. To be tested.
+
+- 2026-12-28 `0718c8f4a` **wifi: ath10k: measure the distance to access points with WCN3990**
+  802.11mc's fine timing measurement, as cfg80211's peer measurements. The
+  format of the firmware's messages was read out of stock's location daemon
+  (lowi-server), as no kernel source has it. Needs `WMI_SERVICE_RTT`. To be
+  tested; `debug_mask` 0x2 (WMI) logs what the firmware can do ("ftm
+  capability") and each request.
+
+- 2026-12-28 `9acbd0985` **wifi: ath10k: pass on the messages of WCN3990's NAN**
+  Wi-Fi Aware: finding devices nearby and exchanging messages with them,
+  without a network. The device tree's Wi-Fi HAL writes the messages. Data
+  connections between the devices aren't there yet. Needs `WMI_SERVICE_NAN`.
+  To be tested; `debug_mask` 0x2 (WMI) logs each message ("nan request", "nan
+  event").

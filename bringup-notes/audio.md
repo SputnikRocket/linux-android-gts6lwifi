@@ -233,3 +233,73 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-27 `774cbf993` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Give the amplifiers' DSPs stock's input**
   Found by comparing with stock's driver, for clicks at volume steps 14 and 15.
   Whether it is their cause is to be tested.
+
+- 2026-12-28 `aa5954448` **ASoC: wm_adsp: Give a card that is bound again its firmware controls**
+  After the ADSP restarts, the sound card is a new one, and the amplifiers'
+  speaker protection had no controls on it. The HAL's side is in the AOSP tree.
+  To be tested: sound a few seconds after the ADSP is made to restart.
+
+- 2026-12-28 `25f9c9e19` **ASoC: qcom: sm8250: Play 24 bits on TDM ports**
+  Stock plays 16. To be tested: the speakers are as loud as before. Far too
+  quiet would mean that the ADSP takes the samples from the upper 24 bits.
+
+- 2026-12-28 `6ac8798cd` **ASoC: wm_adsp: Report a voice trigger of any buffer**
+  The CS48L33's firmware has three; a trigger was lost unless the last one had it.
+
+- 2026-12-28 `fe30e2948` **ASoC: dt-bindings: cirrus,cs48l32: Allow a wakeup source**
+  For the board's device tree, below.
+
+- 2026-12-28 `e7f3a6c2d` **ASoC: cs48l32: Add the second voice control stream**
+  The one that stock's hotword detector writes what it heard to.
+
+- 2026-12-28 `db97b6f45` **ASoC: cs48l32: Let a voice trigger wake the system**
+  The codec stays on in suspend while its DSP listens.
+
+- 2026-12-28 `7827af5a2` **ASoC: qcom: sm8250: Clock the CS48L32 while its DSP listens**
+  From the 32 kHz sleep clock, as on stock, since the ADSP's clock stops in
+  suspend.
+
+- 2026-12-28 `e87defeb0` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Let the codec listen for hotwords**
+  With the AOSP tree's sound trigger HAL. To be tested: recordings as before,
+  also while a hotword is listened for, and a hotword waking the tablet. Its
+  stream is the sound card's device 9: a link added before it moves it.
+
+- 2026-12-28 `08c09c609` **arm64: dts: qcom: sm8150: Let the ADSP play on USB headphones**
+  The ADSP's USB port, and an event ring of the USB controller's for it.
+
+- 2026-12-28 `4f3844a22` **ANDROID: gts6lwifi: config: Build the ADSP's USB playback**
+  Mainline's drivers. They also sit between the USB audio driver and every USB
+  sound card: to be tested that headphones play as before without the ADSP.
+
+- 2026-12-28 `51b8a25c6` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add USB headphones to the sound card**
+  The stream is device 11, after the hotword's and the USB port's own. The AOSP
+  tree's audio HAL uses it if the user turns that on.
+
+- 2026-12-28 `f7dbe70bd` **ASoC: qdsp6: q6dsp-lpass-ports: Add DisplayPort's other rates**
+  The rates that stock has.
+
+- 2026-12-28 `b56d22de6` **ASoC: qcom: sm8250: Play a stream's own format over DisplayPort**
+  Up to 7.1, 24 bits and 192 kHz. To be tested that a display plays Android's
+  sound and MP3 files as before.
+
+- 2026-12-28 `d30756816` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add a direct stream for displays**
+  The sound card's device 12. The AOSP tree's audio HAL plays an app's 5.1, 7.1
+  or high-resolution sound on it.
+
+- 2026-12-28 `f9bf7362a` **ASoC: qdsp6: q6asm-dai: Record at up to 96 kHz**
+  With longer periods, for the wider samples.
+
+- 2026-12-28 `4dc489714` **ASoC: qdsp6: q6dsp-lpass-ports: Record 24 bits and 96 kHz on Quinary MI2S**
+  The microphones' interface.
+
+- 2026-12-28 `3a09d93de` **ASoC: qcom: sm8250: Record 24 bits and 96 kHz from the CS48L32**
+  Stock recorded at 48 kHz only. To be tested: usual recordings as before, and
+  `tinycap /data/local/tmp/a.wav -D 0 -d 1 -c 2 -r 96000 -b 24` with the
+  microphones' routes on.
+
+- 2026-12-28 `369393139` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: List the new streams' DAIs**
+  Without them, `51b8a25c6` would have left the tablet without a sound card.
+
+- 2026-12-28 `42c3db59a` **ASoC: qdsp6: q6asm: Refuse a session that is in use**
+  High-resolution recording and a display's direct sound share the ADSP's last
+  free session: only one of them runs at a time.

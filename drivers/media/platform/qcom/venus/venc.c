@@ -38,6 +38,11 @@ static const struct venus_format venc_formats[] = {
 		.num_planes = 1,
 		.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
 	},
+	[VENUS_FMT_P010] = {
+		.pixfmt = V4L2_PIX_FMT_P010,
+		.num_planes = 1,
+		.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+	},
 	[VENUS_FMT_H264] = {
 		.pixfmt = V4L2_PIX_FMT_H264,
 		.num_planes = 1,
@@ -65,6 +70,18 @@ static const struct venus_format venc_formats[] = {
 	},
 };
 
+static bool venc_format_supported(struct venus_inst *inst, const struct venus_format *fmt)
+{
+	switch (fmt->pixfmt) {
+	case V4L2_PIX_FMT_NV12:
+		return true;
+	case V4L2_PIX_FMT_P010:
+		return IS_IRIS1(inst->core);
+	default:
+		return venus_helper_check_codec(inst, fmt->pixfmt);
+	}
+}
+
 static const struct venus_format *
 find_format(struct venus_inst *inst, u32 pixfmt, u32 type)
 {
@@ -80,8 +97,7 @@ find_format(struct venus_inst *inst, u32 pixfmt, u32 type)
 	if (i == size || fmt[i].type != type)
 		return NULL;
 
-	if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
-	    !venus_helper_check_codec(inst, fmt[i].pixfmt))
+	if (!venc_format_supported(inst, &fmt[i]))
 		return NULL;
 
 	return &fmt[i];
@@ -102,8 +118,7 @@ find_format_by_index(struct venus_inst *inst, unsigned int index, u32 type)
 
 		if (fmt[i].type != type)
 			continue;
-		valid = type != V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE ||
-			venus_helper_check_codec(inst, fmt[i].pixfmt);
+		valid = venc_format_supported(inst, &fmt[i]);
 		if (k == index && valid)
 			break;
 		if (valid)
@@ -218,10 +233,12 @@ venc_try_fmt_common(struct venus_inst *inst, struct v4l2_format *f)
 					     pixmp->height);
 	pfmt[0].sizeimage = max(ALIGN(pfmt[0].sizeimage, SZ_4K), sizeimage);
 
-	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
-		pfmt[0].bytesperline = ALIGN(pixmp->width, 128);
-	else
+	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
 		pfmt[0].bytesperline = 0;
+	else if (pixmp->pixelformat == V4L2_PIX_FMT_P010)
+		pfmt[0].bytesperline = ALIGN(pixmp->width * 2, 256);
+	else
+		pfmt[0].bytesperline = ALIGN(pixmp->width, 128);
 
 	return fmt;
 }
@@ -292,9 +309,11 @@ static int venc_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	inst->width = format.fmt.pix_mp.width;
 	inst->height = format.fmt.pix_mp.height;
 
-	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
+	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		inst->fmt_out = fmt;
-	else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+		inst->bit_depth = fmt->pixfmt == V4L2_PIX_FMT_P010 ?
+				  VIDC_BITDEPTH_10 : VIDC_BITDEPTH_8;
+	} else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		inst->fmt_cap = fmt;
 		inst->output_buf_size = pixmp->plane_fmt[0].sizeimage;
 	}
@@ -937,8 +956,11 @@ static int venc_set_properties(struct venus_inst *inst)
 			return ret;
 	}
 
+	/* HDR10's metadata, which is only for its transfer function */
 	if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_HEVC &&
-	    ctr->profile.hevc == V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10) {
+	    ctr->profile.hevc == V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10 &&
+	    (inst->colorspace == V4L2_COLORSPACE_DEFAULT ||
+	     inst->xfer_func == V4L2_XFER_FUNC_SMPTE2084)) {
 		struct hfi_hdr10_pq_sei hdr10;
 		unsigned int c;
 
@@ -1196,6 +1218,27 @@ static int venc_set_properties(struct venus_inst *inst)
 	return 0;
 }
 
+static int venc_set_input_layout(struct venus_inst *inst)
+{
+	const u32 ptype = HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_CONSTRAINTS_INFO;
+	struct hfi_uncompressed_plane_actual_constraints_info info;
+
+	if (inst->fmt_out->pixfmt != V4L2_PIX_FMT_P010)
+		return venus_helper_set_stride(inst, inst->out_width, inst->out_height);
+
+	/* The layout that venus_helper_get_framesz() counts with */
+	info.buffer_type = HFI_BUFFER_INPUT;
+	info.num_planes = 2;
+	info.plane_format[0].stride_multiples = 256;
+	info.plane_format[0].max_stride = 8192;
+	info.plane_format[0].min_plane_buffer_height_multiple = 32;
+	info.plane_format[0].buffer_alignment = 256;
+	info.plane_format[1] = info.plane_format[0];
+	info.plane_format[1].min_plane_buffer_height_multiple = 16;
+
+	return hfi_session_set_property(inst, ptype, &info);
+}
+
 static int venc_init_session(struct venus_inst *inst)
 {
 	int ret;
@@ -1206,8 +1249,7 @@ static int venc_init_session(struct venus_inst *inst)
 	else if (ret)
 		return ret;
 
-	ret = venus_helper_set_stride(inst, inst->out_width,
-				      inst->out_height);
+	ret = venc_set_input_layout(inst);
 	if (ret)
 		goto deinit;
 
@@ -1651,6 +1693,7 @@ static void venc_inst_init(struct venus_inst *inst)
 	inst->timeperframe.numerator = 1;
 	inst->timeperframe.denominator = 15;
 	inst->hfi_codec = HFI_VIDEO_CODEC_H264;
+	inst->bit_depth = VIDC_BITDEPTH_8;
 }
 
 static int venc_open(struct file *file)

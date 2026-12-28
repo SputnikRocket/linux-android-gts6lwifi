@@ -226,6 +226,23 @@
 		pinctrl-names = "default";
 	};
 
+	/*
+	 * The fingerprint sensor under the display. The secure world has its
+	 * SPI bus (QUP SE0); what is left is its supply and its reset line,
+	 * which the fingerprint HAL operates as the trusted application asks.
+	 */
+	fingerprint {
+		compatible = "egistec,et713";
+		gpios = <&tlmm 6 GPIO_ACTIVE_HIGH>,
+			<&tlmm 7 GPIO_ACTIVE_LOW>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-line-names = "power", "reset";
+
+		pinctrl-0 = <&fingerprint_power_en>, <&fingerprint_reset_n>;
+		pinctrl-names = "default";
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -490,7 +507,9 @@
 			no-map;
 		};
 
+		/* What the kernel and the secure world pass each other */
 		qseecom_mem: memory@a6000000 {
+			compatible = "shared-dma-pool";
 			reg = <0x0 0xa6000000 0x0 0x2400000>;
 			no-map;
 		};
@@ -2026,6 +2045,10 @@
 	status = "okay";
 };
 
+&scm {
+	memory-region = <&qseecom_mem>;
+};
+
 &sdhc_2 {
 	cd-gpios = <&tlmm 96 GPIO_ACTIVE_LOW>;
 
@@ -2238,6 +2261,20 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
+	};
+
+	fingerprint_power_en: fingerprint-power-en-state {
+		pins = "gpio6";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	fingerprint_reset_n: fingerprint-reset-n-state {
+		pins = "gpio7";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
 	};
 
 	fuel_int_n: fuel-int-n-state {

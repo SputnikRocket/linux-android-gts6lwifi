@@ -24,6 +24,7 @@ each. Commits that only edit the documentation are left out.
 | [Keys and cover](keys-and-cover.md) | 17 |
 | [Storage](storage.md) | 14 |
 | [Power and thermal](power-and-thermal.md) | 18 |
+| [Secure world](secure-world.md) | 13 |
 | [Platform](platform.md) | 15 |
 | [Boot and diagnostics](boot-and-diagnostics.md) | 28 |
 | [Build and CI](build-and-ci.md) | 29 |

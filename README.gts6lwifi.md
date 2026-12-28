@@ -41,7 +41,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Keyboard cover with touchpad (EF-DT860), on the pogo pins | Keys, touchpad, waking by a key, and fast charging with the cover attached (written from Samsung's driver, to be tested) | [Keys and cover](bringup-notes/keys-and-cover.md) |
 | S Pen: Wacom W9021 | To be tested: position, pressure, tilt, height, the side button, whether the pen is on the tablet's back, gestures that wake the tablet, charging the pen, and the compensation for the keyboard cover | [S Pen](bringup-notes/s-pen.md) |
 | Grip sensors: two A96T356 | To be tested: IIO proximity sensors with events, for the AOSP tree's sensors HAL | [sensors](bringup-notes/sensors.md) |
-| Fingerprint sensor | Not yet: no mainline driver | |
+| Secure world (keys, fingerprint sensor, Widevine) | The kernel can load Samsung's trusted applications and talk to them; not tried on the tablet yet. HALs for the keys and the sensor are in the AOSP tree, off by default | [secure world](bringup-notes/secure-world.md) |
 
 ## What is in the tree
 

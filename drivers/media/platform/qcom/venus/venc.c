@@ -22,6 +22,8 @@
 #include "pm_helpers.h"
 
 #define NUM_B_FRAMES_MAX	4
+#define HEVC_QP_MAX_8BIT	51
+#define HEVC_QP_MAX_10BIT	63
 
 /*
  * Three resons to keep MPLANE formats (despite that the number of planes
@@ -1069,8 +1071,14 @@ static int venc_set_properties(struct venus_inst *inst)
 		ptype = HFI_PROPERTY_PARAM_VENC_SESSION_QP_RANGE_V2;
 
 		if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_HEVC) {
-			quant_range_v2.min_qp.qp_packed = ctr->hevc_min_qp;
-			quant_range_v2.max_qp.qp_packed = ctr->hevc_max_qp;
+			u32 qp_max = HEVC_QP_MAX_8BIT;
+
+			/* The controls' range is that of 10 bits per sample */
+			if (ctr->profile.hevc == V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10)
+				qp_max = HEVC_QP_MAX_10BIT;
+
+			quant_range_v2.min_qp.qp_packed = min(ctr->hevc_min_qp, qp_max);
+			quant_range_v2.max_qp.qp_packed = min(ctr->hevc_max_qp, qp_max);
 		} else if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_VP8) {
 			quant_range_v2.min_qp.qp_packed = ctr->vp8_min_qp;
 			quant_range_v2.max_qp.qp_packed = ctr->vp8_max_qp;

@@ -172,7 +172,7 @@ static const u8 ana38401_gamma_nominal[ANA38401_GAMMA_LEN] = {
  * 0.4 s or less, as when Android starts its display, it senses nothing;
  * after 0.75 s or more, as after a screen off and on, it does again.
  */
-#define AMSA05RB06_MIN_OFF_MS		1000
+#define AMSA05RB06_MIN_OFF_MS		750
 
 /* Restarts of the panel after an error, at most 3 in a minute */
 #define AMSA05RB06_RESTART_INTERVAL	(60 * HZ)
@@ -1134,6 +1134,8 @@ static int amsa05rb06_get_modes(struct drm_panel *panel,
 	struct amsa05rb06 *ctx = to_amsa05rb06(panel);
 
 	ctx->connector = connector;
+	/* What the link carries: tells the display controller to dither */
+	connector->display_info.bpc = 8;
 
 	return drm_connector_helper_get_modes_fixed(connector, &amsa05rb06_mode);
 }

@@ -669,6 +669,7 @@ static int sm5705_fg_get_health(struct sm5705_fg *fg, int *health)
 static int sm5705_fg_get_status(struct sm5705_fg *fg, int *status)
 {
 	int ua, percent, supplied, health, ret;
+	union power_supply_propval limit;
 	bool known;
 
 	ret = sm5705_fg_get_current(fg, &ua);
@@ -695,6 +696,13 @@ static int sm5705_fg_get_status(struct sm5705_fg *fg, int *status)
 
 	if (!supplied)
 		*status = POWER_SUPPLY_STATUS_DISCHARGING;
+	else if (ua <= 0 &&
+		 !power_supply_get_property_from_supplier(fg->psy,
+							  POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+							  &limit) &&
+		 !limit.intval)
+		/* Userspace wants nothing from the port, and no dock charges it */
+		*status = POWER_SUPPLY_STATUS_NOT_CHARGING;
 	else if (READ_ONCE(fg->full))
 		*status = POWER_SUPPLY_STATUS_FULL;
 	else if (!sm5705_fg_get_health(fg, &health) &&

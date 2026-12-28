@@ -572,8 +572,8 @@ static int ath10k_mac_vif_update_wep_key(struct ath10k_vif *arvif,
 /* General utilities */
 /*********************/
 
-static inline enum wmi_phy_mode
-chan_to_phymode(const struct cfg80211_chan_def *chandef)
+enum wmi_phy_mode
+ath10k_mac_chandef_to_phymode(const struct cfg80211_chan_def *chandef)
 {
 	enum wmi_phy_mode phymode = MODE_UNKNOWN;
 
@@ -1078,7 +1078,7 @@ static int ath10k_monitor_vdev_start(struct ath10k *ar, int vdev_id)
 	/* TODO setup this dynamically, what in case we
 	 * don't have any vifs?
 	 */
-	arg.channel.mode = chan_to_phymode(chandef);
+	arg.channel.mode = ath10k_mac_chandef_to_phymode(chandef);
 	arg.channel.chan_radar =
 			!!(channel->flags & IEEE80211_CHAN_RADAR);
 
@@ -1526,7 +1526,7 @@ static int ath10k_vdev_start_restart(struct ath10k_vif *arvif,
 	arg.channel.freq = chandef->chan->center_freq;
 	arg.channel.band_center_freq1 = chandef->center_freq1;
 	arg.channel.band_center_freq2 = chandef->center_freq2;
-	arg.channel.mode = chan_to_phymode(chandef);
+	arg.channel.mode = ath10k_mac_chandef_to_phymode(chandef);
 
 	arg.channel.min_power = 0;
 	arg.channel.max_power = chandef->chan->max_power * 2;
@@ -5523,6 +5523,7 @@ static void ath10k_stop(struct ieee80211_hw *hw, bool suspend)
 	cancel_delayed_work_sync(&ar->scan.timeout);
 	cancel_work_sync(&ar->recovery_check_work);
 	cancel_work_sync(&ar->restart_work);
+	ath10k_ftm_stop(ar);
 
 	/* A recovery that was under way ends here, unfinished. */
 	atomic_set(&ar->pending_recovery, 0);
@@ -6903,7 +6904,7 @@ static void ath10k_sta_rc_update_wk(struct work_struct *wk)
 	if (changed & IEEE80211_RC_BW_CHANGED) {
 		enum wmi_phy_mode mode;
 
-		mode = chan_to_phymode(&def);
+		mode = ath10k_mac_chandef_to_phymode(&def);
 		ath10k_dbg(ar, ATH10K_DBG_STA, "mac update sta %pM peer bw %d phymode %d\n",
 			   sta->addr, bw, mode);
 
@@ -9804,6 +9805,8 @@ static const struct ieee80211_ops ath10k_ops = {
 	.sta_statistics			= ath10k_sta_statistics,
 	.set_tid_config			= ath10k_mac_op_set_tid_config,
 	.reset_tid_config		= ath10k_mac_op_reset_tid_config,
+	.start_pmsr			= ath10k_ftm_op_start_pmsr,
+	.abort_pmsr			= ath10k_ftm_op_abort_pmsr,
 
 	CFG80211_TESTMODE_CMD(ath10k_tm_cmd)
 
@@ -10466,6 +10469,9 @@ int ath10k_mac_register(struct ath10k *ar)
 	ar->hw->wiphy->max_ap_assoc_sta = ar->max_num_stations;
 
 	ath10k_apf_register(ar);
+
+	if (ar->ftm.capa.ftm.supported)
+		ar->hw->wiphy->pmsr_capa = &ar->ftm.capa;
 
 	ret = ath10k_wow_init(ar);
 	if (ret) {

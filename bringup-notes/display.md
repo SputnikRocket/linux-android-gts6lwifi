@@ -8,16 +8,32 @@ nits, the DDI's colour engine (an sRGB mode by default, Samsung's other modes
 at run time), and a manual sunlight boost. The DPU takes over from the
 bootloader's splash: the display clock is left running at registration, and
 the bootloader's refresh is stopped and its pipes unstaged before the IOMMU
-attaches. The white bars at boot are gone. The SMMU faults and rainbow stripes
-that came with that handover should be, too, to be tested: the splash buffer
-is mapped one to one in the display's IOMMU, as stock maps it. A first
-attempt mapped it before the IOMMU's domain was attached, which fails, and
-stopped the display from starting; now it is mapped right after, and a
+attaches. The white bars at boot are gone, and so are the SMMU faults of that
+handover (none with build 161), which the rainbow stripes came with: the
+splash buffer is mapped one to one in the display's IOMMU, as stock maps it. A
+first attempt mapped it before the IOMMU's domain was attached, which fails,
+and stopped the display from starting; now it is mapped right after, and a
 failure only logs a warning. DisplayPort out is under USB-C.
 
 From the review of the driver against stock's, all to be tested: white
 corrected for each panel, stock's limit on the current of bright pictures
 (ACL), and a restart of the panel when it reports an error.
+
+The planes of the display controller convert colours, each for its own window:
+YUV by the encoding and range that it has (BT.601, BT.709 or BT.2020, all of
+which were shown as limited range BT.601 before), and anything else through DRM's
+colour pipelines (`COLOR_PIPELINE`). The planes for video have a matrix, a
+table of 256 entries and a 17x17x17 cube, enough to tone-map HDR; the others
+have a table, a matrix and a table. The AOSP tree's composer uses them. The
+hardware isn't documented: how the tables are read is from Qualcomm's driver.
+Pictures of 10 bits are dithered to the panel's 8. All this has only been
+compiled, and is to be tested: a wrong matrix order shows as red and blue
+swapped, a table that isn't taken over as a wrong or flickering picture.
+
+Left out: reading the screen back while it is shown (concurrent writeback),
+as Android's screenshots and recordings are drawn by the GPU whatever the
+display controller can do. HDR10+'s metadata, as Android's tone mapping makes
+no use of it. Other refresh rates: the panel has 60 Hz only.
 
 With an external display on, the panel's frames were cut off now and then, as
 the display engine's pipes moved between the two displays. The DSI hosts then
@@ -676,3 +692,19 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-27 `afcd90b4d` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Map the splash buffer for the display**
   The device tree part of the first attempt again.
+
+- 2026-12-28 `c7f1444c0` **drm/msm/dpu: Convert YUV with the encoding and range of the plane**
+  All YUV was taken for limited range BT.601: HD video had slightly wrong
+  colours when a plane showed it.
+
+- 2026-12-28 `7feaa232d` **drm/msm/dpu: Add color pipelines to the planes of SM8150**
+  For HDR and wide colour without the GPU.
+
+- 2026-12-28 `5937929f0` **drm/msm/dpu: Dither for displays with 8 bits per color**
+  Gradients of 10-bit pictures had steps.
+
+- 2026-12-28 `b2b7945d9` **drm/panel: samsung-amsa05rb06: Tell how many bits the link has per color**
+  8, by which the display controller chooses the dithering.
+
+- 2026-12-28 `a4ea305e1` **drm/panel: samsung-amsa05rb06: Wait less before switching back on**
+  0.75 s off, the shortest that was found to work, instead of 1 s.

@@ -9,6 +9,9 @@
 
 #include <linux/io.h>
 #include <linux/slab.h>
+
+#include <drm/drm_color_mgmt.h>
+
 #include "dpu_hw_mdss.h"
 #include "dpu_hw_catalog.h"
 
@@ -29,7 +32,6 @@
 	((uint32_t)((MS_TICKS_IN_SEC * XO_CLK_RATE)/(MDP_TICK_COUNT * fps)))
 
 extern const struct dpu_csc_cfg dpu_csc_YUV2RGB_601L;
-extern const struct dpu_csc_cfg dpu_csc10_YUV2RGB_601L;
 extern const struct dpu_csc_cfg dpu_csc10_rgb2yuv_601l;
 
 /*
@@ -352,6 +354,12 @@ void dpu_hw_setup_scaler3(struct dpu_hw_blk_reg_map *c,
 		struct dpu_hw_scaler3_cfg *scaler3_cfg,
 		u32 scaler_offset, u32 scaler_version,
 		const struct msm_format *format);
+
+const struct dpu_csc_cfg *dpu_hw_get_csc10_yuv2rgb(enum drm_color_encoding encoding,
+						   enum drm_color_range range);
+
+void dpu_hw_csc_matrix_setup(struct dpu_hw_blk_reg_map *c, u32 csc_reg_off,
+			     const struct dpu_csc_cfg *data);
 
 void dpu_hw_csc_setup(struct dpu_hw_blk_reg_map  *c,
 		u32 csc_reg_off,

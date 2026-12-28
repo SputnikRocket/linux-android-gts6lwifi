@@ -20,6 +20,8 @@
 #include <linux/jiffies.h>
 #include <linux/lockdep.h>
 #include <linux/minmax.h>
+#include <linux/pm_wakeup.h>
+#include <linux/power_supply.h>
 #include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
@@ -36,12 +38,16 @@
 
 /* Commands */
 #define CMD_QUERY		0x2a
+#define CMD_SURVEY_SCREEN	0x2b	/* watch for gestures of the pen as well */
 #define CMD_SURVEY_EXIT		0x2d	/* scan for the pen on the screen */
 #define CMD_SCAN_STOP		0x30
 #define CMD_SCAN_START		0x31	/* 133 times a second, the default */
 #define CMD_SURVEY_SLOT		0x3b	/* sense the pen in its slot only */
 #define CMD_COVER_OFF		0x80
 #define CMD_COVER_ON		0x81	/* compensate for the keyboard cover */
+#define CMD_CHARGE_OFF		0xe8	/* the pen in its slot */
+#define CMD_CHARGE_ON		0xe9	/* the default */
+#define CMD_CHARGE_QUERY	0xee
 
 /* The controller takes this long to go into the survey mode */
 #define SURVEY_DELAY_MS		300
@@ -55,6 +61,31 @@
 /* Message types, where messages have one */
 #define MSG_TYPE_MASK		GENMASK(3, 0)
 #define MSG_TYPE_COORD		1
+#define MSG_TYPE_GESTURE	3
+#define MSG_TYPE_NOTICE		13
+#define MSG_TYPE_REPLY		14
+
+/* A gesture's message, sent in the survey mode with gestures */
+#define MSG_GESTURE_BUTTON	BIT(5)		/* byte 0: with the side button */
+#define MSG_GESTURE_ID_MASK	GENMASK(3, 0)	/* byte 6 */
+#define MSG_GESTURE_HOVER	2
+#define MSG_GESTURE_DOUBLE_TAP	4
+
+/* Notices, by byte 1 */
+#define MSG_NOTICE_ERROR	0
+#define MSG_NOTICE_CHARGE	4
+/* An error, bytes 4 and 5: the controller stopped charging the pen */
+#define MSG_ERROR_CHARGE_OFF	0x1011
+
+/* Replies, by byte 1 */
+#define MSG_REPLY_CHARGE	6
+
+/* The charger's state, in its notice and its reply */
+#define MSG_CHARGE_STATE_MASK	GENMASK(3, 0)	/* byte 2 */
+#define MSG_CHARGE_FAILED	(BIT(6) | BIT(4)) /* byte 4, as Samsung's driver has it */
+#define MSG_CHARGE_NUM		16
+
+#define CHARGE_QUERY_RETRIES	5
 
 /* The pressure in messages that have a type: the bits above it aren't part of it */
 #define MSG_TYPED_PRESSURE_MASK	GENMASK(11, 0)
@@ -64,7 +95,9 @@
  *		   coordinates in what the controller sends, without a command.
  * @msg_typed: messages say what they are in their first byte's lower half
  * @has_tilt: the query has the tilt's range, and messages have the tilt
- * @has_survey: has a survey mode, in which it only senses the pen in its slot
+ * @has_survey: has survey modes, in which it only senses the pen in its slot,
+ *		or also watches for a few gestures of the pen on the screen
+ * @has_charger: charges the pen in its slot, for its button's Bluetooth radio
  * @has_cover: can compensate for the metal and the magnets of a keyboard cover
  */
 struct wacom_w9000_variant {
@@ -74,6 +107,7 @@ struct wacom_w9000_variant {
 	const bool msg_typed;
 	const bool has_tilt;
 	const bool has_survey;
+	const bool has_charger;
 	const bool has_cover;
 	const char *name;
 };
@@ -82,6 +116,8 @@ enum wacom_w9000_mode {
 	WACOM_W9000_OFF,
 	/* Powered, sensing the pen in its slot only */
 	WACOM_W9000_SURVEY,
+	/* The same, and watching for the pen's gestures on the dark screen */
+	WACOM_W9000_SURVEY_GESTURES,
 	/* Scanning for the pen on the screen */
 	WACOM_W9000_SCAN,
 };
@@ -117,6 +153,13 @@ struct wacom_w9000_data {
 	/* The controller was told that there is one */
 	bool cover;
 
+	/* The pen's charger, or NULL */
+	struct power_supply *charger;
+	/* The pen isn't to be charged */
+	bool charge_inhibit;
+	/* The controller doesn't charge it: it was told so, or stopped */
+	bool charge_off;
+
 	/* The panel is on, or not followed */
 	bool panel_on;
 	enum wacom_w9000_mode mode;
@@ -126,6 +169,8 @@ struct wacom_w9000_data {
 	bool reset_pending;
 	/* Left as it is, whatever the panel and the input device do */
 	bool suspended;
+	/* The pen-inserted interrupt was armed to wake the system */
+	bool pen_inserted_wake;
 };
 
 static int wacom_w9000_recv(struct i2c_client *client, u8 len, u8 *data)
@@ -242,8 +287,16 @@ static void wacom_w9000_report_pen_inserted(struct wacom_w9000_data *wacom_data)
 		return;
 	}
 
+	if (wacom_data->charger &&
+	    !!test_bit(SW_PEN_INSERTED, wacom_data->input_dev->sw) != !!inserted)
+		power_supply_changed(wacom_data->charger);
+
 	input_report_switch(wacom_data->input_dev, SW_PEN_INSERTED, inserted);
 	input_sync(wacom_data->input_dev);
+
+	/* The pen makes no gestures while it is in its slot */
+	if (device_may_wakeup(&wacom_data->client->dev))
+		schedule_work(&wacom_data->update_work);
 }
 
 static void wacom_w9000_enable_irqs(struct wacom_w9000_data *wacom_data)
@@ -281,6 +334,7 @@ static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 0);
 	wacom_data->mode = WACOM_W9000_SCAN;
 	wacom_data->cover = false;
+	WRITE_ONCE(wacom_data->charge_off, false);
 	wacom_w9000_enable_irqs(wacom_data);
 
 	return 0;
@@ -298,29 +352,45 @@ static void wacom_w9000_power_off(struct wacom_w9000_data *wacom_data)
 	wacom_w9000_release_pen(wacom_data);
 }
 
-/* Switch between the survey and the scan mode, with the controller powered */
-static int wacom_w9000_set_survey(struct wacom_w9000_data *wacom_data, bool survey)
+static bool wacom_w9000_is_survey(enum wacom_w9000_mode mode)
 {
-	struct i2c_client *client = wacom_data->client;
-	u8 command = survey ? CMD_SURVEY_SLOT : CMD_SURVEY_EXIT;
-	unsigned long now = jiffies;
-	int res;
+	return mode == WACOM_W9000_SURVEY || mode == WACOM_W9000_SURVEY_GESTURES;
+}
 
-	/* Not while it still goes into the survey mode */
-	if (wacom_data->mode == WACOM_W9000_SURVEY &&
+/* The controller takes no command while it goes into a survey mode */
+static void wacom_w9000_wait_survey(struct wacom_w9000_data *wacom_data)
+{
+	unsigned long now = jiffies;
+
+	if (wacom_w9000_is_survey(wacom_data->mode) &&
 	    time_before(now, wacom_data->survey_time))
 		msleep(jiffies_to_msecs(wacom_data->survey_time - now));
+}
+
+/* Switch between the survey and scan modes, with the controller powered */
+static int wacom_w9000_send_mode(struct wacom_w9000_data *wacom_data,
+				 enum wacom_w9000_mode mode)
+{
+	struct i2c_client *client = wacom_data->client;
+	bool survey = wacom_w9000_is_survey(mode);
+	u8 command;
+	int res;
+
+	if (mode == WACOM_W9000_SURVEY_GESTURES)
+		command = CMD_SURVEY_SCREEN;
+	else
+		command = survey ? CMD_SURVEY_SLOT : CMD_SURVEY_EXIT;
+
+	wacom_w9000_wait_survey(wacom_data);
 
 	disable_irq(wacom_data->irq);
 
 	res = i2c_master_send(client, &command, sizeof(command));
 	if (res == sizeof(command)) {
+		wacom_data->mode = mode;
 		if (survey) {
-			wacom_data->mode = WACOM_W9000_SURVEY;
 			wacom_data->survey_time = jiffies + msecs_to_jiffies(SURVEY_DELAY_MS);
 			wacom_w9000_release_pen(wacom_data);
-		} else {
-			wacom_data->mode = WACOM_W9000_SCAN;
 		}
 	}
 
@@ -339,7 +409,6 @@ static int wacom_w9000_set_survey(struct wacom_w9000_data *wacom_data, bool surv
 static int wacom_w9000_set_mode(struct wacom_w9000_data *wacom_data,
 				enum wacom_w9000_mode mode)
 {
-	bool survey = mode == WACOM_W9000_SURVEY;
 	bool was_off = wacom_data->mode == WACOM_W9000_OFF;
 	int error;
 
@@ -352,7 +421,7 @@ static int wacom_w9000_set_mode(struct wacom_w9000_data *wacom_data,
 	}
 
 	if (!was_off) {
-		error = wacom_w9000_set_survey(wacom_data, survey);
+		error = wacom_w9000_send_mode(wacom_data, mode);
 		if (!error)
 			return 0;
 
@@ -365,8 +434,8 @@ static int wacom_w9000_set_mode(struct wacom_w9000_data *wacom_data,
 	if (error)
 		return error;
 
-	if (survey) {
-		error = wacom_w9000_set_survey(wacom_data, true);
+	if (wacom_w9000_is_survey(mode)) {
+		error = wacom_w9000_send_mode(wacom_data, mode);
 		if (error)
 			wacom_w9000_power_off(wacom_data);
 	}
@@ -438,6 +507,50 @@ static int wacom_w9000_update_cover(struct wacom_w9000_data *wacom_data)
 	return 0;
 }
 
+/* Tell the controller, while it is powered, whether to charge the pen */
+static int wacom_w9000_update_charge(struct wacom_w9000_data *wacom_data)
+{
+	bool inhibit = wacom_data->charge_inhibit;
+	const u8 command = inhibit ? CMD_CHARGE_OFF : CMD_CHARGE_ON;
+	int res;
+
+	if (!wacom_data->charger || wacom_data->mode == WACOM_W9000_OFF ||
+	    READ_ONCE(wacom_data->charge_off) == inhibit)
+		return 0;
+
+	wacom_w9000_wait_survey(wacom_data);
+
+	res = i2c_master_send(wacom_data->client, &command, sizeof(command));
+	if (res != sizeof(command)) {
+		dev_err(&wacom_data->client->dev, "Failed to turn the pen's charger %s: %d\n",
+			inhibit ? "off" : "on", res);
+		return res < 0 ? res : -EIO;
+	}
+
+	WRITE_ONCE(wacom_data->charge_off, inhibit);
+	power_supply_changed(wacom_data->charger);
+
+	return 0;
+}
+
+/*
+ * With the screen off, watch for the pen's gestures if they may wake the
+ * system, unless the pen is in its slot: that takes less power.
+ */
+static enum wacom_w9000_mode wacom_w9000_idle_mode(struct wacom_w9000_data *wacom_data)
+{
+	bool gestures = wacom_data->variant->has_survey &&
+			device_may_wakeup(&wacom_data->client->dev);
+
+	if (!wacom_data->pen_inserted_gpio)
+		return gestures ? WACOM_W9000_SURVEY_GESTURES : WACOM_W9000_OFF;
+
+	if (gestures && !gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio))
+		return WACOM_W9000_SURVEY_GESTURES;
+
+	return WACOM_W9000_SURVEY;
+}
+
 /* Bring the controller to the mode it should be in */
 static int wacom_w9000_update(struct wacom_w9000_data *wacom_data, bool open)
 {
@@ -460,16 +573,18 @@ static int wacom_w9000_update(struct wacom_w9000_data *wacom_data, bool open)
 
 	if (open && READ_ONCE(wacom_data->panel_on))
 		mode = WACOM_W9000_SCAN;
-	else if (wacom_data->pen_inserted_gpio)
-		mode = WACOM_W9000_SURVEY;
 	else
-		mode = WACOM_W9000_OFF;
+		mode = wacom_w9000_idle_mode(wacom_data);
 
 	error = wacom_w9000_set_mode(wacom_data, mode);
 	if (error)
 		return error;
 
-	return wacom_w9000_update_cover(wacom_data);
+	error = wacom_w9000_update_cover(wacom_data);
+	if (error)
+		return error;
+
+	return wacom_w9000_update_charge(wacom_data);
 }
 
 static void wacom_w9000_update_work(struct work_struct *work)
@@ -541,7 +656,56 @@ static void wacom_w9000_report_tilt(struct wacom_w9000_data *wacom_data,
 	input_report_abs(wacom_data->input_dev, ABS_TILT_Y, tilt_y);
 }
 
-static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
+/*
+ * A gesture on the dark screen: the pen's side button pressed over it, to
+ * write a note, or a double tap, to turn it on
+ */
+static void wacom_w9000_gesture(struct wacom_w9000_data *wacom_data, const u8 *data)
+{
+	unsigned int key;
+
+	/* A message from before the screen was turned on */
+	if (wacom_data->mode != WACOM_W9000_SURVEY_GESTURES)
+		return;
+
+	switch (data[6] & MSG_GESTURE_ID_MASK) {
+	case MSG_GESTURE_HOVER:
+		if (!(data[0] & MSG_GESTURE_BUTTON))
+			return;
+		key = KEY_MEMO;
+		break;
+	case MSG_GESTURE_DOUBLE_TAP:
+		key = KEY_WAKEUP;
+		break;
+	default:
+		return;
+	}
+
+	pm_wakeup_event(&wacom_data->client->dev, 0);
+	input_report_key(wacom_data->input_dev, key, 1);
+	input_sync(wacom_data->input_dev);
+	input_report_key(wacom_data->input_dev, key, 0);
+	input_sync(wacom_data->input_dev);
+}
+
+static void wacom_w9000_notice(struct wacom_w9000_data *wacom_data, const u8 *data)
+{
+	if (!wacom_data->charger)
+		return;
+
+	switch (data[1]) {
+	case MSG_NOTICE_ERROR:
+		/* Turned on again with the next update, as by Samsung's driver */
+		if (get_unaligned_be16(&data[4]) == MSG_ERROR_CHARGE_OFF)
+			WRITE_ONCE(wacom_data->charge_off, true);
+		break;
+	case MSG_NOTICE_CHARGE:
+		power_supply_changed(wacom_data->charger);
+		break;
+	}
+}
+
+static void wacom_w9000_message(struct wacom_w9000_data *wacom_data)
 {
 	struct i2c_client *client = wacom_data->client;
 	struct device *dev = &wacom_data->client->dev;
@@ -565,10 +729,21 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 
 	dev_dbg(dev, "data: %*ph\n", wacom_data->variant->msg_coord_num, data);
 
-	/* The others are notices and replies to commands */
-	if (wacom_data->variant->msg_typed &&
-	    (data[0] & MSG_TYPE_MASK) != MSG_TYPE_COORD)
-		return;
+	if (wacom_data->variant->msg_typed) {
+		switch (data[0] & MSG_TYPE_MASK) {
+		case MSG_TYPE_COORD:
+			break;
+		case MSG_TYPE_GESTURE:
+			wacom_w9000_gesture(wacom_data, data);
+			return;
+		case MSG_TYPE_NOTICE:
+			wacom_w9000_notice(wacom_data, data);
+			return;
+		default:
+			/* Replies to commands */
+			return;
+		}
+	}
 
 	/* A message from before the survey mode */
 	if (wacom_data->mode != WACOM_W9000_SCAN)
@@ -623,7 +798,7 @@ static irqreturn_t wacom_w9000_interrupt(int irq, void *dev_id)
 {
 	struct wacom_w9000_data *wacom_data = dev_id;
 
-	wacom_w9000_coord(wacom_data);
+	wacom_w9000_message(wacom_data);
 
 	return IRQ_HANDLED;
 }
@@ -635,6 +810,164 @@ static irqreturn_t wacom_w9000_pen_inserted_interrupt(int irq, void *dev_id)
 	wacom_w9000_report_pen_inserted(wacom_data);
 
 	return IRQ_HANDLED;
+}
+
+/*
+ * Whether the charger says that it charges the pen in the slot, or -ENODATA:
+ * the power supply core drops an event whose properties fail to read otherwise
+ */
+static int wacom_w9000_query_charge(struct wacom_w9000_data *wacom_data)
+{
+	/* By the state: off, start, transit, reset, after start, after reset, ... */
+	static const u16 charging = BIT(1) | BIT(2) | BIT(3) | BIT(4) | BIT(5) |
+				    BIT(6) | BIT(8) | BIT(10);
+	const u8 command = CMD_CHARGE_QUERY;
+	u8 data[MSG_CHARGE_NUM];
+	int ret = -ENODATA;
+
+	guard(mutex)(&wacom_data->input_dev->mutex);
+
+	if (wacom_data->suspended || wacom_data->mode == WACOM_W9000_OFF)
+		return -ENODATA;
+
+	wacom_w9000_wait_survey(wacom_data);
+
+	/* The reply is read here */
+	disable_irq(wacom_data->irq);
+
+	for (int retry = 0; retry < CHARGE_QUERY_RETRIES; retry++) {
+		if (retry)
+			fsleep(5000);
+
+		if (i2c_master_send(wacom_data->client, &command, sizeof(command)) !=
+		    sizeof(command))
+			continue;
+
+		if (wacom_w9000_recv(wacom_data->client, sizeof(data), data))
+			continue;
+
+		if (!((data[0] & MSG_TYPE_MASK) == MSG_TYPE_NOTICE &&
+		      data[1] == MSG_NOTICE_CHARGE) &&
+		    !((data[0] & MSG_TYPE_MASK) == MSG_TYPE_REPLY &&
+		      data[1] == MSG_REPLY_CHARGE))
+			continue;
+
+		if (data[4] & MSG_CHARGE_FAILED)
+			continue;
+
+		ret = !!(charging & BIT(data[2] & MSG_CHARGE_STATE_MASK));
+		break;
+	}
+
+	/* What was read may have been the pen leaving */
+	wacom_w9000_release_pen(wacom_data);
+	enable_irq(wacom_data->irq);
+
+	return ret;
+}
+
+static const enum power_supply_property wacom_w9000_charger_props[] = {
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_SCOPE,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+};
+
+static int wacom_w9000_charger_get_property(struct power_supply *psy,
+					    enum power_supply_property psp,
+					    union power_supply_propval *val)
+{
+	struct wacom_w9000_data *wacom_data = power_supply_get_drvdata(psy);
+	int ret;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_STATUS:
+		ret = gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio);
+		if (ret > 0)
+			ret = wacom_w9000_query_charge(wacom_data);
+		if (ret < 0)
+			return ret;
+		val->intval = ret ? POWER_SUPPLY_STATUS_CHARGING :
+				    POWER_SUPPLY_STATUS_NOT_CHARGING;
+		return 0;
+	case POWER_SUPPLY_PROP_PRESENT:
+		ret = gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio);
+		if (ret < 0)
+			return ret;
+		val->intval = ret;
+		return 0;
+	case POWER_SUPPLY_PROP_SCOPE:
+		val->intval = POWER_SUPPLY_SCOPE_DEVICE;
+		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		val->intval = READ_ONCE(wacom_data->charge_inhibit) ?
+			      POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE :
+			      POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int wacom_w9000_charger_set_property(struct power_supply *psy,
+					    enum power_supply_property psp,
+					    const union power_supply_propval *val)
+{
+	struct wacom_w9000_data *wacom_data = power_supply_get_drvdata(psy);
+	bool inhibit;
+
+	if (psp != POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
+		return -EINVAL;
+
+	switch (val->intval) {
+	case POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO:
+		inhibit = false;
+		break;
+	case POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE:
+		inhibit = true;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	guard(mutex)(&wacom_data->input_dev->mutex);
+
+	WRITE_ONCE(wacom_data->charge_inhibit, inhibit);
+
+	return wacom_w9000_update(wacom_data, input_device_enabled(wacom_data->input_dev));
+}
+
+static int wacom_w9000_charger_property_is_writeable(struct power_supply *psy,
+						     enum power_supply_property psp)
+{
+	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR;
+}
+
+static const struct power_supply_desc wacom_w9000_charger_desc = {
+	.name = "wacom-w9000-pen",
+	.type = POWER_SUPPLY_TYPE_BATTERY,
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
+	.properties = wacom_w9000_charger_props,
+	.num_properties = ARRAY_SIZE(wacom_w9000_charger_props),
+	.get_property = wacom_w9000_charger_get_property,
+	.set_property = wacom_w9000_charger_set_property,
+	.property_is_writeable = wacom_w9000_charger_property_is_writeable,
+};
+
+/* The pen's battery: only the pen itself knows its level */
+static int wacom_w9000_register_charger(struct wacom_w9000_data *wacom_data)
+{
+	struct device *dev = &wacom_data->client->dev;
+	struct power_supply_config config = {
+		.drv_data = wacom_data,
+		.fwnode = dev_fwnode(dev),
+	};
+
+	wacom_data->charger = devm_power_supply_register(dev, &wacom_w9000_charger_desc,
+							 &config);
+
+	return PTR_ERR_OR_ZERO(wacom_data->charger);
 }
 
 static int wacom_w9000_open(struct input_dev *dev)
@@ -784,6 +1117,12 @@ static int wacom_w9000_probe(struct i2c_client *client)
 		input_set_capability(input_dev, EV_SW, SW_PEN_INSERTED);
 	}
 
+	if (wacom_data->variant->has_charger && wacom_data->pen_inserted_gpio) {
+		error = wacom_w9000_register_charger(wacom_data);
+		if (error)
+			return dev_err_probe(dev, error, "Failed to register the pen's charger\n");
+	}
+
 	error = devm_add_action_or_reset(dev, wacom_w9000_teardown, wacom_data);
 	if (error)
 		return error;
@@ -804,6 +1143,16 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	input_set_capability(input_dev, EV_KEY, BTN_TOOL_PEN);
 	input_set_capability(input_dev, EV_KEY, BTN_TOOL_RUBBER);
 	input_set_capability(input_dev, EV_KEY, BTN_STYLUS);
+
+	/*
+	 * Gestures on the dark screen, where the device tree makes the
+	 * controller a wakeup source (the I2C core then arms its interrupt to
+	 * wake the system while power/wakeup is enabled)
+	 */
+	if (wacom_data->variant->has_survey && device_can_wakeup(dev)) {
+		input_set_capability(input_dev, EV_KEY, KEY_MEMO);
+		input_set_capability(input_dev, EV_KEY, KEY_WAKEUP);
+	}
 
 	input_set_abs_params(input_dev, ABS_X, 0, wacom_data->prop.max_x, 4, 0);
 	input_set_abs_params(input_dev, ABS_Y, 0, wacom_data->prop.max_y, 4, 0);
@@ -858,8 +1207,8 @@ static int wacom_w9000_probe(struct i2c_client *client)
 			return dev_err_probe(dev, error, "Failed to follow the extcon device\n");
 	}
 
-	/* The pen's slot is watched whether the input device is open or not */
-	if (wacom_data->pen_inserted_gpio)
+	/* These are watched for whether the input device is open or not */
+	if (wacom_data->pen_inserted_gpio || device_may_wakeup(dev))
 		schedule_work(&wacom_data->update_work);
 
 	return 0;
@@ -871,8 +1220,13 @@ static void wacom_w9000_shutdown(struct i2c_client *client)
 }
 
 /*
- * With a slot for the pen, the controller stays in the survey mode, but
- * doesn't wake the system: a pen put in or taken out shows on resume.
+ * With a slot for the pen, the controller stays in the survey mode. If it may
+ * wake the system, the pen's gestures do, and so does a pen put in or taken
+ * out, after which the controller goes to the other survey mode. Else, that
+ * shows on resume.
+ *
+ * What the controller has to say can only be read once the bus has resumed:
+ * keep the interrupts disabled until then. They still wake the system.
  */
 static int wacom_w9000_suspend(struct device *dev)
 {
@@ -885,8 +1239,12 @@ static int wacom_w9000_suspend(struct device *dev)
 	wacom_w9000_update(wacom_data, false);
 
 	wacom_data->suspended = true;
-	if (wacom_data->mode != WACOM_W9000_OFF)
+	if (wacom_data->mode != WACOM_W9000_OFF) {
 		wacom_w9000_disable_irqs(wacom_data);
+		wacom_data->pen_inserted_wake =
+			wacom_data->pen_inserted_gpio && device_may_wakeup(dev) &&
+			!enable_irq_wake(wacom_data->pen_inserted_irq);
+	}
 
 	return 0;
 }
@@ -897,6 +1255,11 @@ static int wacom_w9000_resume(struct device *dev)
 	struct wacom_w9000_data *wacom_data = i2c_get_clientdata(client);
 
 	guard(mutex)(&wacom_data->input_dev->mutex);
+
+	if (wacom_data->pen_inserted_wake) {
+		disable_irq_wake(wacom_data->pen_inserted_irq);
+		wacom_data->pen_inserted_wake = false;
+	}
 
 	wacom_data->suspended = false;
 	if (wacom_data->mode != WACOM_W9000_OFF)
@@ -936,6 +1299,7 @@ static const struct wacom_w9000_variant w9021 = {
 	.msg_typed	= true,
 	.has_tilt	= true,
 	.has_survey	= true,
+	.has_charger	= true,
 	.has_cover	= true,
 	.name = "Wacom W9021 Digitizer",
 };

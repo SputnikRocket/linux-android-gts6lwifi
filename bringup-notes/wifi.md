@@ -276,3 +276,10 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-28 `77a92234b` **wifi: ath10k: report the radio's statistics of WCN3990 in the survey**
   How long the radio was on, sent, received and scanned, and how busy the
   channel in use is. To be tested.
+
+- 2026-12-28 `0718c8f4a` **wifi: ath10k: measure the distance to access points with WCN3990**
+  802.11mc's fine timing measurement, as cfg80211's peer measurements. The
+  format of the firmware's messages was read out of stock's location daemon
+  (lowi-server), as no kernel source has it. Needs `WMI_SERVICE_RTT`. To be
+  tested; `debug_mask` 0x2 (WMI) logs what the firmware can do ("ftm
+  capability") and each request.

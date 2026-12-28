@@ -42,6 +42,11 @@
  * temperature. And it can lower the charge current
  * (constant_charge_current), to charge with less heat while the screen is on.
  *
+ * The port can have its own input current limit (the USB power supply's
+ * input_current_limit), as userspace may not want its power at all: below
+ * what the charger can limit to, it is suspended, as Samsung's driver does
+ * to run the tablet from the battery with a charger plugged in.
+ *
  * The charger also powers the USB port, for USB OTG: it then runs as a
  * boost converter from the battery. The driver registers this as the
  * port's VBUS regulator, with Samsung's settings: 5.1 V, up to 1.5 A.
@@ -284,6 +289,7 @@ struct sm5705_chg {
 	struct mutex opmode_lock;	/* the operating mode; taken after lock */
 	bool otg;		/* powers the USB port */
 	bool docked;		/* takes power from the dock */
+	bool suspended;		/* takes none from the port */
 };
 
 static unsigned int sm5705_chg_limit_ma(int usb_type)
@@ -629,6 +635,7 @@ struct sm5705_chg_input {
 	unsigned int charge_ma;
 	unsigned int dock_limit_ma;	/* 0 with no dock */
 	unsigned int dock_charge_ma;
+	bool suspend;		/* the port's limit is less than the charger's least */
 };
 
 /* Less for heat, and up to userspace's current */
@@ -658,15 +665,23 @@ static bool sm5705_chg_dock_present(struct sm5705_chg *chg)
 /*
  * The input current limit and the fast charge current for the port:
  * Samsung's for its type, or for a port that offers more, as much as Samsung
- * takes of it. Above 5 V, only what the port offers.
+ * takes of it. Above 5 V, only what the port offers; and never more than the
+ * port's own limit.
  */
 static void sm5705_chg_get_input(struct sm5705_chg *chg,
 				 struct sm5705_chg_input *in)
 {
 	union power_supply_propval val;
-	unsigned int ma = 0, mv = 5000;
+	unsigned int ma = 0, mv = 5000, max_ma = SM5705_PORT_MAX_MA;
 
 	*in = (struct sm5705_chg_input){ .usb_type = sm5705_chg_usb_type(chg) };
+
+	/* It holds for the next charger too */
+	if (!power_supply_get_property_from_supplier(chg->psy,
+						     POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+						     &val) && val.intval >= 0)
+		max_ma = val.intval / 1000;
+	in->suspend = max_ma < SM5705_LIMIT_MIN_MA;
 
 	if (sm5705_chg_dock_present(chg)) {
 		in->dock_limit_ma = SM5705_LIMIT_DOCK_MA;
@@ -695,6 +710,8 @@ static void sm5705_chg_get_input(struct sm5705_chg *chg,
 		in->limit_ma = ma;
 	else
 		in->limit_ma = max(in->limit_ma, ma);
+
+	in->limit_ma = min(in->limit_ma, max_ma);
 
 	if (in->limit_ma * mv >= SM5705_FAST_MIN_MW * 1000)
 		in->charge_ma = SM5705_CHARGE_FAST_MA;
@@ -791,8 +808,10 @@ static bool sm5705_chg_check_done(struct sm5705_chg *chg)
 
 /*
  * The operating mode, for whether the charger powers the USB port, and
- * whether from the dock or the battery. As Samsung's: from USB OTG, a tenth
- * of a second suspended for the battery's regulation to settle.
+ * whether from the dock or the battery; or suspended, to take nothing from
+ * the port, unless there is a dock, as that would take its power too. As
+ * Samsung's: from USB OTG, a tenth of a second suspended for the battery's
+ * regulation to settle.
  */
 static int sm5705_chg_set_opmode(struct sm5705_chg *chg)
 {
@@ -804,6 +823,8 @@ static int sm5705_chg_set_opmode(struct sm5705_chg *chg)
 	if (chg->otg)
 		mode = chg->docked ? SM5705_OPMODE_WPC_OTG_CHG_ON :
 				     SM5705_OPMODE_USB_OTG;
+	else if (chg->suspended && !chg->docked)
+		mode = SM5705_OPMODE_SUSPEND;
 
 	ret = regmap_read(chg->regmap, SM5705_REG_CNTL, &val);
 	if (ret)
@@ -841,13 +862,35 @@ static void sm5705_chg_set_dock(struct sm5705_chg *chg, unsigned int limit_ma)
 
 	chg->docked = limit_ma;
 	/* Otherwise the charger takes either input by itself */
-	if (chg->otg) {
+	if (chg->otg || chg->suspended) {
 		ret = sm5705_chg_set_opmode(chg);
 		if (ret)
 			dev_err(chg->dev, "cannot set the mode: %d\n", ret);
 	}
 	dev_info(chg->dev, "dock %s\n",
 		 chg->docked ? "connected" : "disconnected");
+}
+
+/* Whether to take nothing from the port */
+static int sm5705_chg_set_suspended(struct sm5705_chg *chg, bool suspended)
+{
+	bool before = chg->suspended;
+	int ret;
+
+	guard(mutex)(&chg->opmode_lock);
+
+	chg->suspended = suspended;
+	ret = sm5705_chg_set_opmode(chg);
+	if (ret) {
+		chg->suspended = before;
+		dev_err(chg->dev, "cannot %s the charger: %d\n",
+			suspended ? "suspend" : "resume", ret);
+		return ret;
+	}
+
+	dev_info(chg->dev, "%s the port's power\n",
+		 suspended ? "not taking" : "taking");
+	return 0;
 }
 
 static int sm5705_chg_get_health(struct sm5705_chg *chg, int *health)
@@ -895,6 +938,9 @@ static bool sm5705_chg_update(struct sm5705_chg *chg)
 		if (changed)
 			power_supply_changed(chg->dock_psy);
 	}
+
+	if (in.suspend != chg->suspended)
+		changed |= !sm5705_chg_set_suspended(chg, in.suspend);
 
 	if (usb_type != chg->usb_type || in.limit_ma != chg->limit_ma ||
 	    in.charge_ma != chg->charge_ma) {
@@ -994,12 +1040,12 @@ static void sm5705_chg_external_power_changed(struct power_supply *psy)
 	sm5705_chg_queue_update(power_supply_get_drvdata(psy));
 }
 
-/* Whether the charging is held off, or off for the battery's temperature */
+/* Whether the charging is off: held off, suspended, or for the temperature */
 static bool sm5705_chg_stopped(struct sm5705_chg *chg)
 {
 	guard(mutex)(&chg->lock);
 
-	return chg->inhibit ||
+	return chg->inhibit || (chg->suspended && !chg->docked) ||
 	       (chg->charging_set && chg->info &&
 		(chg->zone == SM5705_ZONE_COLD || chg->zone == SM5705_ZONE_HOT));
 }
@@ -1518,6 +1564,11 @@ static int sm5705_chg_probe(struct i2c_client *client)
 		dev_dbg(dev, "device ID %#04x, registers %#04x-%#04x: %*ph\n",
 			id, SM5705_REG_STATUS1, SM5705_REG_CHGCNTL8,
 			(int)ARRAY_SIZE(regs), regs);
+	/* After a restart that skipped shutdown: the first update resumes it */
+	chg->suspended = !ret &&
+		FIELD_GET(SM5705_CNTL_OPMODE,
+			  regs[SM5705_REG_CNTL - SM5705_REG_STATUS1]) ==
+		SM5705_OPMODE_SUSPEND;
 	sm5705_chg_log_state(chg, "at boot");
 
 	/*
@@ -1615,14 +1666,22 @@ static int sm5705_chg_probe(struct i2c_client *client)
 }
 
 /*
- * The charger goes on by itself, as it is set. Another update, for what the
+ * The charger goes on by itself, as it is set, but for the port's limit,
+ * which goes with the system. Another update, for what the
  * other drivers change as they shut down, would find the bus closed.
  */
 static void sm5705_chg_shutdown(struct i2c_client *client)
 {
+	struct sm5705_chg *chg = i2c_get_clientdata(client);
+
 	if (client->irq > 0)
 		disable_irq(client->irq);
-	sm5705_chg_stop(i2c_get_clientdata(client));
+	sm5705_chg_stop(chg);
+
+	/* Switched off, the tablet is to charge again */
+	guard(mutex)(&chg->lock);
+	if (chg->suspended)
+		sm5705_chg_set_suspended(chg, false);
 }
 
 static const struct of_device_id sm5705_chg_of_match[] = {

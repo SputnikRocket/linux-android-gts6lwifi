@@ -12,6 +12,7 @@
 
 #include "dpu_kms.h"
 #include "dpu_hw_mdss.h"
+#include "dpu_colorop.h"
 #include "dpu_hw_sspp.h"
 
 /**
@@ -28,6 +29,7 @@
  * @plane_clk: calculated clk per plane
  * @needs_dirtyfb: whether attached CRTC needs pixel data explicitly flushed
  * @layout:     framebuffer memory layout
+ * @color:      what the color pipeline asks for
  */
 struct dpu_plane_state {
 	struct drm_plane_state base;
@@ -43,6 +45,7 @@ struct dpu_plane_state {
 	bool needs_dirtyfb;
 
 	struct dpu_hw_fmt_layout layout;
+	struct dpu_plane_color color;
 };
 
 #define to_dpu_plane_state(x) \

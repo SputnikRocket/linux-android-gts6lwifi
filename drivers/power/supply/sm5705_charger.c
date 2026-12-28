@@ -39,7 +39,8 @@
  * below a charge limit, for one. It can also lower the float voltage
  * (constant_charge_voltage), as an ageing battery takes less: the charger
  * then charges to the lower of that and the battery's own for its
- * temperature.
+ * temperature. And it can lower the charge current
+ * (constant_charge_current), to charge with less heat while the screen is on.
  *
  * The charger also powers the USB port, for USB OTG: it then runs as a
  * boost converter from the battery. The driver registers this as the
@@ -256,6 +257,7 @@ struct sm5705_chg {
 	bool done;		/* charged, as of the last check */
 	bool inhibit;		/* charge_behaviour is inhibit-charge */
 	int float_max_uv;	/* userspace's float voltage, 0 for none */
+	unsigned int charge_max_ma;	/* and fast charge current */
 	unsigned long cooling;	/* the cooling device's level */
 	bool stopping;		/* no more updates */
 	struct mutex opmode_lock;	/* the operating mode; taken after lock */
@@ -608,7 +610,7 @@ struct sm5705_chg_input {
 	unsigned int dock_charge_ma;
 };
 
-/* Less for heat */
+/* Less for heat, and up to userspace's current */
 static void sm5705_chg_limit_input(struct sm5705_chg *chg, unsigned int mv,
 				   unsigned int *limit_ma,
 				   unsigned int *charge_ma)
@@ -619,6 +621,8 @@ static void sm5705_chg_limit_input(struct sm5705_chg *chg, unsigned int mv,
 		*charge_ma = min(*charge_ma,
 				 sm5705_chg_cooling[chg->cooling].charge_ma);
 	}
+	if (chg->charge_max_ma)
+		*charge_ma = min(*charge_ma, chg->charge_max_ma);
 }
 
 static bool sm5705_chg_dock_present(struct sm5705_chg *chg)
@@ -1082,6 +1086,16 @@ static int sm5705_chg_set_property(struct power_supply *psy,
 		dev_dbg(chg->dev, "float voltage at most %d uV\n", val->intval);
 		sm5705_chg_queue_update(chg);
 		return 0;
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+		if (val->intval < SM5705_FASTCHG_MIN_MA * 1000 ||
+		    val->intval > SM5705_FASTCHG_MAX_MA * 1000)
+			return -EINVAL;
+
+		scoped_guard(mutex, &chg->lock)
+			chg->charge_max_ma = val->intval / 1000;
+		dev_dbg(chg->dev, "charge current at most %d uA\n", val->intval);
+		sm5705_chg_queue_update(chg);
+		return 0;
 	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 		/* The pin is what holds the charging off */
 		if (!chg->enable)
@@ -1107,6 +1121,7 @@ static int sm5705_chg_property_is_writeable(struct power_supply *psy,
 					    enum power_supply_property psp)
 {
 	return psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE ||
+	       psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT ||
 	       psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR;
 }
 

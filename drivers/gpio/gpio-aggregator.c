@@ -1647,6 +1647,7 @@ static const struct of_device_id gpio_aggregator_dt_ids[] = {
 		.compatible = "gpio-delay",
 		.data = (void *)FWD_FEATURE_DELAY,
 	},
+	{ .compatible = "egistec,et713" },
 	/*
 	 * Add GPIO-operated devices controlled from userspace below,
 	 * or use "driver_override" in sysfs.

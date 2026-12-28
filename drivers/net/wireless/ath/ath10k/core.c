@@ -3321,6 +3321,9 @@ int ath10k_core_start(struct ath10k *ar, enum ath10k_firmware_mode mode,
 	if (status)
 		goto err_hif_stop;
 
+	if (mode == ATH10K_FIRMWARE_MODE_NORMAL)
+		ath10k_apf_start(ar);
+
 	return 0;
 
 err_hif_stop:
@@ -3732,6 +3735,7 @@ struct ath10k *ath10k_core_create(size_t priv_size, struct device *dev,
 	init_completion(&ar->vdev_setup_done);
 	init_completion(&ar->vdev_delete_done);
 	init_completion(&ar->thermal.wmi_sync);
+	init_completion(&ar->apf.done);
 	init_completion(&ar->bss_survey_done);
 	init_completion(&ar->peer_delete_done);
 	init_completion(&ar->peer_stats_info_complete);

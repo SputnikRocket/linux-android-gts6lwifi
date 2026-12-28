@@ -67,6 +67,7 @@ enum wmi_tlv_grp_id {
 	WMI_TLV_GRP_IPA,
 	WMI_TLV_GRP_MDNS_OFL,
 	WMI_TLV_GRP_SAP_OFL,
+	WMI_TLV_GRP_BPF_OFL = 0x36,
 };
 
 enum wmi_tlv_cmd_id {
@@ -291,6 +292,14 @@ enum wmi_tlv_cmd_id {
 	WMI_TLV_MDNS_SET_RESPONSE_CMDID,
 	WMI_TLV_MDNS_GET_STATS_CMDID,
 	WMI_TLV_SAP_OFL_ENABLE_CMDID = WMI_TLV_CMD(WMI_TLV_GRP_SAP_OFL),
+	WMI_TLV_BPF_GET_CAPABILITY_CMDID = WMI_TLV_CMD(WMI_TLV_GRP_BPF_OFL),
+	WMI_TLV_BPF_GET_VDEV_STATS_CMDID,
+	WMI_TLV_BPF_SET_VDEV_INSTRUCTIONS_CMDID,
+	WMI_TLV_BPF_DEL_VDEV_INSTRUCTIONS_CMDID,
+	WMI_TLV_BPF_SET_VDEV_ACTIVE_MODE_CMDID,
+	WMI_TLV_BPF_SET_VDEV_ENABLE_CMDID,
+	WMI_TLV_BPF_SET_VDEV_WORK_MEMORY_CMDID,
+	WMI_TLV_BPF_GET_VDEV_WORK_MEMORY_CMDID,
 };
 
 enum wmi_tlv_event_id {
@@ -401,6 +410,9 @@ enum wmi_tlv_event_id {
 	WMI_TLV_MDNS_STATS_EVENTID = WMI_TLV_EV(WMI_TLV_GRP_MDNS_OFL),
 	WMI_TLV_SAP_OFL_ADD_STA_EVENTID = WMI_TLV_EV(WMI_TLV_GRP_SAP_OFL),
 	WMI_TLV_SAP_OFL_DEL_STA_EVENTID,
+	WMI_TLV_BPF_CAPABILITY_INFO_EVENTID = WMI_TLV_EV(WMI_TLV_GRP_BPF_OFL),
+	WMI_TLV_BPF_VDEV_STATS_INFO_EVENTID,
+	WMI_TLV_BPF_GET_VDEV_WORK_MEMORY_RESP_EVENTID,
 };
 
 enum wmi_tlv_pdev_param {
@@ -1253,6 +1265,11 @@ enum wmi_tlv_tag {
 	WMI_TLV_TAG_STRUCT_ENABLE_FILS_CMD,
 	WMI_TLV_TAG_STRUCT_HOST_SWFDA_EVENT,
 
+	WMI_TLV_TAG_STRUCT_BPF_SET_VDEV_ENABLE_CMD = 716,
+	WMI_TLV_TAG_STRUCT_BPF_SET_VDEV_WORK_MEMORY_CMD,
+	WMI_TLV_TAG_STRUCT_BPF_GET_VDEV_WORK_MEMORY_CMD,
+	WMI_TLV_TAG_STRUCT_BPF_GET_VDEV_WORK_MEMORY_RESP_EVT,
+
 	WMI_TLV_TAG_MAX
 };
 
@@ -1617,6 +1634,8 @@ wmi_tlv_svc_map(const __le32 *in, unsigned long *out, size_t len)
 	       WMI_SERVICE_SYNC_DELETE_CMDS, len);
 	SVCMAP(WMI_TLV_SERVICE_PEER_STATS_INFO,
 	       WMI_SERVICE_PEER_STATS, len);
+	SVCMAP(WMI_TLV_SERVICE_BPF_OFFLOAD,
+	       WMI_SERVICE_BPF_OFFLOAD, len);
 }
 
 static inline void
@@ -2413,6 +2432,68 @@ enum wmi_tlv_rfkill_radio_state {
 	WMI_TLV_RFKILL_RADIO_STATE_ON	= 2,
 };
 
+struct wmi_tlv_bpf_get_capability_cmd {
+	__le32 reserved;
+} __packed;
+
+struct wmi_tlv_bpf_capability_info_ev {
+	__le32 version;
+	__le32 max_filters;
+	__le32 max_len;
+} __packed;
+
+/* The program follows, unless total_len is 0, which removes the filter */
+struct wmi_tlv_bpf_set_vdev_instructions_cmd {
+	__le32 vdev_id;
+	__le32 filter_id;
+	__le32 version;
+	__le32 total_len;
+	__le32 offset;
+	__le32 len;
+} __packed;
+
+/* When the filter runs while the host is awake */
+enum wmi_tlv_bpf_active_mode {
+	WMI_TLV_BPF_ACTIVE_MODE_DISABLE = BIT(1),
+	WMI_TLV_BPF_ACTIVE_MODE_FORCE_ENABLE = BIT(2),
+	/* unless the throughput is high */
+	WMI_TLV_BPF_ACTIVE_MODE_ADAPTIVE = BIT(3),
+};
+
+struct wmi_tlv_bpf_set_vdev_active_mode_cmd {
+	__le32 vdev_id;
+	__le32 mcbc_mode;
+	__le32 uc_mode;
+} __packed;
+
+struct wmi_tlv_bpf_set_vdev_enable_cmd {
+	__le32 vdev_id;
+	__le32 enable;
+} __packed;
+
+/* The data to write follows */
+struct wmi_tlv_bpf_set_vdev_work_memory_cmd {
+	__le32 vdev_id;
+	__le32 version;
+	__le32 program_len;
+	__le32 offset;
+	__le32 len;
+} __packed;
+
+struct wmi_tlv_bpf_get_vdev_work_memory_cmd {
+	__le32 vdev_id;
+	__le32 offset;
+	__le32 len;
+} __packed;
+
+/* The data follows */
+struct wmi_tlv_bpf_get_vdev_work_memory_resp_ev {
+	__le32 vdev_id;
+	__le32 offset;
+	__le32 len;
+	__le32 more_data;
+} __packed;
+
 struct wmi_tlv_rfkill_state_change_ev {
 	__le32 gpio_pin_num;
 	__le32 int_type;
@@ -2420,6 +2501,20 @@ struct wmi_tlv_rfkill_state_change_ev {
 };
 
 void ath10k_wmi_tlv_attach(struct ath10k *ar);
+
+int ath10k_wmi_tlv_bpf_get_capability(struct ath10k *ar);
+int ath10k_wmi_tlv_bpf_set_instructions(struct ath10k *ar, u32 vdev_id,
+					u32 total_len, u32 offset,
+					const u8 *data, u32 len);
+int ath10k_wmi_tlv_bpf_set_active_mode(struct ath10k *ar, u32 vdev_id,
+				       enum wmi_tlv_bpf_active_mode mcbc_mode,
+				       enum wmi_tlv_bpf_active_mode uc_mode);
+int ath10k_wmi_tlv_bpf_set_enable(struct ath10k *ar, u32 vdev_id, bool enable);
+int ath10k_wmi_tlv_bpf_write_memory(struct ath10k *ar, u32 vdev_id,
+				    u32 version, u32 program_len, u32 offset,
+				    const u8 *data, u32 len);
+int ath10k_wmi_tlv_bpf_read_memory(struct ath10k *ar, u32 vdev_id, u32 offset,
+				   u32 len);
 
 enum wmi_nlo_auth_algorithm {
 	WMI_NLO_AUTH_ALGO_80211_OPEN        = 1,

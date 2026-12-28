@@ -5926,6 +5926,8 @@ static int ath10k_add_interface(struct ieee80211_hw *hw,
 				    arvif->vdev_id, ret);
 			goto err_peer_delete;
 		}
+
+		ath10k_apf_vdev_init(arvif);
 	}
 
 	ret = ath10k_mac_set_txbf_conf(arvif);
@@ -10397,6 +10399,8 @@ int ath10k_mac_register(struct ath10k *ar)
 				   NL80211_FEATURE_AP_SCAN;
 
 	ar->hw->wiphy->max_ap_assoc_sta = ar->max_num_stations;
+
+	ath10k_apf_register(ar);
 
 	ret = ath10k_wow_init(ar);
 	if (ret) {

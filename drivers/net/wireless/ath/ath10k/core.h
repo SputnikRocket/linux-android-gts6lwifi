@@ -29,6 +29,7 @@
 #include "spectral.h"
 #include "thermal.h"
 #include "wow.h"
+#include "apf.h"
 #include "swap.h"
 
 #define MS(_v, _f) (((_v) & _f##_MASK) >> _f##_LSB)
@@ -670,6 +671,7 @@ struct ath10k_vif {
 
 	/* protected by conf_mutex */
 	struct ath10k_gtk_rekey_data gtk_rekey_data;
+	bool apf_enabled;
 };
 
 struct ath10k_vif_iter {
@@ -1316,6 +1318,7 @@ struct ath10k {
 
 	struct ath10k_thermal thermal;
 	struct ath10k_wow wow;
+	struct ath10k_apf apf;
 	struct ath10k_per_peer_tx_stats peer_tx_stats;
 
 	/* NAPI */

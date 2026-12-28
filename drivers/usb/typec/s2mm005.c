@@ -1149,8 +1149,11 @@ static void s2mm005_discover_modes(struct s2mm005 *s)
 	    pd_header_cnt(msg[S2MM005_MSG_HEADER]) > 1) {
 		vdo = msg[S2MM005_MSG_VDO];
 		s->dp_vdo = vdo;
+		/* As stock: an adapter may only say that it is a source */
 		if (DP_CAP_CAPABILITY(vdo) & DP_CAP_UFP_D)
 			s->dp_pins = DP_CAP_PIN_ASSIGN_UFP_D(vdo);
+		else if (DP_CAP_CAPABILITY(vdo) & DP_CAP_DFP_D)
+			s->dp_pins = DP_CAP_PIN_ASSIGN_DFP_D(vdo);
 		dev_dbg(s->dev, "DisplayPort capabilities %#010x: pins %#04x\n",
 			vdo, s->dp_pins);
 		s2mm005_dp_changed(s);
@@ -1177,7 +1180,8 @@ static void s2mm005_enter_mode(struct s2mm005 *s)
 
 /*
  * As stock: a preference for USB as well (multi-function) takes D, then B,
- * then F; else the four lane assignments first
+ * then F; else the four lane assignments first. Unlike stock, a partner with
+ * that preference but none of those assignments gets one of the others.
  */
 static int s2mm005_pick_pin(u8 pins, bool multi_function)
 {
@@ -1188,13 +1192,14 @@ static int s2mm005_pick_pin(u8 pins, bool multi_function)
 		DP_PIN_ASSIGN_C, DP_PIN_ASSIGN_E, DP_PIN_ASSIGN_A,
 		DP_PIN_ASSIGN_D, DP_PIN_ASSIGN_B, DP_PIN_ASSIGN_F,
 	};
-	const u8 *order = multi_function ? multi : any;
-	int n = multi_function ? ARRAY_SIZE(multi) : ARRAY_SIZE(any);
 	int i;
 
-	for (i = 0; i < n; i++)
-		if (pins & BIT(order[i]))
-			return order[i];
+	for (i = 0; multi_function && i < ARRAY_SIZE(multi); i++)
+		if (pins & BIT(multi[i]))
+			return multi[i];
+	for (i = 0; i < ARRAY_SIZE(any); i++)
+		if (pins & BIT(any[i]))
+			return any[i];
 	return -1;
 }
 
@@ -1212,13 +1217,13 @@ static void s2mm005_dp_status(struct s2mm005 *s, u16 reg)
 	status = msg[S2MM005_MSG_VDO];
 	dev_dbg(s->dev, "DisplayPort status %#010x\n", status);
 
-	if (!DP_STATUS_CONNECTION(status)) {
-		if (s->dp_configured && s->hpd) {
-			s2mm005_notify_hpd(s, false);
-			s2mm005_dp_changed(s);
-		}
+	/*
+	 * As stock: an Attention stands for a display, even from an adapter that
+	 * doesn't say that it is connected
+	 */
+	if (s->dp_pin < 0 && !DP_STATUS_CONNECTION(status) &&
+	    reg != S2MM005_REG_RX_ATTENTION)
 		return;
-	}
 
 	if (s->dp_pin < 0) {
 		pin = s2mm005_pick_pin(s->dp_pins,

@@ -2,7 +2,8 @@
 
 Samsung's signed trusted applications: keys, Gatekeeper, Widevine and the
 fingerprint sensor's. The kernel can load them and talk to them (QSEECOM),
-compiled but not yet tried on the tablet. Nothing in Android uses it yet.
+compiled but not yet tried on the tablet. The AOSP tree has HALs for keys,
+Gatekeeper and the fingerprint sensor on it, off by default until then.
 
 See also: the AOSP tree's bringup-notes/secure-world.md, for the other tree's side, where it has one.
 
@@ -21,22 +22,16 @@ See also: the AOSP tree's bringup-notes/secure-world.md, for the other tree's si
 
 ## What each feature still needs
 
-* **All of them**: a supplicant in Android that serves the applications' file
-  requests, and a first test that an application loads.
-* **Keys**: KeyMint and Gatekeeper HALs for Samsung's application, `skeymast`,
-  which does both. Its messages and commands are known (the AOSP tree's
-  bringup-notes/trusted-app-protocols.md). It is a keymaster 4 application, so
-  KeyMint's newer parts can't be in it. KeyMint runs before /data is
-  mounted, so what the application stores can't be only there. Moving to it
-  means erasing /data, whose keys the software KeyMint holds. StrongBox is
-  probably out: it is the SoC's secure processor, whose partition (spu)
-  LineageOS found missing on the LTE model.
-* **Fingerprint** (Egis ET713, optical, under the display): the sensor's power
-  and reset (GPIOs 6 and 7), the panel's high brightness while it captures,
-  and a fingerprint HAL. The application's protocol is in the same file. The
-  sensor has no interrupt, and its SPI bus is the secure world's alone. The
-  HAL also needs this driver to copy a command back, not only the response:
-  `skeymast` answers over the command when asked for the token key.
+* **All of them**: a first test that an application loads.
+* **Keys**: the HALs are written, for Samsung's application `skeymast`. Moving
+  to them means erasing /data, whose keys the software KeyMint holds.
+  StrongBox is out: it is the SoC's secure processor, for which mainline has
+  no driver, and whose partition (spu) LineageOS found missing on the LTE
+  model.
+* **Fingerprint** (Egis ET713, optical, under the display): the HAL is
+  written, for the application `dualfp`. The kernel gives it the sensor's power
+  and reset (GPIOs 6 and 7) as a GPIO chip, through the GPIO aggregator. The
+  sensor has no interrupt, and its SPI bus is the secure world's alone.
 * **Widevine L1**: Google's own Widevine library, which is closed and licensed
   to manufacturers. There is no open one to write a HAL around, so without
   stock's library it can't be done. L1 would also need video that stays in the
@@ -82,3 +77,22 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-26 `52dbb6056` **ANDROID: gts6lwifi: Enable the QSEECOM TEE driver**
   Modules, `tee.ko` and `qseecomtee.ko`, which nothing loads yet.
+
+- 2026-12-28 `f4754bc28` **tee: qseecom: Return a request the application answers over**
+  `skeymast` does that when asked for the key that signs tokens.
+
+- 2026-12-28 `7c66015a1` **dt-bindings: gpio: Add the Egis ET713 fingerprint sensor**
+  For the next ones.
+
+- 2026-12-28 `f0d7b0d84` **gpio: aggregator: Add the Egis ET713 fingerprint sensor**
+  So that its two lines are one GPIO chip for the HAL, without a driver of
+  its own.
+
+- 2026-12-28 `16ba13196` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the fingerprint sensor**
+  Its power and reset lines.
+
+- 2026-12-28 `30e1d31b5` **ANDROID: gts6lwifi: Enable the fingerprint sensor's GPIO chip**
+  Built in.
+
+- 2026-12-28 `16f414f21` **tee: qseecom: Hand over a response buffer that has something in it**
+  The fingerprint application looks for the size of the buffer there.

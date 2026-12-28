@@ -4881,6 +4881,7 @@ void ath10k_halt(struct ath10k *ar)
 
 	ar->monitor_started = false;
 	ar->tx_paused = 0;
+	ar->wow.sched_scan_arvif = NULL;
 
 	ath10k_scan_finish(ar);
 	ath10k_peer_cleanup_all(ar);
@@ -5437,6 +5438,15 @@ static int ath10k_start(struct ieee80211_hw *hw)
 		}
 	}
 
+	if (ar->hw_params.radio_link_stats) {
+		ret = ath10k_wmi_tlv_start_link_stats(ar);
+		if (ret) {
+			ath10k_warn(ar, "failed to start link statistics: %d\n",
+				    ret);
+			goto err_core_stop;
+		}
+	}
+
 	ar->num_started_vdevs = 0;
 	ath10k_regd_update(ar);
 
@@ -5925,6 +5935,8 @@ static int ath10k_add_interface(struct ieee80211_hw *hw,
 				    arvif->vdev_id, ret);
 			goto err_peer_delete;
 		}
+
+		ath10k_apf_vdev_init(arvif);
 	}
 
 	ret = ath10k_mac_set_txbf_conf(arvif);
@@ -8350,15 +8362,51 @@ ath10k_mac_update_bss_chan_survey(struct ath10k *ar,
 	}
 }
 
+/* Ask the firmware what the radio has spent its time on */
+static void ath10k_mac_update_radio_stats(struct ath10k *ar)
+{
+	int ret;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	spin_lock_bh(&ar->data_lock);
+	ar->radio_stats.radio.filled = 0;
+	ar->radio_stats.channel.filled = 0;
+	spin_unlock_bh(&ar->data_lock);
+
+	if (!ar->hw_params.radio_link_stats || ar->state != ATH10K_STATE_ON)
+		return;
+
+	reinit_completion(&ar->radio_stats.done);
+
+	ret = ath10k_wmi_tlv_request_radio_stats(ar);
+	if (ret) {
+		ath10k_warn(ar, "failed to request radio statistics: %d\n",
+			    ret);
+		return;
+	}
+
+	if (!wait_for_completion_timeout(&ar->radio_stats.done, HZ)) {
+		ath10k_warn(ar, "radio statistics timed out, not asking again\n");
+		ar->hw_params.radio_link_stats = false;
+	}
+}
+
+/* The channels, then a record without one for the radio as a whole */
 static int ath10k_get_survey(struct ieee80211_hw *hw, int idx,
 			     struct survey_info *survey)
 {
 	struct ath10k *ar = hw->priv;
 	struct ieee80211_supported_band *sband;
 	struct survey_info *ar_survey = &ar->survey[idx];
+	u32 noise_filled;
 	int ret = 0;
+	s8 noise;
 
 	mutex_lock(&ar->conf_mutex);
+
+	if (idx == 0)
+		ath10k_mac_update_radio_stats(ar);
 
 	sband = hw->wiphy->bands[NL80211_BAND_2GHZ];
 	if (sband && idx >= sband->n_channels) {
@@ -8369,8 +8417,18 @@ static int ath10k_get_survey(struct ieee80211_hw *hw, int idx,
 	if (!sband)
 		sband = hw->wiphy->bands[NL80211_BAND_5GHZ];
 
-	if (!sband || idx >= sband->n_channels) {
-		ret = -ENOENT;
+	if (sband && idx >= sband->n_channels) {
+		idx -= sband->n_channels;
+		sband = NULL;
+	}
+
+	if (!sband) {
+		spin_lock_bh(&ar->data_lock);
+		if (idx == 0 && ar->radio_stats.radio.filled)
+			*survey = ar->radio_stats.radio;
+		else
+			ret = -ENOENT;
+		spin_unlock_bh(&ar->data_lock);
 		goto exit;
 	}
 
@@ -8378,6 +8436,16 @@ static int ath10k_get_survey(struct ieee80211_hw *hw, int idx,
 
 	spin_lock_bh(&ar->data_lock);
 	memcpy(survey, ar_survey, sizeof(*survey));
+
+	/* The times of the last scan say little about the channel in use */
+	if (ar->radio_stats.channel.filled &&
+	    ar->radio_stats.channel.channel == &sband->channels[idx]) {
+		noise = survey->noise;
+		noise_filled = survey->filled & SURVEY_INFO_NOISE_DBM;
+		*survey = ar->radio_stats.channel;
+		survey->noise = noise;
+		survey->filled |= noise_filled;
+	}
 	spin_unlock_bh(&ar->data_lock);
 
 	survey->channel = &sband->channels[idx];
@@ -9743,6 +9811,8 @@ static const struct ieee80211_ops ath10k_ops = {
 	.suspend			= ath10k_wow_op_suspend,
 	.resume				= ath10k_wow_op_resume,
 	.set_wakeup			= ath10k_wow_op_set_wakeup,
+	.sched_scan_start		= ath10k_wow_op_sched_scan_start,
+	.sched_scan_stop		= ath10k_wow_op_sched_scan_stop,
 #endif
 #ifdef CONFIG_MAC80211_DEBUGFS
 	.sta_add_debugfs		= ath10k_sta_add_debugfs,
@@ -10340,6 +10410,14 @@ int ath10k_mac_register(struct ath10k *ar)
 		ar->hw->wiphy->max_sched_scan_plan_iterations =
 			WMI_PNO_MAX_SCHED_SCAN_PLAN_ITRNS;
 		ar->hw->wiphy->features |= NL80211_FEATURE_ND_RANDOM_MAC_ADDR;
+
+		/* scheduled scans are part of the WoWLAN code */
+		if (IS_ENABLED(CONFIG_PM)) {
+			ar->hw->wiphy->max_sched_scan_reqs = 1;
+			ar->hw->wiphy->features |=
+				NL80211_FEATURE_SCHED_SCAN_RANDOM_MAC_ADDR;
+			ieee80211_hw_set(ar->hw, SCHED_SCAN_IN_WOWLAN);
+		}
 	}
 
 	ar->hw->vif_data_size = sizeof(struct ath10k_vif);
@@ -10386,6 +10464,8 @@ int ath10k_mac_register(struct ath10k *ar)
 				   NL80211_FEATURE_AP_SCAN;
 
 	ar->hw->wiphy->max_ap_assoc_sta = ar->max_num_stations;
+
+	ath10k_apf_register(ar);
 
 	ret = ath10k_wow_init(ar);
 	if (ret) {

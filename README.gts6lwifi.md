@@ -504,6 +504,14 @@ frozen until the next power-on.
   idle seconds, so that the access point doesn't drop the tablet, and
   listens to every third DTIM beacon, at least once a second, as stock has
   it (unless it says that it chooses the interval itself).
+* **To be tested**: the firmware looks for known networks by itself while
+  nothing is connected (a scheduled scan, `WMI_SERVICE_NLO`), also while
+  the tablet sleeps; it runs Android's packet filter
+  (`WMI_SERVICE_BPF_OFFLOAD`), which reaches ath10k through Qualcomm's
+  vendor command; and it counts the radio's time, which is in the survey
+  (`iw dev wlan0 survey dump`). `wmi_services` in ath10k's debugfs
+  directory says what the firmware has. An access point on another channel
+  than the station's needs `WMI_SERVICE_ADAPTIVE_OCS`.
 * The factory's MAC address is in a file on stock's `efs` partition. The
   AOSP build gives it to ath10k (`ath10k_core`'s `mac_address` parameter)
   before it starts the modem. Without it, ath10k takes the firmware's, or a

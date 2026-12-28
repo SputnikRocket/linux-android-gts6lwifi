@@ -11,6 +11,21 @@ when the buffer started further on. All buffers now start on such blocks,
 except those whose address userspace picks, as Mesa's Vulkan driver does: the
 AOSP tree has a patch that aligns those too.
 
+Stock's driver switches the GPU's core off between frames (IFPC, inter-frame
+power collapse). This one can too since 2026-12-28, but it hasn't run on the
+tablet, so it is off: `msm.enable_ifpc=1` in the kernel's command line turns it
+on. If the GPU then hangs, or "fenced register write" or "irq fence poll
+timeout" shows up in the log, it is the first suspect.
+
+Left out, compared with stock:
+
+* Adaptive clock distribution (ACD), which rides out dips of the supply at
+  high clocks: stock only turns it on for the parts of speed bin 1 (675 MHz),
+  and its table has two values for each level, where msm sends one.
+* Limits management (LM), which throttles for the current drawn: msm has none,
+  and the thermal zones and cooling maps stay in place of it.
+* Preemption between priorities: msm has it for the A7xx and later only.
+
 See also: the AOSP tree's bringup-notes/gpu.md, for the other tree's side, where it has one.
 
 ## Changelog
@@ -63,3 +78,11 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-25 `66776f36c` **drm/msm: Map large pages of a buffer as such**
   8 faults for such a frame, where the pages and the address allow it.
+
+- 2026-12-28 `b9b5ec3d5` **drm/msm/a6xx: Choose IFPC with a module parameter**
+  `msm.enable_ifpc`: 0 is off, 1 is on, and -1, the default, is each GPU's own
+  setting, which is off for the A640 until it has run on the tablet.
+
+- 2026-12-28 `c92fba375` **drm/msm/a6xx: Support IFPC on the A640**
+  With stock's lists of the registers that the command processor restores, and
+  stock's markers around each submit.

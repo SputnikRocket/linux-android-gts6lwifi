@@ -1967,6 +1967,14 @@
 	dai@5 {
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA6>;
 	};
+
+	dai@6 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA7>;
+	};
+
+	dai@7 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA8>;
+	};
 };
 
 &qupv3_id_0 {
@@ -2653,20 +2661,18 @@
 	status = "okay";
 };
 
-&usb_1 {
-	status = "okay";
-};
-
 /*
  * The S2MM005 gives the role, through the D+/D- switch. Until it does,
  * the port is a device, as before it had a driver.
  */
-&usb_1_dwc3 {
+&usb_1 {
 	/* The redriver does 5 Gbps, half of what the controller can */
 	maximum-speed = "super-speed";
 	dr_mode = "otg";
 	usb-role-switch;
 	role-switch-default-mode = "peripheral";
+
+	status = "okay";
 };
 
 &usb_1_dwc3_hs {

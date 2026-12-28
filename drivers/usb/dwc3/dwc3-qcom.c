@@ -85,6 +85,7 @@ struct dwc3_qcom {
 	struct icc_path		*icc_path_apps;
 
 	enum usb_role		current_role;
+	bool			device_active;
 };
 
 #define to_dwc3_qcom(d) container_of((d), struct dwc3_qcom, dwc)
@@ -562,6 +563,19 @@ static void dwc3_qcom_set_role_notifier(struct dwc3 *dwc, enum usb_role next_rol
 {
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
 
+	/*
+	 * A suspended controller doesn't notice a host, so keep it active for
+	 * as long as the port is a device's: the host may be asleep, or the
+	 * gadget not bound yet.
+	 */
+	if (next_role == USB_ROLE_DEVICE && !qcom->device_active) {
+		if (pm_runtime_resume_and_get(qcom->dev)) {
+			dev_dbg(qcom->dev, "Failed to resume device\n");
+			return;
+		}
+		qcom->device_active = true;
+	}
+
 	if (qcom->current_role == next_role)
 		return;
 
@@ -583,6 +597,11 @@ static void dwc3_qcom_set_role_notifier(struct dwc3 *dwc, enum usb_role next_rol
 	 * internally by mutex lock.
 	 */
 	qcom->current_role = next_role;
+
+	if (next_role != USB_ROLE_DEVICE && qcom->device_active) {
+		qcom->device_active = false;
+		pm_runtime_put_autosuspend(qcom->dev);
+	}
 }
 
 static void dwc3_qcom_run_stop_notifier(struct dwc3 *dwc, bool is_on)
@@ -742,6 +761,8 @@ static void dwc3_qcom_remove(struct platform_device *pdev)
 	clk_bulk_disable_unprepare(qcom->num_clocks, qcom->clks);
 	dwc3_qcom_interconnect_exit(qcom);
 
+	if (qcom->device_active)
+		pm_runtime_put_noidle(qcom->dev);
 	pm_runtime_put_noidle(qcom->dev);
 }
 

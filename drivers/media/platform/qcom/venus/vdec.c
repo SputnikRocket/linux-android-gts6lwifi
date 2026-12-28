@@ -332,6 +332,7 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	struct v4l2_format format;
 	u32 pixfmt_out = 0, pixfmt_cap = 0;
 	struct vb2_queue *q;
+	bool same_size;
 
 	q = v4l2_m2m_get_vq(inst->m2m_ctx, f->type);
 
@@ -342,15 +343,22 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	/*
 	 * After a source change, clients may set the capture format they were
 	 * told, before they free the buffers of the last: there is nothing to
-	 * change, and the crop rectangle is the stream's.
+	 * change. If they choose another pixel format for the same size, that
+	 * is all that changes: the crop rectangle is the stream's.
 	 */
-	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE && inst->reconfig &&
-	    fmt == inst->fmt_cap && pixmp->width == inst->width &&
-	    pixmp->height == inst->height)
+	same_size = f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+		    inst->reconfig && pixmp->width == inst->width &&
+		    pixmp->height == inst->height;
+	if (same_size && fmt == inst->fmt_cap)
 		return 0;
 
 	if (vb2_is_busy(q))
 		return -EBUSY;
+
+	if (same_size) {
+		inst->fmt_cap = fmt;
+		return 0;
+	}
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		pixfmt_out = pixmp->pixelformat;
@@ -823,17 +831,25 @@ static int vdec_output_conf(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
+	/*
+	 * A client that takes the compressed format gets the decoder's own
+	 * pictures: there is no need for a second copy in the same format.
+	 */
+	if (IS_IRIS1(core) && out_fmt == out2_fmt)
+		out2_fmt = 0;
+
 	inst->output_buf_size =
 			venus_helper_get_framesz_raw(out_fmt, width, height);
 	inst->output2_buf_size =
 			venus_helper_get_framesz_raw(out2_fmt, width, height);
 
-	if (is_ubwc_fmt(out_fmt)) {
+	if (is_ubwc_fmt(out_fmt) && out2_fmt) {
 		inst->opb_buftype = HFI_BUFFER_OUTPUT2;
 		inst->opb_fmt = out2_fmt;
 		inst->dpb_buftype = HFI_BUFFER_OUTPUT;
 		inst->dpb_fmt = out_fmt;
-	} else if (is_ubwc_fmt(out2_fmt) || is_10bit_ubwc_fmt(out_fmt)) {
+	} else if (out2_fmt &&
+		   (is_ubwc_fmt(out2_fmt) || is_10bit_ubwc_fmt(out_fmt))) {
 		inst->opb_buftype = HFI_BUFFER_OUTPUT;
 		inst->opb_fmt = out_fmt;
 		inst->dpb_buftype = HFI_BUFFER_OUTPUT2;
@@ -866,6 +882,15 @@ static int vdec_output_conf(struct venus_inst *inst)
 
 		ret = venus_helper_set_output_resolution(inst, width, height,
 							 HFI_BUFFER_OUTPUT2);
+		if (ret)
+			return ret;
+	} else if (IS_IRIS1(core)) {
+		ret = venus_helper_set_multistream(inst, true, false);
+		if (ret)
+			return ret;
+
+		ret = venus_helper_set_output_resolution(inst, width, height,
+							 HFI_BUFFER_OUTPUT);
 		if (ret)
 			return ret;
 	}
@@ -1371,10 +1396,12 @@ static void vdec_stop_streaming(struct vb2_queue *q)
 
 	mutex_lock(&inst->lock);
 
-	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
+	if (q->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		ret = vdec_stop_capture(inst);
-	else
+		venus_helper_cancel_delayed_bufs(inst);
+	} else {
 		ret = vdec_stop_output(inst);
+	}
 
 	venus_helper_buffers_done(inst, q->type, VB2_BUF_STATE_ERROR);
 

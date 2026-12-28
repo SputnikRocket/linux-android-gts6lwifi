@@ -24,6 +24,8 @@ The encoder makes HEVC as well, with 10 bits per sample from P010 and HDR10's
 metadata, writes the colours of the pictures into the stream, has a constant
 quality for still pictures, and hands out each picture sooner at a constant
 bitrate (to be tested; Android's part needs the AOSP tree's patches).
+A client that asks for the decoder's compressed format (UBWC) gets the pictures
+it predicts from, without a second copy (to be tested).
 A recording with the Camera app hangs the encoder with its first frame; the
 cause isn't known yet. No video played or recorded afterwards until a restart
 of the tablet. The driver now restarts the firmware when it doesn't answer or
@@ -246,3 +248,18 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-28 `3f76bd511` **media: venus: venc: Keep the delay low at a constant bitrate**
   For video calls and screen casting, as Qualcomm's driver does.
+
+- 2026-12-28 `f3bbeee59` **media: venus: vdec: Send MPEG-2's headers with the next picture**
+  Not seen, but expected from what HEVC did. To be tested on the tablet.
+
+- 2026-12-28 `7e3ae12f7` **media: venus: vdec: Add the MPEG-2 profile and level controls**
+  For Android's codec service, which now offers MPEG-2.
+
+- 2026-12-28 `53f76a586` **media: venus: vdec: Keep the list of referenced buffers over a flush**
+  A seek could put a buffer on it twice, or give the firmware one that it still reads.
+
+- 2026-12-28 `a994bcaf4` **media: venus: vdec: Give IRIS1's clients the decoder's compressed pictures**
+  Each picture is written once then, not twice, and the driver's own buffers go.
+
+- 2026-12-28 `82531e8ca` **media: venus: vdec: Keep the crop as the client picks another format**
+  For compressed pictures, and for 10-bit videos that an app takes with 8 bits.

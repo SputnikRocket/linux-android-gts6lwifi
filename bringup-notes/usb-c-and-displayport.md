@@ -61,9 +61,11 @@ that the power drawn from the port can be limited, or stopped. Not tested on the
 tablet yet. If the tablet doesn't charge, look at the sm5705-usb supply's
 input_current_limit: 0 is off.
 
-Left for later: the USB controller and its PHYs stay powered while the tablet is
-awake with nothing plugged in. The newer flattened binding for the controller
-could let them sleep, but it changes how every attach works.
+With nothing plugged in, the USB controller and its PHYs can sleep while the
+tablet is awake: the AOSP tree allows it, through power/control of
+a600000.usb. Not tested on the tablet, and it changes how every attach works. If
+USB misbehaves, write "on" there. If that doesn't help, suspect the flattened
+node of the controller, whose path in sysfs has lost a6f8800.usb.
 
 See also: the AOSP tree's bringup-notes/usb-c-and-displayport.md, for the other tree's side, where it has one.
 
@@ -523,3 +525,11 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-28 `e9960b938` **extcon: sm5705: Take a bad cable's charger for what it is**
   Stock only lowers the current for moisture. Ours gave 500 mA over a cable with
   a short, as the test PC's has, with any charger.
+
+- 2026-12-28 `e11e75907` **usb: dwc3: qcom: Keep the controller active in the device role**
+  A suspended controller misses a PC that wakes up long after the cable was
+  plugged in.
+
+- 2026-12-28 `e11044c09` **arm64: dts: qcom: sm8150: Flatten the first USB controller's node**
+  The old binding's driver isn't told of an unplugged cable, so it couldn't let
+  the controller sleep. All boards with the SM8150 change with it.

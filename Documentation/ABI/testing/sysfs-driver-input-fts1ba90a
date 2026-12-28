@@ -1,3 +1,19 @@
+What:		/sys/bus/i2c/devices/<busnum>-<addr>/double_tap
+What:		/sys/bus/i2c/devices/<busnum>-<addr>/single_tap
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	linux-input@vger.kernel.org
+Description:
+		The gestures that the controller watches for while its panel is
+		off, each a boolean. They wake the system from suspend, so
+		neither works unless power/wakeup is enabled.
+
+		A double tap is reported as KEY_WAKEUP, and is on by default. A
+		single tap is reported as the event MSC_GESTURE with the value
+		1, for userspace to show the time, say, and is off by default.
+
+		With both off, the controller is off while the panel is.
+
 What:		/sys/bus/i2c/devices/<busnum>-<addr>/external_display
 Date:		December 2026
 KernelVersion:	7.4

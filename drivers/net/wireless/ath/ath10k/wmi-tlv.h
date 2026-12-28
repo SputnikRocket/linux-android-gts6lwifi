@@ -2432,6 +2432,54 @@ enum wmi_tlv_rfkill_radio_state {
 	WMI_TLV_RFKILL_RADIO_STATE_ON	= 2,
 };
 
+struct wmi_tlv_start_link_stats_cmd {
+	__le32 mpdu_size_threshold;
+	__le32 aggressive;
+} __packed;
+
+#define WMI_TLV_LINK_STATS_RADIO	BIT(0)
+
+struct wmi_tlv_request_link_stats_cmd {
+	__le32 stats_type;
+	__le32 vdev_id;
+	__le32 request_id;
+	struct wmi_mac_addr peer_macaddr;
+} __packed;
+
+/* Arrays of wmi_tlv_radio_link_stats and wmi_tlv_channel_stats follow */
+struct wmi_tlv_radio_link_stats_ev {
+	__le32 request_id;
+	__le32 num_radio;
+	__le32 more_radio_events;
+} __packed;
+
+/* The times are in milliseconds */
+struct wmi_tlv_radio_link_stats {
+	__le32 radio_id;
+	__le32 on_time;
+	__le32 tx_time;
+	__le32 rx_time;
+	__le32 on_time_scan;
+	__le32 on_time_nbd;
+	__le32 on_time_gscan;
+	__le32 on_time_roam_scan;
+	__le32 on_time_pno_scan;
+	__le32 on_time_hs20;
+	__le32 num_channels;
+} __packed;
+
+struct wmi_tlv_channel_stats {
+	__le32 channel_width;
+	__le32 center_freq;
+	__le32 center_freq0;
+	__le32 center_freq1;
+	__le32 radio_awake_time;
+	/* includes rx_time, but not tx_time */
+	__le32 cca_busy_time;
+	__le32 tx_time;
+	__le32 rx_time;
+} __packed;
+
 struct wmi_tlv_bpf_get_capability_cmd {
 	__le32 reserved;
 } __packed;
@@ -2502,6 +2550,8 @@ struct wmi_tlv_rfkill_state_change_ev {
 
 void ath10k_wmi_tlv_attach(struct ath10k *ar);
 
+int ath10k_wmi_tlv_start_link_stats(struct ath10k *ar);
+int ath10k_wmi_tlv_request_radio_stats(struct ath10k *ar);
 int ath10k_wmi_tlv_bpf_get_capability(struct ath10k *ar);
 int ath10k_wmi_tlv_bpf_set_instructions(struct ath10k *ar, u32 vdev_id,
 					u32 total_len, u32 offset,

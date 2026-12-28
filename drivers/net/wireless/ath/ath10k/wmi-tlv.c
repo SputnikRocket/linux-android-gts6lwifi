@@ -168,6 +168,11 @@ static u16 ath10k_wmi_tlv_len(const void *ptr)
 	return __le16_to_cpu((((const struct wmi_tlv *)ptr) - 1)->len);
 }
 
+/* The statistics tell shorter frames than this from longer ones. ath10k only
+ * reads the radio's, which don't.
+ */
+#define WMI_TLV_LINK_STATS_SHORT_MPDU	128
+
 /* How long Qualcomm's own driver keeps the system awake */
 #define WMI_TLV_NLO_MATCH_WAKE_MS	5000
 #define WMI_TLV_NLO_COMPLETE_WAKE_MS	2000
@@ -577,6 +582,92 @@ static void ath10k_wmi_tlv_event_nlo_scan_complete(struct ath10k *ar)
 	ieee80211_sched_scan_results(ar->hw);
 }
 
+static int ath10k_wmi_tlv_radio_stats_iter(struct ath10k *ar, u16 tag, u16 len,
+					   const void *ptr, void *data)
+{
+	const struct wmi_tlv_radio_link_stats *radio = ptr;
+	const struct wmi_tlv_channel_stats *channel = ptr;
+	struct survey_info *survey;
+
+	lockdep_assert_held(&ar->data_lock);
+
+	switch (tag) {
+	case WMI_TLV_TAG_STRUCT_RADIO_LINK_STATS:
+		if (len < sizeof(*radio))
+			return -EPROTO;
+
+		survey = &ar->radio_stats.radio;
+		survey->time = __le32_to_cpu(radio->on_time);
+		survey->time_tx = __le32_to_cpu(radio->tx_time);
+		survey->time_rx = __le32_to_cpu(radio->rx_time);
+		survey->time_scan = __le32_to_cpu(radio->on_time_scan);
+		survey->filled = SURVEY_INFO_TIME | SURVEY_INFO_TIME_TX |
+				 SURVEY_INFO_TIME_RX | SURVEY_INFO_TIME_SCAN;
+		break;
+	case WMI_TLV_TAG_STRUCT_CHANNEL_STATS:
+		if (len < sizeof(*channel))
+			return -EPROTO;
+
+		if (!ar->rx_channel || ar->rx_channel->center_freq !=
+				       __le32_to_cpu(channel->center_freq))
+			break;
+
+		survey = &ar->radio_stats.channel;
+		survey->channel = ar->rx_channel;
+		survey->time = __le32_to_cpu(channel->radio_awake_time);
+		survey->time_busy = __le32_to_cpu(channel->cca_busy_time);
+		survey->time_tx = __le32_to_cpu(channel->tx_time);
+		survey->time_rx = __le32_to_cpu(channel->rx_time);
+		survey->filled = SURVEY_INFO_TIME | SURVEY_INFO_TIME_BUSY |
+				 SURVEY_INFO_TIME_TX | SURVEY_INFO_TIME_RX;
+		break;
+	default:
+		break;
+	}
+
+	return 0;
+}
+
+static int ath10k_wmi_tlv_radio_stats_parse(struct ath10k *ar, u16 tag, u16 len,
+					    const void *ptr, void *data)
+{
+	const struct wmi_tlv_radio_link_stats_ev *ev = ptr;
+	bool *more = data;
+
+	switch (tag) {
+	case WMI_TLV_TAG_STRUCT_RADIO_LINK_STATS_EVENT:
+		if (len < sizeof(*ev))
+			return -EPROTO;
+
+		*more = __le32_to_cpu(ev->more_radio_events);
+		return 0;
+	case WMI_TLV_TAG_ARRAY_STRUCT:
+		return ath10k_wmi_tlv_iter(ar, ptr, len,
+					   ath10k_wmi_tlv_radio_stats_iter,
+					   NULL);
+	default:
+		return 0;
+	}
+}
+
+static void ath10k_wmi_tlv_event_radio_stats(struct ath10k *ar,
+					     struct sk_buff *skb)
+{
+	bool more = false;
+	int ret;
+
+	spin_lock_bh(&ar->data_lock);
+	ret = ath10k_wmi_tlv_iter(ar, skb->data, skb->len,
+				  ath10k_wmi_tlv_radio_stats_parse, &more);
+	spin_unlock_bh(&ar->data_lock);
+
+	if (ret)
+		ath10k_warn(ar, "failed to parse radio statistics: %d\n", ret);
+
+	if (ret || !more)
+		complete(&ar->radio_stats.done);
+}
+
 static void ath10k_wmi_tlv_event_bpf_capability(struct ath10k *ar,
 						struct sk_buff *skb)
 {
@@ -923,6 +1014,9 @@ static void ath10k_wmi_tlv_op_rx(struct ath10k *ar, struct sk_buff *skb)
 		break;
 	case WMI_TLV_NLO_SCAN_COMPLETE_EVENTID:
 		ath10k_wmi_tlv_event_nlo_scan_complete(ar);
+		break;
+	case WMI_TLV_RADIO_LINK_STATS_EVENTID:
+		ath10k_wmi_tlv_event_radio_stats(ar, skb);
 		break;
 	case WMI_TLV_BPF_CAPABILITY_INFO_EVENTID:
 		ath10k_wmi_tlv_event_bpf_capability(ar, skb);
@@ -4453,6 +4547,43 @@ static void *ath10k_wmi_tlv_put(void **ptr, u16 tag, u16 len)
 	*ptr += sizeof(*tlv) + len;
 
 	return tlv->value;
+}
+
+int ath10k_wmi_tlv_start_link_stats(struct ath10k *ar)
+{
+	struct wmi_tlv_start_link_stats_cmd *cmd;
+	struct sk_buff *skb;
+	void *ptr;
+
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(struct wmi_tlv) + sizeof(*cmd));
+	if (!skb)
+		return -ENOMEM;
+
+	ptr = skb->data;
+	cmd = ath10k_wmi_tlv_put(&ptr, WMI_TLV_TAG_STRUCT_START_LINK_STATS_CMD,
+				 sizeof(*cmd));
+	cmd->mpdu_size_threshold = __cpu_to_le32(WMI_TLV_LINK_STATS_SHORT_MPDU);
+
+	return ath10k_wmi_cmd_send(ar, skb, WMI_TLV_START_LINK_STATS_CMDID);
+}
+
+int ath10k_wmi_tlv_request_radio_stats(struct ath10k *ar)
+{
+	struct wmi_tlv_request_link_stats_cmd *cmd;
+	struct sk_buff *skb;
+	void *ptr;
+
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(struct wmi_tlv) + sizeof(*cmd));
+	if (!skb)
+		return -ENOMEM;
+
+	ptr = skb->data;
+	cmd = ath10k_wmi_tlv_put(&ptr,
+				 WMI_TLV_TAG_STRUCT_REQUEST_LINK_STATS_CMD,
+				 sizeof(*cmd));
+	cmd->stats_type = __cpu_to_le32(WMI_TLV_LINK_STATS_RADIO);
+
+	return ath10k_wmi_cmd_send(ar, skb, WMI_TLV_REQUEST_LINK_STATS_CMDID);
 }
 
 int ath10k_wmi_tlv_bpf_get_capability(struct ath10k *ar)

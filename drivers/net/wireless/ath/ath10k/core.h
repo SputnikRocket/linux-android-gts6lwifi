@@ -1266,6 +1266,14 @@ struct ath10k {
 	bool ch_info_can_report_survey;
 	struct completion bss_survey_done;
 
+	struct {
+		struct completion done;
+		/* since the firmware started, protected by data_lock */
+		struct survey_info radio;
+		/* of rx_channel, protected by data_lock */
+		struct survey_info channel;
+	} radio_stats;
+
 	struct dfs_pattern_detector *dfs_detector;
 
 	unsigned long tx_paused; /* see ATH10K_TX_PAUSE_ */

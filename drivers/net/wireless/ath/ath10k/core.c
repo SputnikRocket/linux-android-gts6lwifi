@@ -777,6 +777,7 @@ static const struct ath10k_hw_params ath10k_hw_params_list[] = {
 		.delay_unmap_buffer = true,
 		.mcast_frame_registration = false,
 		.peer_pmf_support = true,
+		.radio_link_stats = true,
 	},
 };
 
@@ -3737,6 +3738,7 @@ struct ath10k *ath10k_core_create(size_t priv_size, struct device *dev,
 	init_completion(&ar->thermal.wmi_sync);
 	init_completion(&ar->apf.done);
 	init_completion(&ar->bss_survey_done);
+	init_completion(&ar->radio_stats.done);
 	init_completion(&ar->peer_delete_done);
 	init_completion(&ar->peer_stats_info_complete);
 

@@ -5438,6 +5438,15 @@ static int ath10k_start(struct ieee80211_hw *hw)
 		}
 	}
 
+	if (ar->hw_params.radio_link_stats) {
+		ret = ath10k_wmi_tlv_start_link_stats(ar);
+		if (ret) {
+			ath10k_warn(ar, "failed to start link statistics: %d\n",
+				    ret);
+			goto err_core_stop;
+		}
+	}
+
 	ar->num_started_vdevs = 0;
 	ath10k_regd_update(ar);
 
@@ -8353,15 +8362,51 @@ ath10k_mac_update_bss_chan_survey(struct ath10k *ar,
 	}
 }
 
+/* Ask the firmware what the radio has spent its time on */
+static void ath10k_mac_update_radio_stats(struct ath10k *ar)
+{
+	int ret;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	spin_lock_bh(&ar->data_lock);
+	ar->radio_stats.radio.filled = 0;
+	ar->radio_stats.channel.filled = 0;
+	spin_unlock_bh(&ar->data_lock);
+
+	if (!ar->hw_params.radio_link_stats || ar->state != ATH10K_STATE_ON)
+		return;
+
+	reinit_completion(&ar->radio_stats.done);
+
+	ret = ath10k_wmi_tlv_request_radio_stats(ar);
+	if (ret) {
+		ath10k_warn(ar, "failed to request radio statistics: %d\n",
+			    ret);
+		return;
+	}
+
+	if (!wait_for_completion_timeout(&ar->radio_stats.done, HZ)) {
+		ath10k_warn(ar, "radio statistics timed out, not asking again\n");
+		ar->hw_params.radio_link_stats = false;
+	}
+}
+
+/* The channels, then a record without one for the radio as a whole */
 static int ath10k_get_survey(struct ieee80211_hw *hw, int idx,
 			     struct survey_info *survey)
 {
 	struct ath10k *ar = hw->priv;
 	struct ieee80211_supported_band *sband;
 	struct survey_info *ar_survey = &ar->survey[idx];
+	u32 noise_filled;
 	int ret = 0;
+	s8 noise;
 
 	mutex_lock(&ar->conf_mutex);
+
+	if (idx == 0)
+		ath10k_mac_update_radio_stats(ar);
 
 	sband = hw->wiphy->bands[NL80211_BAND_2GHZ];
 	if (sband && idx >= sband->n_channels) {
@@ -8372,8 +8417,18 @@ static int ath10k_get_survey(struct ieee80211_hw *hw, int idx,
 	if (!sband)
 		sband = hw->wiphy->bands[NL80211_BAND_5GHZ];
 
-	if (!sband || idx >= sband->n_channels) {
-		ret = -ENOENT;
+	if (sband && idx >= sband->n_channels) {
+		idx -= sband->n_channels;
+		sband = NULL;
+	}
+
+	if (!sband) {
+		spin_lock_bh(&ar->data_lock);
+		if (idx == 0 && ar->radio_stats.radio.filled)
+			*survey = ar->radio_stats.radio;
+		else
+			ret = -ENOENT;
+		spin_unlock_bh(&ar->data_lock);
 		goto exit;
 	}
 
@@ -8381,6 +8436,16 @@ static int ath10k_get_survey(struct ieee80211_hw *hw, int idx,
 
 	spin_lock_bh(&ar->data_lock);
 	memcpy(survey, ar_survey, sizeof(*survey));
+
+	/* The times of the last scan say little about the channel in use */
+	if (ar->radio_stats.channel.filled &&
+	    ar->radio_stats.channel.channel == &sband->channels[idx]) {
+		noise = survey->noise;
+		noise_filled = survey->filled & SURVEY_INFO_NOISE_DBM;
+		*survey = ar->radio_stats.channel;
+		survey->noise = noise;
+		survey->filled |= noise_filled;
+	}
 	spin_unlock_bh(&ar->data_lock);
 
 	survey->channel = &sband->channels[idx];

@@ -616,6 +616,7 @@ config TOUCHSCREEN_WACOM_W9000
 	# It can follow its panel, so if DRM=m, this can't be 'y'
 	depends on DRM || !DRM
 	depends on EXTCON || !EXTCON
+	depends on POWER_SUPPLY
 	help
 	  Say Y here if you have a Wacom W9000-series penabled I2C touchscreen.
 	  This driver supports models W9002, W9007A and W9021.

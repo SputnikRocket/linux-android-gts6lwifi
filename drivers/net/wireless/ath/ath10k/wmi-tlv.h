@@ -396,6 +396,7 @@ enum wmi_tlv_event_id {
 	WMI_TLV_OEM_CAPABILITY_EVENTID = WMI_TLV_EV(WMI_TLV_GRP_OEM),
 	WMI_TLV_OEM_MEASUREMENT_REPORT_EVENTID,
 	WMI_TLV_OEM_ERROR_REPORT_EVENTID,
+	WMI_TLV_OEM_RESPONSE_EVENTID,
 	WMI_TLV_NAN_EVENTID = WMI_TLV_EV(WMI_TLV_GRP_NAN),
 	WMI_TLV_LPI_RESULT_EVENTID = WMI_TLV_EV(WMI_TLV_GRP_LPI),
 	WMI_TLV_LPI_STATUS_EVENTID,
@@ -2552,6 +2553,7 @@ void ath10k_wmi_tlv_attach(struct ath10k *ar);
 
 int ath10k_wmi_tlv_start_link_stats(struct ath10k *ar);
 int ath10k_wmi_tlv_request_radio_stats(struct ath10k *ar);
+int ath10k_wmi_tlv_oem_req(struct ath10k *ar, const void *data, u32 len);
 int ath10k_wmi_tlv_bpf_get_capability(struct ath10k *ar);
 int ath10k_wmi_tlv_bpf_set_instructions(struct ath10k *ar, u32 vdev_id,
 					u32 total_len, u32 offset,

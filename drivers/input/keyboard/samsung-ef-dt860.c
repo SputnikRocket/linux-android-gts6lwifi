@@ -149,6 +149,8 @@ struct dt860 {
 	bool removing;
 	/* Since the cover was powered: no interrupt yet */
 	bool starting;
+	/* The touchpad was turned off, with a key */
+	bool touchpad_off;
 	/* Closed, or folded behind the tablet: the MCU may not answer */
 	bool closed;
 	unsigned int check_tries;
@@ -293,6 +295,8 @@ static int dt860_power_on(struct dt860 *kbd)
 
 	kbd->powered = true;
 	kbd->starting = true;
+	/* As the MCU has it when it starts */
+	kbd->touchpad_off = false;
 	return 0;
 }
 
@@ -339,6 +343,16 @@ static int dt860_load_fpga(struct dt860 *kbd)
 	return 0;
 }
 
+static void dt860_release_touch(struct dt860 *kbd)
+{
+	if (!kbd->touchpad)
+		return;
+
+	input_report_key(kbd->touchpad, BTN_LEFT, 0);
+	input_mt_sync_frame(kbd->touchpad);
+	input_sync(kbd->touchpad);
+}
+
 static void dt860_release_all(struct dt860 *kbd)
 {
 	int i;
@@ -351,11 +365,7 @@ static void dt860_release_all(struct dt860 *kbd)
 		input_sync(kbd->keyboard);
 	}
 
-	if (kbd->touchpad) {
-		input_report_key(kbd->touchpad, BTN_LEFT, 0);
-		input_mt_sync_frame(kbd->touchpad);
-		input_sync(kbd->touchpad);
-	}
+	dt860_release_touch(kbd);
 }
 
 /* The MCU doesn't answer: switch it off and on, unless the cover is gone */
@@ -456,6 +466,17 @@ static int dt860_read_cmd(struct dt860 *kbd, u8 id, u8 cmd, void *buf,
 	return dt860_xfer(kbd, buf, len, true);
 }
 
+/*
+ * A key turns the touchpad off and on. The MCU knows which of the two it is
+ * to do, and reports a key for each, but goes on reporting the fingers.
+ */
+static void dt860_set_touchpad_off(struct dt860 *kbd, bool off)
+{
+	if (off)
+		dt860_release_touch(kbd);
+	kbd->touchpad_off = off;
+}
+
 static void dt860_report_keys(struct dt860 *kbd, const u8 *keys, int count)
 {
 	unsigned int row, col, code;
@@ -475,6 +496,13 @@ static void dt860_report_keys(struct dt860 *kbd, const u8 *keys, int count)
 		input_report_key(kbd->keyboard, kbd->keymap[code],
 				 keys[i] & DT860_KEY_PRESSED);
 		input_sync(kbd->keyboard);
+
+		if (!(keys[i] & DT860_KEY_PRESSED))
+			continue;
+		if (kbd->keymap[code] == KEY_TOUCHPAD_OFF)
+			dt860_set_touchpad_off(kbd, true);
+		else if (kbd->keymap[code] == KEY_TOUCHPAD_ON)
+			dt860_set_touchpad_off(kbd, false);
 	}
 }
 
@@ -486,7 +514,7 @@ static void dt860_report_touch(struct dt860 *kbd,
 	unsigned int x, y;
 	int i;
 
-	if (!kbd->touchpad)
+	if (!kbd->touchpad || kbd->touchpad_off)
 		return;
 
 	if (status & DT860_TOUCH_BUTTON)

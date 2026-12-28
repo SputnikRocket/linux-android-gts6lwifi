@@ -22,6 +22,8 @@
 #include "pm_helpers.h"
 
 #define NUM_B_FRAMES_MAX	4
+#define HEVC_QP_MAX_8BIT	51
+#define HEVC_QP_MAX_10BIT	63
 
 /*
  * Three resons to keep MPLANE formats (despite that the number of planes
@@ -33,6 +35,11 @@
 static const struct venus_format venc_formats[] = {
 	[VENUS_FMT_NV12] = {
 		.pixfmt = V4L2_PIX_FMT_NV12,
+		.num_planes = 1,
+		.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
+	},
+	[VENUS_FMT_P010] = {
+		.pixfmt = V4L2_PIX_FMT_P010,
 		.num_planes = 1,
 		.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE,
 	},
@@ -63,6 +70,18 @@ static const struct venus_format venc_formats[] = {
 	},
 };
 
+static bool venc_format_supported(struct venus_inst *inst, const struct venus_format *fmt)
+{
+	switch (fmt->pixfmt) {
+	case V4L2_PIX_FMT_NV12:
+		return true;
+	case V4L2_PIX_FMT_P010:
+		return IS_IRIS1(inst->core);
+	default:
+		return venus_helper_check_codec(inst, fmt->pixfmt);
+	}
+}
+
 static const struct venus_format *
 find_format(struct venus_inst *inst, u32 pixfmt, u32 type)
 {
@@ -78,8 +97,7 @@ find_format(struct venus_inst *inst, u32 pixfmt, u32 type)
 	if (i == size || fmt[i].type != type)
 		return NULL;
 
-	if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
-	    !venus_helper_check_codec(inst, fmt[i].pixfmt))
+	if (!venc_format_supported(inst, &fmt[i]))
 		return NULL;
 
 	return &fmt[i];
@@ -100,8 +118,7 @@ find_format_by_index(struct venus_inst *inst, unsigned int index, u32 type)
 
 		if (fmt[i].type != type)
 			continue;
-		valid = type != V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE ||
-			venus_helper_check_codec(inst, fmt[i].pixfmt);
+		valid = venc_format_supported(inst, &fmt[i]);
 		if (k == index && valid)
 			break;
 		if (valid)
@@ -216,10 +233,12 @@ venc_try_fmt_common(struct venus_inst *inst, struct v4l2_format *f)
 					     pixmp->height);
 	pfmt[0].sizeimage = max(ALIGN(pfmt[0].sizeimage, SZ_4K), sizeimage);
 
-	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
-		pfmt[0].bytesperline = ALIGN(pixmp->width, 128);
-	else
+	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
 		pfmt[0].bytesperline = 0;
+	else if (pixmp->pixelformat == V4L2_PIX_FMT_P010)
+		pfmt[0].bytesperline = ALIGN(pixmp->width * 2, 256);
+	else
+		pfmt[0].bytesperline = ALIGN(pixmp->width, 128);
 
 	return fmt;
 }
@@ -290,9 +309,11 @@ static int venc_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	inst->width = format.fmt.pix_mp.width;
 	inst->height = format.fmt.pix_mp.height;
 
-	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
+	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		inst->fmt_out = fmt;
-	else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+		inst->bit_depth = fmt->pixfmt == V4L2_PIX_FMT_P010 ?
+				  VIDC_BITDEPTH_10 : VIDC_BITDEPTH_8;
+	} else if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		inst->fmt_cap = fmt;
 		inst->output_buf_size = pixmp->plane_fmt[0].sizeimage;
 	}
@@ -314,14 +335,14 @@ static int venc_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
 		return -EINVAL;
 
 	pixmp->pixelformat = fmt->pixfmt;
+	pixmp->colorspace = inst->colorspace;
+	pixmp->ycbcr_enc = inst->ycbcr_enc;
+	pixmp->quantization = inst->quantization;
+	pixmp->xfer_func = inst->xfer_func;
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		pixmp->width = inst->width;
 		pixmp->height = inst->height;
-		pixmp->colorspace = inst->colorspace;
-		pixmp->ycbcr_enc = inst->ycbcr_enc;
-		pixmp->quantization = inst->quantization;
-		pixmp->xfer_func = inst->xfer_func;
 		/* The size S_FMT agreed on, which the buffers must have */
 		pixmp->plane_fmt[0].sizeimage = inst->output_buf_size;
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
@@ -665,7 +686,13 @@ static void venc_pm_touch(struct venus_inst *inst)
 }
 
 /* 720p at 30 frames per second, in macroblocks (16x16) */
-#define VENC_IRIS1_CBR_MBS_ONE_PIPE	(DIV_ROUND_UP(1280, 16) * DIV_ROUND_UP(720, 16) * 30)
+#define VENC_IRIS1_CBR_MBS_720P30	(DIV_ROUND_UP(1280, 16) * DIV_ROUND_UP(720, 16) * 30)
+
+static u32 venc_mbs_per_sec(struct venus_inst *inst)
+{
+	return DIV_ROUND_UP(inst->out_width, 16) * DIV_ROUND_UP(inst->out_height, 16) *
+	       inst->fps;
+}
 
 /*
  * The encoder runs on both of IRIS1's pipes, as the decoder does, except
@@ -676,13 +703,10 @@ static void venc_pm_touch(struct venus_inst *inst)
 static void venc_decide_work_route(struct venus_inst *inst)
 {
 	struct venc_controls *ctr = &inst->controls.enc;
-	u32 mbs, route;
+	u32 route;
 
 	if (!IS_IRIS1(inst->core))
 		return;
-
-	mbs = DIV_ROUND_UP(inst->out_width, 16) * DIV_ROUND_UP(inst->out_height, 16) *
-	      inst->fps;
 
 	route = inst->core->res->num_vpp_pipes;
 	if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_VP8)
@@ -690,7 +714,7 @@ static void venc_decide_work_route(struct venus_inst *inst)
 	else if (ctr->bitrate_mode != V4L2_MPEG_VIDEO_BITRATE_MODE_CQ &&
 		 (ctr->multi_slice_mode == V4L2_MPEG_VIDEO_MULTI_SLICE_MODE_MAX_BYTES ||
 		  (ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CBR &&
-		   mbs <= VENC_IRIS1_CBR_MBS_ONE_PIPE)))
+		   venc_mbs_per_sec(inst) <= VENC_IRIS1_CBR_MBS_720P30)))
 		route = 1;
 
 	inst->clk_data.work_route = route;
@@ -708,6 +732,111 @@ static int venc_set_work_route(struct venus_inst *inst)
 	return hfi_session_set_property(inst, HFI_PROPERTY_PARAM_WORK_ROUTE, &wr);
 }
 
+/* The streams have the code points of ITU-T H.273 */
+static u32 venc_color_primaries(u32 colorspace)
+{
+	switch (colorspace) {
+	case V4L2_COLORSPACE_REC709:
+	case V4L2_COLORSPACE_SRGB:
+	case V4L2_COLORSPACE_JPEG:
+		return 1;
+	case V4L2_COLORSPACE_470_SYSTEM_M:
+		return 4;
+	case V4L2_COLORSPACE_470_SYSTEM_BG:
+		return 5;
+	case V4L2_COLORSPACE_SMPTE170M:
+		return 6;
+	case V4L2_COLORSPACE_SMPTE240M:
+		return 7;
+	case V4L2_COLORSPACE_BT2020:
+		return 9;
+	case V4L2_COLORSPACE_DCI_P3:
+		return 11;
+	default:
+		return 2;
+	}
+}
+
+static u32 venc_transfer_characteristics(u32 xfer_func)
+{
+	switch (xfer_func) {
+	case V4L2_XFER_FUNC_709:
+		return 1;
+	case V4L2_XFER_FUNC_SMPTE240M:
+		return 7;
+	case V4L2_XFER_FUNC_NONE:
+		return 8;
+	case V4L2_XFER_FUNC_SRGB:
+		return 13;
+	case V4L2_XFER_FUNC_SMPTE2084:
+		return 16;
+	case V4L2_XFER_FUNC_DCI_P3:
+		return 17;
+	default:
+		return 2;
+	}
+}
+
+static u32 venc_matrix_coeffs(u32 ycbcr_enc)
+{
+	switch (ycbcr_enc) {
+	case V4L2_YCBCR_ENC_709:
+	case V4L2_YCBCR_ENC_XV709:
+		return 1;
+	case V4L2_YCBCR_ENC_601:
+	case V4L2_YCBCR_ENC_XV601:
+		return 6;
+	case V4L2_YCBCR_ENC_SMPTE240M:
+		return 7;
+	case V4L2_YCBCR_ENC_BT2020:
+		return 9;
+	case V4L2_YCBCR_ENC_BT2020_CONST_LUM:
+		return 10;
+	default:
+		return 2;
+	}
+}
+
+/* Have the stream say what colours the pictures have, if that is known */
+static int venc_set_signal_info(struct venus_inst *inst)
+{
+	const u32 ptype = HFI_PROPERTY_PARAM_VENC_VIDEO_SIGNAL_INFO;
+	struct hfi_video_signal_info info = {
+		.enable = 1,
+		.video_format = HFI_VIDEO_FORMAT_UNSPECIFIED,
+		.color_description = 1,
+	};
+	u32 xfer_func = inst->xfer_func;
+	u32 ycbcr_enc = inst->ycbcr_enc;
+	u32 quantization = inst->quantization;
+
+	if (!IS_V4(inst->core) && !IS_V6(inst->core))
+		return 0;
+
+	if (inst->fmt_cap->pixfmt != V4L2_PIX_FMT_H264 &&
+	    inst->fmt_cap->pixfmt != V4L2_PIX_FMT_HEVC)
+		return 0;
+
+	if (inst->colorspace == V4L2_COLORSPACE_DEFAULT ||
+	    inst->colorspace == V4L2_COLORSPACE_RAW)
+		return 0;
+
+	if (xfer_func == V4L2_XFER_FUNC_DEFAULT)
+		xfer_func = V4L2_MAP_XFER_FUNC_DEFAULT(inst->colorspace);
+	if (ycbcr_enc == V4L2_YCBCR_ENC_DEFAULT)
+		ycbcr_enc = V4L2_MAP_YCBCR_ENC_DEFAULT(inst->colorspace);
+	if (quantization == V4L2_QUANTIZATION_DEFAULT)
+		quantization = V4L2_MAP_QUANTIZATION_DEFAULT(false, inst->colorspace,
+							     ycbcr_enc);
+
+	info.video_full_range = quantization == V4L2_QUANTIZATION_FULL_RANGE;
+	info.color_primaries = venc_color_primaries(inst->colorspace);
+	info.transfer_characteristics = venc_transfer_characteristics(xfer_func);
+	info.matrix_coeffs = venc_matrix_coeffs(ycbcr_enc);
+
+	return hfi_session_set_property(inst, ptype, &info);
+}
+
 static int venc_set_properties(struct venus_inst *inst)
 {
 	struct venc_controls *ctr = &inst->controls.enc;
@@ -722,7 +851,7 @@ static int venc_set_properties(struct venus_inst *inst)
 	struct hfi_ltr_mode ltr_mode;
 	struct hfi_intra_refresh intra_refresh = {};
 	u32 ptype, rate_control, bitrate;
-	u32 profile, level;
+	u32 profile, level, tier = 0;
 	int ret;
 
 	ret = venc_set_work_route(inst);
@@ -812,6 +941,10 @@ static int venc_set_properties(struct venus_inst *inst)
 		}
 	}
 
+	ret = venc_set_signal_info(inst);
+	if (ret)
+		return ret;
+
 	if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_H264 ||
 	    inst->fmt_cap->pixfmt == V4L2_PIX_FMT_HEVC) {
 		/* IDR periodicity, n:
@@ -820,14 +953,17 @@ static int venc_set_properties(struct venus_inst *inst)
 		 * n > 1 - every n-th I-frame will be IDR frame
 		 */
 		ptype = HFI_PROPERTY_CONFIG_VENC_IDR_PERIOD;
-		idrp.idr_period = 0;
+		idrp.idr_period = ctr->gop_size == 1 ? 1 : 0;
 		ret = hfi_session_set_property(inst, ptype, &idrp);
 		if (ret)
 			return ret;
 	}
 
+	/* HDR10's metadata, which is only for its transfer function */
 	if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_HEVC &&
-	    ctr->profile.hevc == V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10) {
+	    ctr->profile.hevc == V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10 &&
+	    (inst->colorspace == V4L2_COLORSPACE_DEFAULT ||
+	     inst->xfer_func == V4L2_XFER_FUNC_SMPTE2084)) {
 		struct hfi_hdr10_pq_sei hdr10;
 		unsigned int c;
 
@@ -888,6 +1024,21 @@ static int venc_set_properties(struct venus_inst *inst)
 	ret = hfi_session_set_property(inst, ptype, &rate_control);
 	if (ret)
 		return ret;
+
+	if (IS_IRIS1(inst->core) && inst->fmt_cap->pixfmt != V4L2_PIX_FMT_VP8 &&
+	    (rate_control == HFI_RATE_CONTROL_CBR_VFR ||
+	     rate_control == HFI_RATE_CONTROL_CBR_CFR)) {
+		struct hfi_vbv_hrd_buf_size hrd;
+
+		/* How far the bitrate may stray, as Qualcomm's driver has it */
+		hrd.buf_size_ms = venc_mbs_per_sec(inst) <= VENC_IRIS1_CBR_MBS_720P30 ?
+				  500 : 1000;
+
+		ptype = HFI_PROPERTY_CONFIG_VENC_VBV_HRD_BUF_SIZE;
+		ret = hfi_session_set_property(inst, ptype, &hrd);
+		if (ret)
+			return ret;
+	}
 
 	if (rate_control == HFI_RATE_CONTROL_CQ && ctr->const_quality) {
 		struct hfi_heic_frame_quality quality = {};
@@ -960,8 +1111,14 @@ static int venc_set_properties(struct venus_inst *inst)
 		ptype = HFI_PROPERTY_PARAM_VENC_SESSION_QP_RANGE_V2;
 
 		if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_HEVC) {
-			quant_range_v2.min_qp.qp_packed = ctr->hevc_min_qp;
-			quant_range_v2.max_qp.qp_packed = ctr->hevc_max_qp;
+			u32 qp_max = HEVC_QP_MAX_8BIT;
+
+			/* The controls' range is that of 10 bits per sample */
+			if (ctr->profile.hevc == V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN_10)
+				qp_max = HEVC_QP_MAX_10BIT;
+
+			quant_range_v2.min_qp.qp_packed = min(ctr->hevc_min_qp, qp_max);
+			quant_range_v2.max_qp.qp_packed = min(ctr->hevc_max_qp, qp_max);
 		} else if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_VP8) {
 			quant_range_v2.min_qp.qp_packed = ctr->vp8_min_qp;
 			quant_range_v2.max_qp.qp_packed = ctr->vp8_max_qp;
@@ -1020,6 +1177,7 @@ static int venc_set_properties(struct venus_inst *inst)
 	case HFI_VIDEO_CODEC_HEVC:
 		profile = ctr->profile.hevc;
 		level = ctr->level.hevc;
+		tier = ctr->hevc_tier;
 		break;
 	case HFI_VIDEO_CODEC_MPEG2:
 	default:
@@ -1028,7 +1186,7 @@ static int venc_set_properties(struct venus_inst *inst)
 		break;
 	}
 
-	ret = venus_helper_set_profile_level(inst, profile, level);
+	ret = venus_helper_set_profile_level(inst, profile, level, tier);
 	if (ret)
 		return ret;
 
@@ -1078,6 +1236,27 @@ static int venc_set_properties(struct venus_inst *inst)
 	return 0;
 }
 
+static int venc_set_input_layout(struct venus_inst *inst)
+{
+	const u32 ptype = HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_CONSTRAINTS_INFO;
+	struct hfi_uncompressed_plane_actual_constraints_info info;
+
+	if (inst->fmt_out->pixfmt != V4L2_PIX_FMT_P010)
+		return venus_helper_set_stride(inst, inst->out_width, inst->out_height);
+
+	/* The layout that venus_helper_get_framesz() counts with */
+	info.buffer_type = HFI_BUFFER_INPUT;
+	info.num_planes = 2;
+	info.plane_format[0].stride_multiples = 256;
+	info.plane_format[0].max_stride = 8192;
+	info.plane_format[0].min_plane_buffer_height_multiple = 32;
+	info.plane_format[0].buffer_alignment = 256;
+	info.plane_format[1] = info.plane_format[0];
+	info.plane_format[1].min_plane_buffer_height_multiple = 16;
+
+	return hfi_session_set_property(inst, ptype, &info);
+}
+
 static int venc_init_session(struct venus_inst *inst)
 {
 	int ret;
@@ -1088,8 +1267,7 @@ static int venc_init_session(struct venus_inst *inst)
 	else if (ret)
 		return ret;
 
-	ret = venus_helper_set_stride(inst, inst->out_width,
-				      inst->out_height);
+	ret = venc_set_input_layout(inst);
 	if (ret)
 		goto deinit;
 
@@ -1533,6 +1711,7 @@ static void venc_inst_init(struct venus_inst *inst)
 	inst->timeperframe.numerator = 1;
 	inst->timeperframe.denominator = 15;
 	inst->hfi_codec = HFI_VIDEO_CODEC_H264;
+	inst->bit_depth = VIDC_BITDEPTH_8;
 }
 
 static int venc_open(struct file *file)

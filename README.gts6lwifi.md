@@ -24,7 +24,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). White corrected for each panel, and the current of bright pictures limited, as stock. No white bars or SMMU faults at boot. To be tested: colours converted by the planes (`COLOR_PIPELINE`), and dithering | [display](bringup-notes/display.md) |
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again. To be tested: its charger mode, palms told from fingers, starting it again after an error, a glove mode, a mode for the noise of a monitor, and a single tap with the screen off | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), without hangs or page faults | [GPU](bringup-notes/gpu.md) |
-| Video encoder and decoder: Venus (IRIS1) | H.264, HEVC, VP8 and VP9 play, with seeking, and screen recording works. Recording with the Camera app hangs the encoder. To be tested: 10-bit HEVC and VP9, and the restart of firmware that hangs | [video codecs](bringup-notes/video-codecs.md) |
+| Video encoder and decoder: Venus (IRIS1) | H.264, HEVC, VP8 and VP9 play, with seeking, and screen recording works. Recording with the Camera app hangs the encoder. To be tested: 10-bit HEVC and VP9, encoding HEVC (with 10 bits as well), and the restart of firmware that hangs | [video codecs](bringup-notes/video-codecs.md) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; the front and ultra wide cameras give pictures; the rear one didn't, and its new settings are not tested yet | [cameras](bringup-notes/cameras.md) |
 | Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from three of the ADSP's streams (fast, deep buffer and multichannel). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
@@ -39,7 +39,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Suspend | Works | [power and thermal](bringup-notes/power-and-thermal.md) |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 | [boot and diagnostics](bringup-notes/boot-and-diagnostics.md) |
 | Keyboard cover with touchpad (EF-DT860), on the pogo pins | Keys, touchpad, waking by a key, and fast charging with the cover attached (written from Samsung's driver, to be tested) | [Keys and cover](bringup-notes/keys-and-cover.md) |
-| S Pen: Wacom W9021 | To be tested: position, pressure, tilt, height, the side button, whether the pen is on the tablet's back, and the compensation for the keyboard cover | [S Pen](bringup-notes/s-pen.md) |
+| S Pen: Wacom W9021 | To be tested: position, pressure, tilt, height, the side button, whether the pen is on the tablet's back, gestures that wake the tablet, charging the pen, and the compensation for the keyboard cover | [S Pen](bringup-notes/s-pen.md) |
 | Grip sensors: two A96T356 | To be tested: IIO proximity sensors with events, for the AOSP tree's sensors HAL | [sensors](bringup-notes/sensors.md) |
 | Fingerprint sensor | Not yet: no mainline driver | |
 
@@ -65,7 +65,7 @@ board's configuration, documentation and boot diagnostics.
 | `drivers/ufs/host/ufs-qcom.c`, `drivers/ufs/core/ufshcd.c` | The adaptation time of the device's receivers, and the write booster of the tablet's UFS 3.0 device |
 | `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode, glove mode, and taps with the screen off |
 | `drivers/input/keyboard/samsung-ef-dt860.c`, `drivers/fpga/ice40-spi.c` | The keyboard cover's driver; the supply of the FPGA between the pogo pins and the I2C bus, and its image in transfers that the SPI controller's DMA takes |
-| `drivers/input/touchscreen/wacom_w9000.c` | The S Pen digitizer's driver: the W9021, its tilt, the pen on the tablet's back, its power following the panel, and the compensation for the keyboard cover |
+| `drivers/input/touchscreen/wacom_w9000.c` | The S Pen digitizer's driver: the W9021, its tilt, the pen on the tablet's back, its gestures on the dark screen, its charger, its power following the panel, and the compensation for the keyboard cover |
 | `drivers/soc/qcom/smp2p_sleepstate.c` | Tells the SLPI when the system suspends, for it to hold back the sensor events that aren't to wake it |
 | `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, the USB role on its way to the controller, Samsung AFC and Quick Charge 2.0, the port's supply with the Type-C controller's Rp or PD contract, keeping the tablet awake on a computer's port, and whether the keyboard cover is attached |
 | `drivers/usb/typec/s2mm005.c` | The S2MM005 USB Type-C and PD controller, with DisplayPort alternate mode and the PD contract |
@@ -513,6 +513,9 @@ frozen until the next power-on.
   (`iw dev wlan0 survey dump`). `wmi_services` in ath10k's debugfs
   directory says what the firmware has. An access point on another channel
   than the station's needs `WMI_SERVICE_ADAPTIVE_OCS`.
+* **To be tested**: distances to access points with 802.11mc, through
+  cfg80211's peer measurements (`WMI_SERVICE_RTT`). `iw phy` lists them
+  under "PEER_MEASUREMENTS" if the firmware can.
 * The factory's MAC address is in a file on stock's `efs` partition. The
   AOSP build gives it to ath10k (`ath10k_core`'s `mac_address` parameter)
   before it starts the modem. Without it, ath10k takes the firmware's, or a
@@ -733,6 +736,12 @@ Android's players send a stream's parameter sets in a buffer of their own,
 which the firmware takes for a picture. A flag tells it better for H.264. For
 HEVC, the driver keeps the parameter sets, and sends them in front of the
 next picture.
+
+The encoder takes NV12, or P010 for HEVC Main 10, with rows of a multiple of
+256 bytes. At a constant bitrate it works as stock's does then, with the
+firmware's low latency mode and both of its stages on one core. A constant
+quality is only for HEVC with nothing but key frames, which is all that the
+firmware takes it for.
 
 As stock's, the driver restarts the firmware when it doesn't answer a command,
 when its watchdog bites, and when it is still busy at the time to suspend.

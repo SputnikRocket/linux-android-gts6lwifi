@@ -13,6 +13,7 @@
 #include "wmi-ops.h"
 #include "wmi-tlv.h"
 #include "apf.h"
+#include "ftm.h"
 #include "p2p.h"
 #include "testmode.h"
 #include "txrx.h"
@@ -668,6 +669,26 @@ static void ath10k_wmi_tlv_event_radio_stats(struct ath10k *ar,
 		complete(&ar->radio_stats.done);
 }
 
+static void ath10k_wmi_tlv_event_oem_response(struct ath10k *ar,
+					      struct sk_buff *skb)
+{
+	const void **tb;
+	const u8 *data;
+
+	tb = ath10k_wmi_tlv_parse_alloc(ar, skb->data, skb->len, GFP_ATOMIC);
+	if (IS_ERR(tb)) {
+		ath10k_warn(ar, "failed to parse oem response: %ld\n",
+			    PTR_ERR(tb));
+		return;
+	}
+
+	data = tb[WMI_TLV_TAG_ARRAY_BYTE];
+	if (data)
+		ath10k_ftm_event(ar, data, ath10k_wmi_tlv_len(data));
+
+	kfree(tb);
+}
+
 static void ath10k_wmi_tlv_event_bpf_capability(struct ath10k *ar,
 						struct sk_buff *skb)
 {
@@ -1017,6 +1038,9 @@ static void ath10k_wmi_tlv_op_rx(struct ath10k *ar, struct sk_buff *skb)
 		break;
 	case WMI_TLV_RADIO_LINK_STATS_EVENTID:
 		ath10k_wmi_tlv_event_radio_stats(ar, skb);
+		break;
+	case WMI_TLV_OEM_RESPONSE_EVENTID:
+		ath10k_wmi_tlv_event_oem_response(ar, skb);
 		break;
 	case WMI_TLV_BPF_CAPABILITY_INFO_EVENTID:
 		ath10k_wmi_tlv_event_bpf_capability(ar, skb);
@@ -4584,6 +4608,23 @@ int ath10k_wmi_tlv_request_radio_stats(struct ath10k *ar)
 	cmd->stats_type = __cpu_to_le32(WMI_TLV_LINK_STATS_RADIO);
 
 	return ath10k_wmi_cmd_send(ar, skb, WMI_TLV_REQUEST_LINK_STATS_CMDID);
+}
+
+/* @len is a multiple of four */
+int ath10k_wmi_tlv_oem_req(struct ath10k *ar, const void *data, u32 len)
+{
+	struct sk_buff *skb;
+	void *ptr;
+
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(struct wmi_tlv) + len);
+	if (!skb)
+		return -ENOMEM;
+
+	ptr = skb->data;
+	memcpy(ath10k_wmi_tlv_put(&ptr, WMI_TLV_TAG_ARRAY_BYTE, len), data,
+	       len);
+
+	return ath10k_wmi_cmd_send(ar, skb, WMI_TLV_OEM_REQ_CMDID);
 }
 
 int ath10k_wmi_tlv_bpf_get_capability(struct ath10k *ar)

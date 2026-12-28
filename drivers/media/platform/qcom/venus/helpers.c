@@ -933,7 +933,7 @@ static const struct id_mapping h264_levels[] = {
 	{ HFI_H264_LEVEL_42, V4L2_MPEG_VIDEO_H264_LEVEL_4_2 },
 	{ HFI_H264_LEVEL_5, V4L2_MPEG_VIDEO_H264_LEVEL_5_0 },
 	{ HFI_H264_LEVEL_51, V4L2_MPEG_VIDEO_H264_LEVEL_5_1 },
-	{ HFI_H264_LEVEL_52, V4L2_MPEG_VIDEO_H264_LEVEL_5_1 },
+	{ HFI_H264_LEVEL_52, V4L2_MPEG_VIDEO_H264_LEVEL_5_2 },
 };
 
 static const struct id_mapping hevc_profiles[] = {
@@ -1056,7 +1056,8 @@ v4l2_id_profile_level(u32 hfi_codec, struct hfi_profile_level *pl, u32 *profile,
 }
 
 static void
-hfi_id_profile_level(u32 hfi_codec, u32 v4l2_pf, u32 v4l2_lvl, struct hfi_profile_level *pl)
+hfi_id_profile_level(u32 hfi_codec, u32 v4l2_pf, u32 v4l2_lvl, u32 v4l2_tier,
+		     struct hfi_profile_level *pl)
 {
 	switch (hfi_codec) {
 	case HFI_VIDEO_CODEC_H264:
@@ -1082,6 +1083,9 @@ hfi_id_profile_level(u32 hfi_codec, u32 v4l2_pf, u32 v4l2_lvl, struct hfi_profil
 	case HFI_VIDEO_CODEC_HEVC:
 		pl->profile = find_hfi_id(v4l2_pf, hevc_profiles, ARRAY_SIZE(hevc_profiles));
 		pl->level = find_hfi_id(v4l2_lvl, hevc_levels, ARRAY_SIZE(hevc_levels));
+		pl->level |= FIELD_PREP(HFI_HEVC_TIER_MASK,
+					v4l2_tier == V4L2_MPEG_VIDEO_HEVC_TIER_HIGH ?
+					HFI_HEVC_TIER_HIGH0 : HFI_HEVC_TIER_MAIN);
 		break;
 	default:
 		break;
@@ -1104,12 +1108,12 @@ int venus_helper_get_profile_level(struct venus_inst *inst, u32 *profile, u32 *l
 }
 EXPORT_SYMBOL_GPL(venus_helper_get_profile_level);
 
-int venus_helper_set_profile_level(struct venus_inst *inst, u32 profile, u32 level)
+int venus_helper_set_profile_level(struct venus_inst *inst, u32 profile, u32 level, u32 tier)
 {
 	const u32 ptype = HFI_PROPERTY_PARAM_PROFILE_LEVEL_CURRENT;
 	struct hfi_profile_level pl;
 
-	hfi_id_profile_level(inst->hfi_codec, profile, level, &pl);
+	hfi_id_profile_level(inst->hfi_codec, profile, level, tier, &pl);
 
 	return hfi_session_set_property(inst, ptype, &pl);
 }
@@ -1332,12 +1336,18 @@ static u32 venus_helper_get_work_mode(struct venus_inst *inst)
 		num_mbs = (ALIGN(inst->height, 16) * ALIGN(inst->width, 16)) / 256;
 		if (inst->hfi_codec == HFI_VIDEO_CODEC_MPEG2 ||
 		    inst->pic_struct != HFI_INTERLACE_FRAME_PROGRESSIVE ||
-		    num_mbs <= NUM_MBS_720P)
+		    num_mbs <= NUM_MBS_720P ||
+		    (IS_IRIS1(inst->core) && inst->controls.dec.display_delay_enable &&
+		     !inst->controls.dec.display_delay))
 			mode = VIDC_WORK_MODE_1;
 	} else {
 		num_mbs = (ALIGN(inst->out_height, 16) * ALIGN(inst->out_width, 16)) / 256;
 		if (inst->hfi_codec == HFI_VIDEO_CODEC_VP8 &&
 		    num_mbs <= NUM_MBS_4K)
+			mode = VIDC_WORK_MODE_1;
+		if (IS_IRIS1(inst->core) && inst->hfi_codec != HFI_VIDEO_CODEC_VP8 &&
+		    inst->controls.enc.rc_enable &&
+		    inst->controls.enc.bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CBR)
 			mode = VIDC_WORK_MODE_1;
 	}
 
@@ -1348,14 +1358,26 @@ int venus_helper_set_work_mode(struct venus_inst *inst)
 {
 	const u32 ptype = HFI_PROPERTY_PARAM_WORK_MODE;
 	struct hfi_video_work_mode wm;
+	struct hfi_enable en = { .enable = 1 };
 	u32 mode;
+	int ret;
 
 	if (!IS_V4(inst->core) && !IS_V6(inst->core))
 		return 0;
 
 	mode = venus_helper_get_work_mode(inst);
 	wm.video_work_mode = mode;
-	return hfi_session_set_property(inst, ptype, &wm);
+	ret = hfi_session_set_property(inst, ptype, &wm);
+	if (ret)
+		return ret;
+
+	if (IS_IRIS1(inst->core) && mode == VIDC_WORK_MODE_1 &&
+	    inst->session_type == VIDC_SESSION_TYPE_ENC)
+		return hfi_session_set_property(inst,
+						HFI_PROPERTY_PARAM_VENC_LOW_LATENCY_MODE,
+						&en);
+
+	return 0;
 }
 EXPORT_SYMBOL_GPL(venus_helper_set_work_mode);
 

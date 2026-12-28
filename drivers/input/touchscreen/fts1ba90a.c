@@ -161,6 +161,8 @@ struct fts1ba90a {
 	bool charging;
 	/* Game mode asked for, set whenever the controller scans */
 	bool game_mode;
+	/* When the interrupt came: the time of the events it is for */
+	ktime_t irq_time;
 	u8 events[FTS_EVENT_FIFO_MAX * FTS_EVENT_SIZE];
 };
 
@@ -540,6 +542,15 @@ static void fts1ba90a_handle_gesture(struct fts1ba90a *ts, const u8 *event)
 	input_sync(ts->input);
 }
 
+static irqreturn_t fts1ba90a_hard_irq(int irq, void *data)
+{
+	struct fts1ba90a *ts = data;
+
+	ts->irq_time = ktime_get();
+
+	return IRQ_WAKE_THREAD;
+}
+
 static irqreturn_t fts1ba90a_irq(int irq, void *data)
 {
 	struct fts1ba90a *ts = data;
@@ -558,6 +569,9 @@ static irqreturn_t fts1ba90a_irq(int irq, void *data)
 		if (ret)
 			goto reset;
 	}
+
+	/* Not when the bus got round to them */
+	input_set_timestamp(ts->input, ts->irq_time);
 
 	for (i = 0; i <= left; i++) {
 		const u8 *event = &ts->events[i * FTS_EVENT_SIZE];
@@ -1095,7 +1109,8 @@ static int fts1ba90a_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
-	ret = devm_request_threaded_irq(dev, client->irq, NULL, fts1ba90a_irq,
+	ret = devm_request_threaded_irq(dev, client->irq, fts1ba90a_hard_irq,
+					fts1ba90a_irq,
 					IRQF_ONESHOT | IRQF_NO_AUTOEN,
 					"fts1ba90a", ts);
 	if (ret)

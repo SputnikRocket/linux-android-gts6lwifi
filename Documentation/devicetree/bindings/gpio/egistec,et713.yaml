@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/gpio/egistec,et713.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Egis ET713 fingerprint sensor behind a secure world
+
+maintainers:
+  - SputnikRocket <108942763+SputnikRocket@users.noreply.github.com>
+
+description:
+  The ET713 is an optical fingerprint sensor for use under a display. Where its
+  SPI bus belongs to a trusted application, which reads and matches the
+  fingerprints, the operating system is left with the sensor's supply and its
+  reset line. They are operated as GPIOs, in the order that the trusted
+  application asks for.
+
+properties:
+  compatible:
+    const: egistec,et713
+
+  gpios:
+    items:
+      - description: Enables the sensor's supply
+      - description: The sensor's reset line
+
+  gpio-controller: true
+
+  "#gpio-cells":
+    const: 2
+
+  gpio-line-names:
+    items:
+      - const: power
+      - const: reset
+
+required:
+  - compatible
+  - gpios
+  - gpio-controller
+  - "#gpio-cells"
+  - gpio-line-names
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    fingerprint {
+        compatible = "egistec,et713";
+        gpios = <&tlmm 6 GPIO_ACTIVE_HIGH>,
+                <&tlmm 7 GPIO_ACTIVE_LOW>;
+        gpio-controller;
+        #gpio-cells = <2>;
+        gpio-line-names = "power", "reset";
+    };

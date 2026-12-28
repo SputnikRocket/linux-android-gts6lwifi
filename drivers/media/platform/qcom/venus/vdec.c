@@ -823,17 +823,25 @@ static int vdec_output_conf(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
+	/*
+	 * A client that takes the compressed format gets the decoder's own
+	 * pictures: there is no need for a second copy in the same format.
+	 */
+	if (IS_IRIS1(core) && out_fmt == out2_fmt)
+		out2_fmt = 0;
+
 	inst->output_buf_size =
 			venus_helper_get_framesz_raw(out_fmt, width, height);
 	inst->output2_buf_size =
 			venus_helper_get_framesz_raw(out2_fmt, width, height);
 
-	if (is_ubwc_fmt(out_fmt)) {
+	if (is_ubwc_fmt(out_fmt) && out2_fmt) {
 		inst->opb_buftype = HFI_BUFFER_OUTPUT2;
 		inst->opb_fmt = out2_fmt;
 		inst->dpb_buftype = HFI_BUFFER_OUTPUT;
 		inst->dpb_fmt = out_fmt;
-	} else if (is_ubwc_fmt(out2_fmt) || is_10bit_ubwc_fmt(out_fmt)) {
+	} else if (out2_fmt &&
+		   (is_ubwc_fmt(out2_fmt) || is_10bit_ubwc_fmt(out_fmt))) {
 		inst->opb_buftype = HFI_BUFFER_OUTPUT;
 		inst->opb_fmt = out_fmt;
 		inst->dpb_buftype = HFI_BUFFER_OUTPUT2;
@@ -866,6 +874,15 @@ static int vdec_output_conf(struct venus_inst *inst)
 
 		ret = venus_helper_set_output_resolution(inst, width, height,
 							 HFI_BUFFER_OUTPUT2);
+		if (ret)
+			return ret;
+	} else if (IS_IRIS1(core)) {
+		ret = venus_helper_set_multistream(inst, true, false);
+		if (ret)
+			return ret;
+
+		ret = venus_helper_set_output_resolution(inst, width, height,
+							 HFI_BUFFER_OUTPUT);
 		if (ret)
 			return ret;
 	}

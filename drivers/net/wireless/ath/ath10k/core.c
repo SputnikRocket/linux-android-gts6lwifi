@@ -777,6 +777,8 @@ static const struct ath10k_hw_params ath10k_hw_params_list[] = {
 		.delay_unmap_buffer = true,
 		.mcast_frame_registration = false,
 		.peer_pmf_support = true,
+		.radio_link_stats = true,
+		.ftm_support = true,
 	},
 };
 
@@ -3321,6 +3323,11 @@ int ath10k_core_start(struct ath10k *ar, enum ath10k_firmware_mode mode,
 	if (status)
 		goto err_hif_stop;
 
+	if (mode == ATH10K_FIRMWARE_MODE_NORMAL) {
+		ath10k_apf_start(ar);
+		ath10k_ftm_start(ar);
+	}
+
 	return 0;
 
 err_hif_stop:
@@ -3732,7 +3739,10 @@ struct ath10k *ath10k_core_create(size_t priv_size, struct device *dev,
 	init_completion(&ar->vdev_setup_done);
 	init_completion(&ar->vdev_delete_done);
 	init_completion(&ar->thermal.wmi_sync);
+	init_completion(&ar->apf.done);
+	ath10k_ftm_init(ar);
 	init_completion(&ar->bss_survey_done);
+	init_completion(&ar->radio_stats.done);
 	init_completion(&ar->peer_delete_done);
 	init_completion(&ar->peer_stats_info_complete);
 

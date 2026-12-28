@@ -17,7 +17,8 @@
  * panel's power: while the panel is off, the controller is off too, or, if
  * it may wake the system (power/wakeup), in its low power mode, where
  * Samsung's gesture library ("sponge") watches for a double tap, reported
- * as KEY_WAKEUP, as Samsung's driver does with the screen off.
+ * as KEY_WAKEUP, as Samsung's driver does with the screen off, and for a
+ * single tap, reported as MSC_GESTURE, if asked to.
  */
 
 #include <drm/drm_panel.h>
@@ -64,16 +65,20 @@
 
 /* Samsung's game mode, a function of FTS_CMD_SET_FUNCTION */
 #define FTS_FUNCTION_GAME_MODE		0x11
+/* And its mode for the noise of an external display */
+#define FTS_FUNCTION_DISPLAY_NOISE	0x01
 
 /* The wakeup gesture Samsung's driver sets with the double tap */
 #define FTS_WAKEUP_GESTURE_DOUBLETAP	0x02
 
 /* The sponge's gestures to watch for in the low power mode */
 #define FTS_SPONGE_MODE			0x0000
+#define FTS_SPONGE_MODE_SINGLETAP	BIT(3)
 #define FTS_SPONGE_MODE_DOUBLETAP	BIT(5)
 
-/* Touch types to report: finger, palm and wet finger */
+/* Touch types to report: finger, palm and wet finger, and gloved finger */
 #define FTS_TOUCH_TYPES			(BIT(0) | BIT(5) | BIT(6))
+#define FTS_TOUCH_TYPE_GLOVE		BIT(3)
 
 #define FTS_DEVICE_ID0			0x39
 #define FTS_DEVICE_ID1			0x36
@@ -101,7 +106,11 @@
 /* Gesture event: Samsung's feature (SF), its type (STYPE) and byte 1, its ID */
 #define FTS_SF_SAMSUNG			1
 #define FTS_GESTURE_DOUBLETAP		1
+#define FTS_GESTURE_SINGLETAP		4
 #define FTS_GESTURE_ID_WAKEUP		1
+
+/* The value of MSC_GESTURE for a single tap */
+#define FTS_MSC_SINGLETAP		1
 
 #define FTS_TCHSTA_RELEASE		3
 
@@ -161,6 +170,15 @@ struct fts1ba90a {
 	bool charging;
 	/* Game mode asked for, set whenever the controller scans */
 	bool game_mode;
+	/* An external display is connected, set whenever the controller scans */
+	bool external_display;
+	/* Report touches through a glove too, set whenever it scans */
+	bool glove_mode;
+	/* The gestures to watch for in the low power mode */
+	bool double_tap;
+	bool single_tap;
+	/* When the interrupt came: the time of the events it is for */
+	ktime_t irq_time;
 	u8 events[FTS_EVENT_FIFO_MAX * FTS_EVENT_SIZE];
 };
 
@@ -303,16 +321,39 @@ static int fts1ba90a_set_scan_mode(struct fts1ba90a *ts, u8 mode)
 	return fts1ba90a_command(ts, cmd, sizeof(cmd));
 }
 
+static int fts1ba90a_set_function(struct fts1ba90a *ts, u8 function, bool on)
+{
+	const u8 cmd[] = { FTS_CMD_SET_FUNCTION, function, on };
+
+	return fts1ba90a_write(ts, cmd, sizeof(cmd));
+}
+
 /*
  * Samsung's game mode: quicker touch reports, at more power, which its
  * software turns on while a game is in front
  */
 static int fts1ba90a_set_game_mode(struct fts1ba90a *ts)
 {
-	const u8 cmd[] = { FTS_CMD_SET_FUNCTION, FTS_FUNCTION_GAME_MODE,
-			   ts->game_mode };
+	return fts1ba90a_set_function(ts, FTS_FUNCTION_GAME_MODE, ts->game_mode);
+}
+
+/* The kinds of touch to report */
+static int fts1ba90a_set_touch_types(struct fts1ba90a *ts)
+{
+	u16 types = FTS_TOUCH_TYPES | (ts->glove_mode ? FTS_TOUCH_TYPE_GLOVE : 0);
+	const u8 cmd[] = { FTS_CMD_SET_TOUCH_TYPE, types & 0xff, types >> 8 };
 
 	return fts1ba90a_write(ts, cmd, sizeof(cmd));
+}
+
+/*
+ * Tell the controller whether an external display is connected, for it to
+ * cope with the noise that brings
+ */
+static int fts1ba90a_set_external_display(struct fts1ba90a *ts)
+{
+	return fts1ba90a_set_function(ts, FTS_FUNCTION_DISPLAY_NOISE,
+				      ts->external_display);
 }
 
 /*
@@ -326,21 +367,30 @@ static int fts1ba90a_set_charger_mode(struct fts1ba90a *ts)
 	return fts1ba90a_write(ts, cmd, sizeof(cmd));
 }
 
-/* The modes that a reset clears; the controller also scans without them */
+/*
+ * The modes that a reset clears, or that may have changed in the low power
+ * mode; the controller also scans without them
+ */
 static void fts1ba90a_restore_modes(struct fts1ba90a *ts)
 {
 	int ret;
+
+	ret = fts1ba90a_set_touch_types(ts);
+	if (ret)
+		dev_warn(&ts->client->dev, "failed to set touch types: %d\n", ret);
 
 	ret = fts1ba90a_set_charger_mode(ts);
 	if (ret)
 		dev_warn(&ts->client->dev, "failed to set charger mode: %d\n", ret);
 
-	if (ts->game_mode) {
-		ret = fts1ba90a_set_game_mode(ts);
-		if (ret)
-			dev_warn(&ts->client->dev,
-				 "failed to set game mode: %d\n", ret);
-	}
+	ret = fts1ba90a_set_game_mode(ts);
+	if (ret)
+		dev_warn(&ts->client->dev, "failed to set game mode: %d\n", ret);
+
+	ret = fts1ba90a_set_external_display(ts);
+	if (ret)
+		dev_warn(&ts->client->dev,
+			 "failed to set external display mode: %d\n", ret);
 }
 
 static int fts1ba90a_system_reset(struct fts1ba90a *ts)
@@ -413,9 +463,6 @@ static int fts1ba90a_reset(struct fts1ba90a *ts)
 static int fts1ba90a_init(struct fts1ba90a *ts)
 {
 	static const u8 clear[] = { FTS_CMD_CLEAR_ALL_EVENT };
-	static const u8 types[] = { FTS_CMD_SET_TOUCH_TYPE,
-				    FTS_TOUCH_TYPES & 0xff,
-				    FTS_TOUCH_TYPES >> 8 };
 	struct device *dev = &ts->client->dev;
 	int ret;
 
@@ -429,7 +476,7 @@ static int fts1ba90a_init(struct fts1ba90a *ts)
 	if (ret)
 		return ret;
 
-	ret = fts1ba90a_write(ts, types, sizeof(types));
+	ret = fts1ba90a_set_touch_types(ts);
 	if (ret)
 		return ret;
 
@@ -525,19 +572,40 @@ static void fts1ba90a_handle_vendor(struct fts1ba90a *ts, const u8 *event)
 	}
 }
 
-/* A double tap in the low power mode: wake the system, as Samsung's driver does */
+/*
+ * A gesture in the low power mode: a double tap wakes the system, as with
+ * Samsung's driver; what a single tap does is up to userspace
+ */
 static void fts1ba90a_handle_gesture(struct fts1ba90a *ts, const u8 *event)
 {
-	if (FIELD_GET(FTS_EVENT_SF, event[0]) != FTS_SF_SAMSUNG ||
-	    FIELD_GET(FTS_EVENT_STYPE, event[0]) != FTS_GESTURE_DOUBLETAP ||
-	    event[1] != FTS_GESTURE_ID_WAKEUP)
+	if (FIELD_GET(FTS_EVENT_SF, event[0]) != FTS_SF_SAMSUNG)
 		return;
 
-	pm_wakeup_event(&ts->client->dev, 0);
-	input_report_key(ts->input, KEY_WAKEUP, 1);
-	input_sync(ts->input);
-	input_report_key(ts->input, KEY_WAKEUP, 0);
-	input_sync(ts->input);
+	switch (FIELD_GET(FTS_EVENT_STYPE, event[0])) {
+	case FTS_GESTURE_DOUBLETAP:
+		if (event[1] != FTS_GESTURE_ID_WAKEUP)
+			break;
+		pm_wakeup_event(&ts->client->dev, 0);
+		input_report_key(ts->input, KEY_WAKEUP, 1);
+		input_sync(ts->input);
+		input_report_key(ts->input, KEY_WAKEUP, 0);
+		input_sync(ts->input);
+		break;
+	case FTS_GESTURE_SINGLETAP:
+		pm_wakeup_event(&ts->client->dev, 0);
+		input_event(ts->input, EV_MSC, MSC_GESTURE, FTS_MSC_SINGLETAP);
+		input_sync(ts->input);
+		break;
+	}
+}
+
+static irqreturn_t fts1ba90a_hard_irq(int irq, void *data)
+{
+	struct fts1ba90a *ts = data;
+
+	ts->irq_time = ktime_get();
+
+	return IRQ_WAKE_THREAD;
 }
 
 static irqreturn_t fts1ba90a_irq(int irq, void *data)
@@ -558,6 +626,9 @@ static irqreturn_t fts1ba90a_irq(int irq, void *data)
 		if (ret)
 			goto reset;
 	}
+
+	/* Not when the bus got round to them */
+	input_set_timestamp(ts->input, ts->irq_time);
 
 	for (i = 0; i <= left; i++) {
 		const u8 *event = &ts->events[i * FTS_EVENT_SIZE];
@@ -655,10 +726,18 @@ static int fts1ba90a_sponge_write(struct fts1ba90a *ts, u16 offset, u8 value)
 	return fts1ba90a_write(ts, notify, sizeof(notify));
 }
 
+/* The gestures that the sponge watches for in the low power mode */
+static int fts1ba90a_set_gestures(struct fts1ba90a *ts)
+{
+	return fts1ba90a_sponge_write(ts, FTS_SPONGE_MODE,
+				      (ts->double_tap ? FTS_SPONGE_MODE_DOUBLETAP : 0) |
+				      (ts->single_tap ? FTS_SPONGE_MODE_SINGLETAP : 0));
+}
+
 /*
- * With the screen off, watch for a double tap only, in the low power mode,
+ * With the screen off, watch for the gestures only, in the low power mode,
  * as Samsung's driver does when the double tap may wake the device: the
- * low power mode, the wakeup gesture, and the sponge's double tap.
+ * low power mode, the wakeup gesture, and the sponge's gestures.
  */
 static int fts1ba90a_enter_lowpower(struct fts1ba90a *ts)
 {
@@ -674,8 +753,7 @@ static int fts1ba90a_enter_lowpower(struct fts1ba90a *ts)
 	if (!ret)
 		ret = fts1ba90a_write(ts, gesture, sizeof(gesture));
 	if (!ret)
-		ret = fts1ba90a_sponge_write(ts, FTS_SPONGE_MODE,
-					     FTS_SPONGE_MODE_DOUBLETAP);
+		ret = fts1ba90a_set_gestures(ts);
 
 	enable_irq(ts->client->irq);
 	if (ret) {
@@ -708,10 +786,17 @@ static int fts1ba90a_exit_lowpower(struct fts1ba90a *ts)
 	return 0;
 }
 
+/* Whether to watch for a gesture with the panel off */
+static bool fts1ba90a_wants_gestures(struct fts1ba90a *ts)
+{
+	return device_may_wakeup(&ts->client->dev) &&
+	       (ts->double_tap || ts->single_tap);
+}
+
 /*
  * Bring the controller to the state it should be in: scanning while the
- * panel is on; with the panel off, watching for the wakeup gesture if it may
- * wake the system, and off otherwise. Without a panel to follow, scanning
+ * panel is on; with the panel off, watching for the gestures asked for if it
+ * may wake the system, and off otherwise. Without a panel to follow, scanning
  * while the input device is open. Called with the input device's mutex held.
  *
  * When it follows a panel, the controller doesn't wait for the input device
@@ -720,7 +805,7 @@ static int fts1ba90a_exit_lowpower(struct fts1ba90a *ts)
 static int fts1ba90a_update(struct fts1ba90a *ts, bool open)
 {
 	bool on = drm_is_panel_follower(&ts->client->dev) ?
-		  ts->panel_on || device_may_wakeup(&ts->client->dev) : open;
+		  ts->panel_on || fts1ba90a_wants_gestures(ts) : open;
 	bool lowpower = on && !ts->panel_on;
 	bool panel_restarted;
 	int ret;
@@ -957,8 +1042,163 @@ static ssize_t game_mode_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(game_mode);
 
+static ssize_t external_display_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+
+	guard(mutex)(&ts->input->mutex);
+
+	return sysfs_emit(buf, "%d\n", ts->external_display);
+}
+
+static ssize_t external_display_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+	bool connected;
+	int ret;
+
+	ret = kstrtobool(buf, &connected);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&ts->input->mutex);
+
+	if (connected == ts->external_display)
+		return count;
+	ts->external_display = connected;
+
+	/* Otherwise set when the controller next scans */
+	if (ts->running && !ts->lowpower) {
+		ret = fts1ba90a_set_external_display(ts);
+		if (ret)
+			return ret;
+	}
+
+	return count;
+}
+static DEVICE_ATTR_RW(external_display);
+
+static ssize_t glove_mode_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+
+	guard(mutex)(&ts->input->mutex);
+
+	return sysfs_emit(buf, "%d\n", ts->glove_mode);
+}
+
+static ssize_t glove_mode_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&ts->input->mutex);
+
+	if (enable == ts->glove_mode)
+		return count;
+	ts->glove_mode = enable;
+
+	/* Otherwise set when the controller next scans */
+	if (ts->running && !ts->lowpower) {
+		ret = fts1ba90a_set_touch_types(ts);
+		if (ret)
+			return ret;
+	}
+
+	return count;
+}
+static DEVICE_ATTR_RW(glove_mode);
+
+static ssize_t fts1ba90a_show_gesture(struct fts1ba90a *ts, const bool *gesture,
+				      char *buf)
+{
+	guard(mutex)(&ts->input->mutex);
+
+	return sysfs_emit(buf, "%d\n", *gesture);
+}
+
+static ssize_t fts1ba90a_store_gesture(struct fts1ba90a *ts, bool *gesture,
+				       const char *buf, size_t count)
+{
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&ts->input->mutex);
+
+	if (enable == *gesture)
+		return count;
+	*gesture = enable;
+
+	/*
+	 * With no gesture left, the controller stays in the low power mode
+	 * until the panel is next on: one may be wanted again soon, and
+	 * starting it takes long. With the panel on, there is nothing to do.
+	 */
+	if (ts->running && ts->lowpower)
+		ret = fts1ba90a_set_gestures(ts);
+	else if (!ts->running && drm_is_panel_follower(&ts->client->dev))
+		ret = fts1ba90a_update(ts, false);
+
+	return ret ?: count;
+}
+
+static ssize_t double_tap_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+
+	return fts1ba90a_show_gesture(ts, &ts->double_tap, buf);
+}
+
+static ssize_t double_tap_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+
+	return fts1ba90a_store_gesture(ts, &ts->double_tap, buf, count);
+}
+static DEVICE_ATTR_RW(double_tap);
+
+static ssize_t single_tap_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+
+	return fts1ba90a_show_gesture(ts, &ts->single_tap, buf);
+}
+
+static ssize_t single_tap_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+
+	return fts1ba90a_store_gesture(ts, &ts->single_tap, buf, count);
+}
+static DEVICE_ATTR_RW(single_tap);
+
 static struct attribute *fts1ba90a_attrs[] = {
+	&dev_attr_double_tap.attr,
+	&dev_attr_external_display.attr,
 	&dev_attr_game_mode.attr,
+	&dev_attr_glove_mode.attr,
+	&dev_attr_single_tap.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(fts1ba90a);
@@ -1013,6 +1253,7 @@ static int fts1ba90a_probe(struct i2c_client *client)
 
 	ts->client = client;
 	ts->panel_on = true;
+	ts->double_tap = true;
 	i2c_set_clientdata(client, ts);
 
 	ts->supplies[FTS_SUPPLY_VDD].supply = "vdd";
@@ -1087,6 +1328,7 @@ static int fts1ba90a_probe(struct i2c_client *client)
 	if (drm_is_panel_follower(dev)) {
 		ts->panel_on = false;
 		input_set_capability(ts->input, EV_KEY, KEY_WAKEUP);
+		input_set_capability(ts->input, EV_MSC, MSC_GESTURE);
 	}
 
 	input_set_drvdata(ts->input, ts);
@@ -1095,7 +1337,8 @@ static int fts1ba90a_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
-	ret = devm_request_threaded_irq(dev, client->irq, NULL, fts1ba90a_irq,
+	ret = devm_request_threaded_irq(dev, client->irq, fts1ba90a_hard_irq,
+					fts1ba90a_irq,
 					IRQF_ONESHOT | IRQF_NO_AUTOEN,
 					"fts1ba90a", ts);
 	if (ret)
@@ -1169,9 +1412,9 @@ static void fts1ba90a_shutdown(struct i2c_client *client)
 }
 
 /*
- * Off across a suspend, as when closed, unless watching for the wakeup
- * gesture, whose interrupt then wakes the system: its events are read once
- * resumed, with the bus.
+ * Off across a suspend, as when closed, unless watching for a gesture,
+ * whose interrupt then wakes the system: its events are read once resumed,
+ * with the bus.
  */
 static int fts1ba90a_suspend(struct device *dev)
 {
@@ -1179,7 +1422,7 @@ static int fts1ba90a_suspend(struct device *dev)
 
 	guard(mutex)(&ts->input->mutex);
 
-	if (ts->lowpower && device_may_wakeup(dev)) {
+	if (ts->lowpower && fts1ba90a_wants_gestures(ts)) {
 		disable_irq(ts->client->irq);
 		ts->irq_held = true;
 	} else if (ts->running) {

@@ -20,6 +20,12 @@ which leaves it at 240 MHz for a screen recording, instead of 338, and has room
 for encoding 3840x2160 at 60 frames per second (to be tested).
 HEVC Main 10 and VP9 profile 2 are decoded to P010, 10 bits per sample, or to
 NV12 if the client asks (to be tested; needs the AOSP tree's patches).
+The encoder makes HEVC as well, with 10 bits per sample from P010 and HDR10's
+metadata, writes the colours of the pictures into the stream, has a constant
+quality for still pictures, and hands out each picture sooner at a constant
+bitrate (to be tested; Android's part needs the AOSP tree's patches).
+A client that asks for the decoder's compressed format (UBWC) gets the pictures
+it predicts from, without a second copy (to be tested).
 A recording with the Camera app hangs the encoder with its first frame; the
 cause isn't known yet. No video played or recorded afterwards until a restart
 of the tablet. The driver now restarts the firmware when it doesn't answer or
@@ -216,3 +222,44 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   A recording with the Camera app hung the encoder with its first frame, and
   no video played or recorded until a restart of the tablet: runtime PM had
   given up on Venus. What hangs the encoder isn't known yet.
+
+- 2026-12-28 `f42350083` **media: venus: Allow H.264 level 5.2**
+  What 3840x2160 at 60 frames per second needs. To be tested on the tablet, as
+  the seven below.
+
+- 2026-12-28 `134c38cb2` **media: venus: venc: Set the tier of HEVC streams**
+  The firmware got none of the tiers that it knows.
+
+- 2026-12-28 `f1440b897` **media: venus: venc: Say in the stream what colours the pictures have**
+  Players had to guess: Android takes 4K videos for BT.2020.
+
+- 2026-12-28 `c7702dcac` **media: venus: venc: Accept streams without periodic I-frames**
+  Android's codec service asks for the I-frames itself. The encoder made one
+  after every 29 P-frames all the same.
+
+- 2026-12-28 `f05a7ed9b` **media: venus: venc: Support constant quality on HFI 4XX**
+  Only for HEVC streams of nothing but I-frames, as on stock: HEIC photos.
+
+- 2026-12-28 `5cfa2e554` **media: venus: venc: Limit the quantizer of 8-bit HEVC streams**
+  To 51; 63 is for 10 bits per sample.
+
+- 2026-12-28 `ee4845479` **media: venus: venc: Take 10-bit pictures on IRIS1**
+  For recording HDR video, which stock's Android doesn't offer.
+
+- 2026-12-28 `3f76bd511` **media: venus: venc: Keep the delay low at a constant bitrate**
+  For video calls and screen casting, as Qualcomm's driver does.
+
+- 2026-12-28 `f3bbeee59` **media: venus: vdec: Send MPEG-2's headers with the next picture**
+  Not seen, but expected from what HEVC did. To be tested on the tablet.
+
+- 2026-12-28 `7e3ae12f7` **media: venus: vdec: Add the MPEG-2 profile and level controls**
+  For Android's codec service, which now offers MPEG-2.
+
+- 2026-12-28 `53f76a586` **media: venus: vdec: Keep the list of referenced buffers over a flush**
+  A seek could put a buffer on it twice, or give the firmware one that it still reads.
+
+- 2026-12-28 `a994bcaf4` **media: venus: vdec: Give IRIS1's clients the decoder's compressed pictures**
+  Each picture is written once then, not twice, and the driver's own buffers go.
+
+- 2026-12-28 `82531e8ca` **media: venus: vdec: Keep the crop as the client picks another format**
+  For compressed pictures, and for 10-bit videos that an app takes with 8 bits.

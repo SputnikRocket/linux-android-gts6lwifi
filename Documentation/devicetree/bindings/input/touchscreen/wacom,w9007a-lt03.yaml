@@ -50,6 +50,11 @@ properties:
   reset-gpios:
     maxItems: 1
 
+  wakeup-source:
+    description:
+      With the display off, the controller watches for gestures of the pen on
+      the screen, which wake the system.
+
 required:
   - compatible
   - reg
@@ -67,6 +72,7 @@ allOf:
       properties:
         extcon: false
         pen-inserted-gpios: false
+        wakeup-source: false
 
 unevaluatedProperties: false
 
@@ -120,5 +126,7 @@ examples:
 
             touchscreen-x-mm = <226>;
             touchscreen-y-mm = <141>;
+
+            wakeup-source;
         };
     };

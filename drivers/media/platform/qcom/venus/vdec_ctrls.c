@@ -24,12 +24,14 @@ static int vdec_op_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_VP8_PROFILE:
 	case V4L2_CID_MPEG_VIDEO_VP9_PROFILE:
 	case V4L2_CID_MPEG_VIDEO_HEVC_PROFILE:
+	case V4L2_CID_MPEG_VIDEO_MPEG2_PROFILE:
 		ctr->profile = ctrl->val;
 		break;
 	case V4L2_CID_MPEG_VIDEO_H264_LEVEL:
 	case V4L2_CID_MPEG_VIDEO_MPEG4_LEVEL:
 	case V4L2_CID_MPEG_VIDEO_VP9_LEVEL:
 	case V4L2_CID_MPEG_VIDEO_HEVC_LEVEL:
+	case V4L2_CID_MPEG_VIDEO_MPEG2_LEVEL:
 		ctr->level = ctrl->val;
 		break;
 	case V4L2_CID_MPEG_VIDEO_HEVC_TIER:
@@ -66,6 +68,7 @@ static int vdec_op_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_VP8_PROFILE:
 	case V4L2_CID_MPEG_VIDEO_VP9_PROFILE:
 	case V4L2_CID_MPEG_VIDEO_HEVC_PROFILE:
+	case V4L2_CID_MPEG_VIDEO_MPEG2_PROFILE:
 		ret = venus_helper_get_profile_level(inst, &profile, &level, &tier);
 		if (!ret)
 			ctr->profile = profile;
@@ -75,6 +78,7 @@ static int vdec_op_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_MPEG4_LEVEL:
 	case V4L2_CID_MPEG_VIDEO_VP9_LEVEL:
 	case V4L2_CID_MPEG_VIDEO_HEVC_LEVEL:
+	case V4L2_CID_MPEG_VIDEO_MPEG2_LEVEL:
 		ret = venus_helper_get_profile_level(inst, &profile, &level, &tier);
 		if (!ret)
 			ctr->level = level;
@@ -111,7 +115,7 @@ int vdec_ctrl_init(struct venus_inst *inst)
 	struct v4l2_ctrl *ctrl;
 	int ret;
 
-	ret = v4l2_ctrl_handler_init(&inst->ctrl_handler, 15);
+	ret = v4l2_ctrl_handler_init(&inst->ctrl_handler, 20);
 	if (ret)
 		return ret;
 
@@ -146,7 +150,7 @@ int vdec_ctrl_init(struct venus_inst *inst)
 
 	ctrl = v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &vdec_ctrl_ops,
 				      V4L2_CID_MPEG_VIDEO_H264_LEVEL,
-				      V4L2_MPEG_VIDEO_H264_LEVEL_5_1,
+				      V4L2_MPEG_VIDEO_H264_LEVEL_5_2,
 				      0, V4L2_MPEG_VIDEO_H264_LEVEL_1_0);
 	if (ctrl)
 		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
@@ -192,6 +196,20 @@ int vdec_ctrl_init(struct venus_inst *inst)
 				      V4L2_CID_MPEG_VIDEO_HEVC_TIER,
 				      V4L2_MPEG_VIDEO_HEVC_TIER_HIGH,
 				      0, V4L2_MPEG_VIDEO_HEVC_TIER_MAIN);
+	if (ctrl)
+		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
+
+	ctrl = v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &vdec_ctrl_ops,
+				      V4L2_CID_MPEG_VIDEO_MPEG2_PROFILE,
+				      V4L2_MPEG_VIDEO_MPEG2_PROFILE_MAIN,
+				      0, V4L2_MPEG_VIDEO_MPEG2_PROFILE_SIMPLE);
+	if (ctrl)
+		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
+
+	ctrl = v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &vdec_ctrl_ops,
+				      V4L2_CID_MPEG_VIDEO_MPEG2_LEVEL,
+				      V4L2_MPEG_VIDEO_MPEG2_LEVEL_HIGH,
+				      0, V4L2_MPEG_VIDEO_MPEG2_LEVEL_LOW);
 	if (ctrl)
 		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
 

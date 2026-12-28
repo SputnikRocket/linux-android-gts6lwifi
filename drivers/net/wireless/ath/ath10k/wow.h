@@ -11,6 +11,10 @@ struct ath10k_wow {
 	/* mac80211 restarts the device as part of its resume */
 	bool resume_restart;
 	struct wiphy_wowlan_support wowlan_support;
+	/* runs a scheduled scan, protected by conf_mutex */
+	struct ath10k_vif *sched_scan_arvif;
+	/* the scheduled scan has found a network since it last completed */
+	bool nlo_matched;
 };
 
 #ifdef CONFIG_PM
@@ -20,6 +24,12 @@ int ath10k_wow_op_suspend(struct ieee80211_hw *hw,
 			  struct cfg80211_wowlan *wowlan);
 int ath10k_wow_op_resume(struct ieee80211_hw *hw);
 void ath10k_wow_op_set_wakeup(struct ieee80211_hw *hw, bool enabled);
+int ath10k_wow_op_sched_scan_start(struct ieee80211_hw *hw,
+				   struct ieee80211_vif *vif,
+				   struct cfg80211_sched_scan_request *req,
+				   struct ieee80211_scan_ies *ies);
+int ath10k_wow_op_sched_scan_stop(struct ieee80211_hw *hw,
+				  struct ieee80211_vif *vif);
 
 #else
 

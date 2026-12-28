@@ -3088,6 +3088,11 @@ struct ieee80211_txq {
  * @IEEE80211_HW_SUPPORTS_NDP_BLOCKACK: HW can transmit/receive S1G NDP
  *	BlockAck frames.
  *
+ * @IEEE80211_HW_SCHED_SCAN_IN_WOWLAN: The device goes on with a scheduled scan
+ *	while the system is suspended with WoWLAN, and wakes it up when it finds
+ *	a match. mac80211 then doesn't stop the scan on suspend, unless net detect
+ *	was configured, which needs the device's scan for itself.
+ *
  * @NUM_IEEE80211_HW_FLAGS: number of hardware flags, used for sizing arrays
  */
 enum ieee80211_hw_flags {
@@ -3149,6 +3154,7 @@ enum ieee80211_hw_flags {
 	IEEE80211_HW_HANDLES_QUIET_CSA,
 	IEEE80211_HW_STRICT,
 	IEEE80211_HW_SUPPORTS_NDP_BLOCKACK,
+	IEEE80211_HW_SCHED_SCAN_IN_WOWLAN,
 
 	/* keep last, obviously */
 	NUM_IEEE80211_HW_FLAGS

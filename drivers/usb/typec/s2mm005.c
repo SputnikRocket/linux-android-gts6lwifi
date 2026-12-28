@@ -15,9 +15,11 @@
  * As a sink, the port is a power supply, with the source's Rp current or the
  * Power Delivery contract. The chip asks for the source's first PDO, 5 V;
  * as Samsung's battery driver does, the driver then asks for the fixed PDO
- * up to 9 V that gives the most power, up to 15 W, if that is another.
+ * up to 9 V that gives the most power, up to 15 W, if that is another. The
+ * capabilities of both sides are in the USB Power Delivery class.
  *
- * The chip also tells when there is moisture in the connector.
+ * The chip also tells when there is moisture in the connector, and when an
+ * analog audio adapter is plugged in.
  *
  * The register interface is from Samsung's driver for the Galaxy Tab S6
  * (SM-T860), drivers/ccic/s2mm005*.c and ccic_alternate.c.
@@ -74,6 +76,8 @@
 #define S2MM005_LP_DRY			BIT(5)
 #define S2MM005_LP_CABLE_ONLY		BIT(8)
 #define S2MM005_LP_SBU_CHECKED		BIT(9)
+/* Both CC lines at Ra: an analog audio adapter */
+#define S2MM005_LP_AUDIO		BIT(11)
 /* Messages received: message header, VDM header, VDOs */
 #define S2MM005_REG_RX_DIS_ID		0x0520
 #define S2MM005_REG_RX_DIS_SVID		0x0540
@@ -205,6 +209,11 @@ struct s2mm005 {
 	struct typec_port *port;
 	struct typec_partner *partner;
 	struct usb_pd_identity partner_ident;
+	/* What the port takes as a sink, and what the partner offers as a source */
+	struct usb_power_delivery *pd;
+	struct usb_power_delivery_capabilities *sink_caps;
+	struct usb_power_delivery *partner_pd;
+	struct usb_power_delivery_capabilities *partner_caps;
 	struct usb_role_switch *role_sw;
 	struct typec_retimer *retimer;
 	struct typec_mux *mux;
@@ -226,6 +235,8 @@ struct s2mm005 {
 	/* As a sink, the cable: POWER_SUPPLY_HEALTH_x */
 	int health;
 	bool attached;
+	/* The partner is an analog audio adapter; not attached with it */
+	bool audio;
 	bool vbus_on;
 	/* A role swap since the attach: the roles are the chip's, from now */
 	bool swapped;
@@ -244,6 +255,13 @@ struct s2mm005 {
 	bool pdo_pending;
 	unsigned int pd_prev_mv;
 	unsigned int pd_prev_ma;
+	/*
+	 * The source's capabilities, as last read and as registered, and its
+	 * Power Delivery revision, as the class has it
+	 */
+	u32 src_pdos[PDO_MAX_OBJECTS];
+	u32 partner_pdos[PDO_MAX_OBJECTS];
+	u16 src_pd_rev;
 	/* A swap asked for, and the roles before it */
 	struct completion swap_done;
 	bool swap_pending;
@@ -252,6 +270,7 @@ struct s2mm005 {
 
 	/* DisplayPort */
 	bool dp_svid;		/* the partner has the DisplayPort SVID */
+	u32 dp_vdo;		/* the partner's DisplayPort capabilities, or 0 */
 	u8 dp_pins;		/* the partner's pin assignments, DP_PIN_ASSIGN_x bits */
 	int dp_pin;		/* the pin assignment chosen, or -1 */
 	bool dp_configured;
@@ -399,6 +418,89 @@ err:
 	dev_err(s->dev, "cannot set the sink capabilities: %d\n", ret);
 }
 
+/* The data objects of a capabilities message; returns how many */
+static unsigned int s2mm005_msg_pdos(const u32 msg[S2MM005_MSG_LEN / 4],
+				     u32 pdos[PDO_MAX_OBJECTS])
+{
+	unsigned int n = pd_header_cnt(msg[S2MM005_MSG_HEADER]);
+
+	BUILD_BUG_ON(S2MM005_MSG_LEN / 4 - S2MM005_MSG_OBJ != PDO_MAX_OBJECTS);
+
+	memset(pdos, 0, PDO_MAX_OBJECTS * sizeof(*pdos));
+	memcpy(pdos, &msg[S2MM005_MSG_OBJ], n * sizeof(*pdos));
+	return n;
+}
+
+/* The Power Delivery revision of a message's sender, as the class has it */
+static u16 s2mm005_msg_rev(const u32 msg[S2MM005_MSG_LEN / 4])
+{
+	return pd_header_rev(msg[S2MM005_MSG_HEADER]) >= PD_REV30 ? 0x300 : 0x200;
+}
+
+/* The capabilities, in the Power Delivery class; without them, no @pd either */
+static struct usb_power_delivery_capabilities *
+s2mm005_register_caps(struct usb_power_delivery *pd, enum typec_role role,
+		      const u32 pdos[PDO_MAX_OBJECTS])
+{
+	struct usb_power_delivery_capabilities_desc desc = { .role = role };
+	struct usb_power_delivery_capabilities *caps;
+
+	if (IS_ERR(pd))
+		return ERR_CAST(pd);
+
+	memcpy(desc.pdo, pdos, sizeof(desc.pdo));
+	caps = usb_power_delivery_register_capabilities(pd, &desc);
+	if (IS_ERR(caps))
+		usb_power_delivery_unregister(pd);
+	return caps;
+}
+
+/* The source's capabilities, for the partner, while they are of use */
+static void s2mm005_remove_partner_pd(struct s2mm005 *s)
+{
+	if (!s->partner_pd)
+		return;
+
+	typec_partner_set_usb_power_delivery(s->partner, NULL);
+	usb_power_delivery_unregister_capabilities(s->partner_caps);
+	usb_power_delivery_unregister(s->partner_pd);
+	s->partner_caps = NULL;
+	s->partner_pd = NULL;
+}
+
+static void s2mm005_update_partner_pd(struct s2mm005 *s)
+{
+	bool known = s->partner && s->pwr_role == TYPEC_SINK &&
+		     s->opmode == TYPEC_PWR_MODE_PD && s->src_pdos[0];
+	struct usb_power_delivery_desc desc = { .revision = s->src_pd_rev };
+	struct usb_power_delivery_capabilities *caps;
+	struct usb_power_delivery *pd;
+
+	if (known == !!s->partner_pd &&
+	    (!known || !memcmp(s->src_pdos, s->partner_pdos,
+			       sizeof(s->partner_pdos))))
+		return;
+
+	s2mm005_remove_partner_pd(s);
+	if (known) {
+		pd = typec_partner_usb_power_delivery_register(s->partner, &desc);
+		caps = s2mm005_register_caps(pd, TYPEC_SOURCE, s->src_pdos);
+		if (IS_ERR(caps)) {
+			dev_err(s->dev, "cannot register the source's capabilities: %pe\n",
+				caps);
+			return;
+		}
+		s->partner_pd = pd;
+		s->partner_caps = caps;
+		memcpy(s->partner_pdos, s->src_pdos, sizeof(s->partner_pdos));
+		typec_partner_set_usb_power_delivery(s->partner, pd);
+		typec_partner_set_pd_revision(s->partner, s->src_pd_rev);
+	}
+
+	/* Userspace reads them again on the uevent */
+	power_supply_changed(s->psy);
+}
+
 /* Has the chip do the DisplayPort alternate mode, and the power negotiation */
 static void s2mm005_start_alt_mode(struct s2mm005 *s)
 {
@@ -487,16 +589,28 @@ static void s2mm005_notify_hpd(struct s2mm005 *s, bool hpd)
 						connector_status_disconnected);
 }
 
+/* The displayport attributes changed: userspace reads them on the uevent */
+static void s2mm005_dp_changed(struct s2mm005 *s)
+{
+	kobject_uevent(&s->dev->kobj, KOBJ_CHANGE);
+}
+
 static void s2mm005_dp_reset(struct s2mm005 *s)
 {
+	bool changed = s->dp_vdo;
+
 	if (s->dp_configured && s->hpd)
 		s2mm005_notify_hpd(s, false);
 
 	s->dp_svid = false;
+	s->dp_vdo = 0;
 	s->dp_pins = 0;
 	s->dp_pin = -1;
 	s->dp_configured = false;
 	s->hpd = false;
+
+	if (changed)
+		s2mm005_dp_changed(s);
 }
 
 static int s2mm005_set_vbus(struct s2mm005 *s, bool on)
@@ -582,6 +696,7 @@ static void s2mm005_drop_contract(struct s2mm005 *s)
 {
 	WRITE_ONCE(s->pd_mv, 0);
 	WRITE_ONCE(s->pd_ma, 0);
+	memset(s->src_pdos, 0, sizeof(s->src_pdos));
 	s->renegotiating = false;
 	s->pdo_asked = false;
 	s->pdo_pending = false;
@@ -609,6 +724,7 @@ static unsigned int s2mm005_pdo_mw(u32 pdo)
 static void s2mm005_update_contract(struct s2mm005 *s)
 {
 	u32 req[S2MM005_MSG_LEN / 4], caps[S2MM005_MSG_LEN / 4];
+	const u32 *pdos = s->src_pdos;
 	unsigned int n, i, pos, best;
 	u32 rdo;
 	int ret;
@@ -623,14 +739,14 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 
 	rdo = req[S2MM005_MSG_OBJ];
 	pos = rdo_index(rdo);
-	n = min_t(unsigned int, pd_header_cnt(caps[S2MM005_MSG_HEADER]),
-		  ARRAY_SIZE(caps) - S2MM005_MSG_OBJ);
-	if (!pos || pos > n || pdo_type(caps[pos]) != PDO_TYPE_FIXED) {
+	n = s2mm005_msg_pdos(caps, s->src_pdos);
+	s->src_pd_rev = s2mm005_msg_rev(caps);
+	if (!pos || pos > n || pdo_type(pdos[pos - 1]) != PDO_TYPE_FIXED) {
 		dev_dbg(s->dev, "no fixed contract: request %#010x\n", rdo);
 		return;
 	}
 
-	WRITE_ONCE(s->pd_mv, pdo_fixed_voltage(caps[pos]));
+	WRITE_ONCE(s->pd_mv, pdo_fixed_voltage(pdos[pos - 1]));
 	WRITE_ONCE(s->pd_ma, rdo_op_current(rdo));
 	dev_dbg(s->dev, "contract: PDO %u of %u, %u mV, %u mA\n", pos, n,
 		s->pd_mv, s->pd_ma);
@@ -644,7 +760,7 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 
 	best = pos;
 	for (i = 1; i <= n; i++) {
-		if (s2mm005_pdo_mw(caps[i]) > s2mm005_pdo_mw(caps[best]))
+		if (s2mm005_pdo_mw(pdos[i - 1]) > s2mm005_pdo_mw(pdos[best - 1]))
 			best = i;
 	}
 	if (best == pos)
@@ -653,7 +769,7 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 	s->pdo_asked = true;
 	s->pd_prev_mv = s->pd_mv;
 	s->pd_prev_ma = s->pd_ma;
-	WRITE_ONCE(s->pd_mv, max(s->pd_mv, pdo_fixed_voltage(caps[best])));
+	WRITE_ONCE(s->pd_mv, max(s->pd_mv, pdo_fixed_voltage(pdos[best - 1])));
 	WRITE_ONCE(s->pd_ma, min(s->pd_ma, S2MM005_SINK_CHANGE_MA));
 	power_supply_changed(s->psy);
 
@@ -671,7 +787,8 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 
 	s->pdo_pending = true;
 	dev_info(s->dev, "asking for %u mV, %u mA\n",
-		 pdo_fixed_voltage(caps[best]), pdo_max_current(caps[best]));
+		 pdo_fixed_voltage(pdos[best - 1]),
+		 pdo_max_current(pdos[best - 1]));
 }
 
 /*
@@ -760,6 +877,7 @@ static void s2mm005_attach(struct s2mm005 *s, enum typec_role pwr_role)
 		dev_err(s->dev, "cannot register the partner: %pe\n", partner);
 	else
 		s->partner = partner;
+	s2mm005_update_partner_pd(s);
 }
 
 static void s2mm005_detach(struct s2mm005 *s)
@@ -770,6 +888,7 @@ static void s2mm005_detach(struct s2mm005 *s)
 
 	s2mm005_dp_reset(s);
 
+	s2mm005_remove_partner_pd(s);
 	if (s->partner) {
 		typec_unregister_partner(s->partner);
 		s->partner = NULL;
@@ -806,6 +925,39 @@ static void s2mm005_detach(struct s2mm005 *s)
 		s->swap_pending = false;
 		complete(&s->swap_done);
 	}
+}
+
+/*
+ * An analog audio adapter. The tablet has no switch to put its headphones on
+ * the connector's data lines, so there is only a partner to tell the user of:
+ * the port keeps its roles and its lines, and gives no VBUS.
+ */
+static void s2mm005_update_audio(struct s2mm005 *s, bool audio)
+{
+	struct typec_partner_desc desc = {
+		.accessory = TYPEC_ACCESSORY_AUDIO,
+	};
+	struct typec_partner *partner;
+
+	if (audio == s->audio)
+		return;
+
+	if (audio) {
+		partner = typec_register_partner(s->port, &desc);
+		if (IS_ERR(partner)) {
+			dev_err(s->dev, "cannot register the audio adapter: %pe\n",
+				partner);
+			return;
+		}
+		s->partner = partner;
+	} else {
+		typec_unregister_partner(s->partner);
+		s->partner = NULL;
+	}
+
+	s->audio = audio;
+	dev_dbg(s->dev, "analog audio adapter %s\n",
+		audio ? "attached" : "detached");
 }
 
 static bool s2mm005_is_source_state(u8 pd_state)
@@ -920,6 +1072,7 @@ static void s2mm005_update_port(struct s2mm005 *s, u32 msg_irq)
 
 	if (s->pwr_role == TYPEC_SINK)
 		s2mm005_update_sink(s, pd_state, msg_irq);
+	s2mm005_update_partner_pd(s);
 
 	/* A swap asked for is done once a role changed, or the partner refused */
 	if (s->swap_pending && (s->pwr_role != s->swap_pwr_role ||
@@ -933,6 +1086,7 @@ static void s2mm005_update_port(struct s2mm005 *s, u32 msg_irq)
 static void s2mm005_discover_identity(struct s2mm005 *s)
 {
 	u32 msg[S2MM005_MSG_LEN / 4];
+	unsigned int i, n;
 
 	if (s2mm005_read_msg(s, S2MM005_REG_RX_DIS_ID, msg))
 		return;
@@ -940,8 +1094,15 @@ static void s2mm005_discover_identity(struct s2mm005 *s)
 	s->partner_ident.id_header = msg[S2MM005_MSG_VDO];
 	s->partner_ident.cert_stat = msg[S2MM005_MSG_VDO + 1];
 	s->partner_ident.product = msg[S2MM005_MSG_VDO + 2];
-	if (s->partner)
+	/* The product type's VDOs, as many as there are */
+	n = S2MM005_MSG_VDM_HEADER + pd_header_cnt(msg[S2MM005_MSG_HEADER]);
+	for (i = 0; i < ARRAY_SIZE(s->partner_ident.vdo); i++)
+		s->partner_ident.vdo[i] = S2MM005_MSG_VDO + 3 + i < n ?
+					  msg[S2MM005_MSG_VDO + 3 + i] : 0;
+	if (s->partner) {
+		typec_partner_set_pd_revision(s->partner, s2mm005_msg_rev(msg));
 		typec_partner_set_identity(s->partner);
+	}
 
 	dev_dbg(s->dev, "partner %04x:%04x\n",
 		PD_IDH_VID(s->partner_ident.id_header),
@@ -951,7 +1112,7 @@ static void s2mm005_discover_identity(struct s2mm005 *s)
 static void s2mm005_discover_svids(struct s2mm005 *s)
 {
 	u32 msg[S2MM005_MSG_LEN / 4];
-	unsigned int i, n;
+	unsigned int i, n, svids = 0;
 
 	if (s2mm005_read_msg(s, S2MM005_REG_RX_DIS_SVID, msg))
 		return;
@@ -965,9 +1126,14 @@ static void s2mm005_discover_svids(struct s2mm005 *s)
 		if (msg[i] >> 16 == USB_TYPEC_DP_SID ||
 		    (msg[i] & 0xffff) == USB_TYPEC_DP_SID)
 			s->dp_svid = true;
+		/* A 0 ends them */
+		svids += !!(msg[i] >> 16) + !!(msg[i] & 0xffff);
 		dev_dbg(s->dev, "partner SVIDs %04x %04x\n", msg[i] >> 16,
 			msg[i] & 0xffff);
 	}
+
+	if (s->partner)
+		typec_partner_set_num_altmodes(s->partner, svids);
 }
 
 static void s2mm005_discover_modes(struct s2mm005 *s)
@@ -982,10 +1148,12 @@ static void s2mm005_discover_modes(struct s2mm005 *s)
 	if (PD_VDO_VID(msg[S2MM005_MSG_VDM_HEADER]) == USB_TYPEC_DP_SID &&
 	    pd_header_cnt(msg[S2MM005_MSG_HEADER]) > 1) {
 		vdo = msg[S2MM005_MSG_VDO];
+		s->dp_vdo = vdo;
 		if (DP_CAP_CAPABILITY(vdo) & DP_CAP_UFP_D)
 			s->dp_pins = DP_CAP_PIN_ASSIGN_UFP_D(vdo);
 		dev_dbg(s->dev, "DisplayPort capabilities %#010x: pins %#04x\n",
 			vdo, s->dp_pins);
+		s2mm005_dp_changed(s);
 	}
 
 	/* As stock: the chip waits for this before it enters the mode */
@@ -1034,6 +1202,7 @@ static int s2mm005_pick_pin(u8 pins, bool multi_function)
 static void s2mm005_dp_status(struct s2mm005 *s, u16 reg)
 {
 	u32 msg[S2MM005_MSG_LEN / 4];
+	bool changed;
 	u32 status;
 	int pin, ret;
 
@@ -1044,8 +1213,10 @@ static void s2mm005_dp_status(struct s2mm005 *s, u16 reg)
 	dev_dbg(s->dev, "DisplayPort status %#010x\n", status);
 
 	if (!DP_STATUS_CONNECTION(status)) {
-		if (s->dp_configured && s->hpd)
+		if (s->dp_configured && s->hpd) {
 			s2mm005_notify_hpd(s, false);
+			s2mm005_dp_changed(s);
+		}
 		return;
 	}
 
@@ -1073,8 +1244,11 @@ static void s2mm005_dp_status(struct s2mm005 *s, u16 reg)
 
 	/* The hot plug, once the lines are DisplayPort's */
 	if (s->dp_configured) {
-		if (status & DP_STATUS_IRQ_HPD || !!(status & DP_STATUS_HPD_STATE) != s->hpd)
+		changed = !!(status & DP_STATUS_HPD_STATE) != s->hpd;
+		if (status & DP_STATUS_IRQ_HPD || changed)
 			s2mm005_notify_hpd(s, status & DP_STATUS_HPD_STATE);
+		if (changed)
+			s2mm005_dp_changed(s);
 	} else {
 		s->hpd = status & DP_STATUS_HPD_STATE;
 	}
@@ -1095,6 +1269,7 @@ static void s2mm005_dp_configure(struct s2mm005 *s)
 
 	if (hpd)
 		s2mm005_notify_hpd(s, true);
+	s2mm005_dp_changed(s);
 }
 
 static void s2mm005_exit_mode(struct s2mm005 *s)
@@ -1214,6 +1389,7 @@ static void s2mm005_update(struct s2mm005 *s)
 	s2mm005_update_moisture(s, lp_state);
 	s2mm005_update_health(s, lp_state);
 	if (s->wet) {
+		s2mm005_update_audio(s, false);
 		if (s->attached && pd_state == S2MM005_PD_DETACHED)
 			s2mm005_detach(s);
 		s2mm005_clear_irq(s);
@@ -1244,6 +1420,12 @@ static void s2mm005_update(struct s2mm005 *s)
 			s2mm005_set_lpm(s, S2MM005_LPM_AUTO);
 		s2mm005_start_alt_mode(s);
 	}
+
+	s2mm005_update_audio(s, !s->attached &&
+			     pd_state == S2MM005_PD_SRC_WAIT_NEW_CAP &&
+			     (lp_state & (S2MM005_LP_AUDIO |
+					  S2MM005_LP_CABLE_ONLY)) ==
+			     S2MM005_LP_AUDIO);
 
 	/* A cable with nothing at its other end: the chip can sleep, as stock */
 	if (pd_state == S2MM005_PD_SRC_WAIT_NEW_CAP &&
@@ -1513,7 +1695,75 @@ static struct attribute *s2mm005_attrs[] = {
 	&dev_attr_usb_data_enabled.attr,
 	NULL
 };
-ATTRIBUTE_GROUPS(s2mm005);
+
+static const struct attribute_group s2mm005_group = {
+	.attrs = s2mm005_attrs,
+};
+
+/*
+ * The DisplayPort alternate mode, with the typec_displayport driver's
+ * attributes. That driver itself would send the mode's messages, which this
+ * chip does.
+ */
+static ssize_t vdo_show(struct device *dev, struct device_attribute *attr,
+			char *buf)
+{
+	struct s2mm005 *s = dev_get_drvdata(dev);
+
+	guard(mutex)(&s->lock);
+	return sysfs_emit(buf, "0x%08x\n", s->dp_vdo);
+}
+static DEVICE_ATTR_RO(vdo);
+
+static ssize_t pin_assignment_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	struct s2mm005 *s = dev_get_drvdata(dev);
+	const char *sep = "";
+	ssize_t len = 0;
+	int i;
+
+	guard(mutex)(&s->lock);
+	for (i = DP_PIN_ASSIGN_A; i <= DP_PIN_ASSIGN_F; i++) {
+		if (!(s->dp_pins & BIT(i)))
+			continue;
+		len += sysfs_emit_at(buf, len,
+				     s->dp_configured && i == s->dp_pin ?
+				     "%s[%c]" : "%s%c", sep, 'A' + i);
+		sep = " ";
+	}
+
+	return len + sysfs_emit_at(buf, len, "\n");
+}
+static DEVICE_ATTR_RO(pin_assignment);
+
+static ssize_t hpd_show(struct device *dev, struct device_attribute *attr,
+			char *buf)
+{
+	struct s2mm005 *s = dev_get_drvdata(dev);
+
+	guard(mutex)(&s->lock);
+	return sysfs_emit(buf, "%d\n", s->dp_configured && s->hpd);
+}
+static DEVICE_ATTR_RO(hpd);
+
+static struct attribute *s2mm005_dp_attrs[] = {
+	&dev_attr_vdo.attr,
+	&dev_attr_pin_assignment.attr,
+	&dev_attr_hpd.attr,
+	NULL
+};
+
+static const struct attribute_group s2mm005_dp_group = {
+	.name = "displayport",
+	.attrs = s2mm005_dp_attrs,
+};
+
+static const struct attribute_group *s2mm005_groups[] = {
+	&s2mm005_group,
+	&s2mm005_dp_group,
+	NULL
+};
 
 static const struct power_supply_desc s2mm005_psy_desc = {
 	.name = "s2mm005-typec",
@@ -1550,6 +1800,46 @@ static void s2mm005_unregister_port(void *data)
 	typec_unregister_port(data);
 }
 
+static void s2mm005_remove_sink_pd(void *data)
+{
+	struct s2mm005 *s = data;
+
+	typec_port_set_usb_power_delivery(s->port, NULL);
+	usb_power_delivery_unregister_capabilities(s->sink_caps);
+	usb_power_delivery_unregister(s->pd);
+}
+
+/* The sink capabilities, as the chip has them now, in the class */
+static int s2mm005_add_sink_pd(struct s2mm005 *s)
+{
+	struct usb_power_delivery_desc desc = { .revision = 0x300 };
+	u32 msg[S2MM005_MSG_LEN / 4], pdos[PDO_MAX_OBJECTS];
+	struct usb_power_delivery_capabilities *caps;
+	struct usb_power_delivery *pd;
+	int ret;
+
+	ret = s2mm005_read_msg(s, S2MM005_REG_TX_SINK_CAPS, msg);
+	if (ret)
+		return ret;
+	if (!s2mm005_msg_pdos(msg, pdos))
+		return -ENODATA;
+
+	pd = usb_power_delivery_register(s->dev, &desc);
+	caps = s2mm005_register_caps(pd, TYPEC_SINK, pdos);
+	if (IS_ERR(caps))
+		return PTR_ERR(caps);
+	s->pd = pd;
+	s->sink_caps = caps;
+
+	ret = typec_port_set_usb_power_delivery(s->port, pd);
+	if (ret) {
+		s2mm005_remove_sink_pd(s);
+		return ret;
+	}
+
+	return devm_add_action_or_reset(s->dev, s2mm005_remove_sink_pd, s);
+}
+
 /* Back to the boot state: the port as on a detach, with VBUS off */
 static void s2mm005_stop(void *data)
 {
@@ -1558,6 +1848,7 @@ static void s2mm005_stop(void *data)
 	disable_irq(s->client->irq);
 
 	guard(mutex)(&s->lock);
+	s2mm005_update_audio(s, false);
 	if (s->attached)
 		s2mm005_detach(s);
 }
@@ -1707,6 +1998,9 @@ static int s2mm005_probe(struct i2c_client *client)
 
 	/* Once nothing can defer the probe any more */
 	s2mm005_set_sink_caps(s);
+	ret = s2mm005_add_sink_pd(s);
+	if (ret)
+		dev_warn(dev, "cannot show the sink capabilities: %d\n", ret);
 
 	/* As stock: low power mode while detached, and the alternate mode */
 	s2mm005_set_lpm(s, S2MM005_LPM_AUTO);

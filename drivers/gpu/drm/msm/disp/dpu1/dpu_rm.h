@@ -45,6 +45,7 @@ struct dpu_rm_sspp_requirements {
 	bool yuv;
 	bool scale;
 	bool rot90;
+	enum dpu_sspp_color_block color;
 };
 
 /**
@@ -88,6 +89,8 @@ struct dpu_hw_sspp *dpu_rm_reserve_sspp(struct dpu_rm *rm,
 bool dpu_rm_has_spare_sspp(struct dpu_rm *rm,
 			   struct dpu_global_state *global_state,
 			   struct drm_crtc *crtc);
+
+void dpu_rm_reset_sspp_color(struct dpu_rm *rm);
 
 void dpu_rm_release_all_sspp(struct dpu_global_state *global_state,
 			     struct drm_crtc *crtc);

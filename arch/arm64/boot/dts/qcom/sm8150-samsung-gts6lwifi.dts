@@ -657,6 +657,61 @@
 				sound-dai = <&mdss_dp>;
 			};
 		};
+
+		/*
+		 * What the codec's own DSP hears while it listens for a
+		 * hotword, read from it over SPI. Here and below, new links
+		 * come last, to leave the numbers of the PCMs above as they
+		 * are.
+		 */
+		hotword-dai-link {
+			link-name = "Hotword";
+
+			cpu {
+				sound-dai = <&audio_codec 6>;
+			};
+
+			codec {
+				sound-dai = <&audio_codec 7>;
+			};
+		};
+
+		/*
+		 * USB headphones, which the ADSP plays on through the USB
+		 * controller by itself, while the CPU sleeps
+		 */
+		usb-dai-link {
+			link-name = "USB Playback";
+
+			cpu {
+				sound-dai = <&q6afedai USB_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&q6usbdai USB_RX>;
+			};
+		};
+
+		mm7-dai-link {
+			link-name = "MultiMedia7";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA7>;
+			};
+		};
+
+		/* An app's own multichannel or high-resolution sound, to a display */
+		mm8-dai-link {
+			link-name = "MultiMedia8";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA8>;
+			};
+		};
 	};
 
 	/*
@@ -1392,6 +1447,10 @@
 		compatible = "siliconmitus,sm5705-charger";
 		reg = <0x49>;
 
+		interrupts-extended = <&tlmm 41 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&charger_int_n>;
+		pinctrl-names = "default";
+
 		/* The battery's thermistor, as the fuel gauge's */
 		io-channels = <&pm8150l_adc ADC5_AMUX_THM1_100K_PU>;
 		io-channel-names = "temp";
@@ -1402,6 +1461,10 @@
 
 		monitored-battery = <&battery>;
 		siliconmitus,fuel-gauge = <&fuel_gauge>;
+
+		/* A charging dock, on the pogo pins */
+		charging_dock: dock {
+		};
 
 		/* USB OTG: the charger's boost powers the port */
 		otg_vbus: usb-otg-vbus {
@@ -1518,8 +1581,8 @@
 		io-channels = <&pm8150l_adc ADC5_AMUX_THM1_100K_PU>;
 		io-channel-names = "temp";
 
-		/* The USB port, which the charger charges from */
-		power-supplies = <&muic>;
+		/* The USB port and the dock, which the charger charges from */
+		power-supplies = <&muic>, <&charging_dock>;
 
 		monitored-battery = <&battery>;
 
@@ -1572,6 +1635,9 @@
 		 */
 		touchscreen-x-mm = <226>;
 		touchscreen-y-mm = <141>;
+
+		/* The pen's gestures on the dark screen, as stock's */
+		wakeup-source;
 	};
 };
 
@@ -1901,6 +1967,14 @@
 	dai@5 {
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA6>;
 	};
+
+	dai@6 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA7>;
+	};
+
+	dai@7 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA8>;
+	};
 };
 
 &qupv3_id_0 {
@@ -1976,6 +2050,8 @@
 	 * The audio codec, a CS48L33, as on stock: its interrupt on GPIO 12,
 	 * its reset on PM8150L's GPIO 2, and its microphone supply and bias
 	 * at stock's 2.0 V and 1.8 V. Both microphones are differential.
+	 * Its MCLK1 is the PMIC's 32 kHz clock, which keeps running while the
+	 * tablet sleeps, so that its DSP can listen for a hotword then.
 	 */
 	audio_codec: codec@0 {
 		compatible = "cirrus,cs48l33";
@@ -1983,7 +2059,11 @@
 		spi-max-frequency = <25000000>;
 
 		interrupts-extended = <&tlmm 12 IRQ_TYPE_LEVEL_LOW>;
+		wakeup-source;
 		reset-gpios = <&pm8150l_gpios 2 GPIO_ACTIVE_LOW>;
+
+		clocks = <&sleep_clk>;
+		clock-names = "mclk1";
 
 		vdd-a-supply = <&vreg_s4a_1p8>;
 		vdd-io-supply = <&vreg_s4a_1p8>;
@@ -2127,6 +2207,13 @@
 
 	cam_vio_en: cam-vio-en-state {
 		pins = "gpio54";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	charger_int_n: charger-int-n-state {
+		pins = "gpio41";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;

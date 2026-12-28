@@ -20,6 +20,18 @@ puts it in its charger mode while the port has a charger, and reports palms as
 such, for Android to cancel. The controller decides what a palm is; if it
 takes a finger for one, that touch is lost.
 
+Attributes for what the controller can do besides
+(Documentation/ABI/testing/sysfs-driver-input-fts1ba90a), all to be tested on
+the tablet:
+
+- `glove_mode`: touches through a glove. Samsung's driver has the command, but
+  the tablet never offered it: its firmware may ignore it.
+- `external_display`: against the noise of a monitor, as stock.
+- `single_tap`: a tap with the panel off, as `MSC_GESTURE`. `double_tap` is the
+  one that wakes, on by default. With both off, the controller is off.
+
+Touches have the time of their interrupt, not of when they were read.
+
 See also: the AOSP tree's bringup-notes/touchscreen.md, for the other tree's side, where it has one.
 
 ## Changelog
@@ -188,3 +200,18 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-27 `a5a860cf1` **Input: fts1ba90a: Report palms as such**
   A hand resting on the screen, as while writing with the S Pen, came through
   as touches.
+
+- 2026-12-28 `d239c159a` **Input: fts1ba90a: Time events by their interrupt**
+  Android predicts and smooths movements by these times.
+
+- 2026-12-28 `9994a30b1` **Input: fts1ba90a: Clear the game mode after the low power mode, too**
+  It stayed on when a game ended with the screen off.
+
+- 2026-12-28 `e10927d7e` **Input: fts1ba90a: Tell the controller about an external display**
+  As stock's software does, against the noise.
+
+- 2026-12-28 `9a3650ffd` **Input: fts1ba90a: Add a glove mode**
+  Off by default.
+
+- 2026-12-28 `ba6c75938` **Input: fts1ba90a: Report single taps with the panel off, if asked to**
+  For Android's "Tap to check tablet".

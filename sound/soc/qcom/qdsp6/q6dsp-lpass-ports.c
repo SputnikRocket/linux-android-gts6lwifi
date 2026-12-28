@@ -82,14 +82,18 @@
 #define Q6AFE_DP_RX_DAI(did) {						\
 		.playback = {						\
 			.stream_name = #did" Playback",			\
-			.rates = SNDRV_PCM_RATE_48000 |			\
+			.rates = SNDRV_PCM_RATE_32000 |			\
+				SNDRV_PCM_RATE_44100 |			\
+				SNDRV_PCM_RATE_48000 |			\
+				SNDRV_PCM_RATE_88200 |			\
 				SNDRV_PCM_RATE_96000 |			\
+				SNDRV_PCM_RATE_176400 |			\
 				SNDRV_PCM_RATE_192000,			\
 			.formats = SNDRV_PCM_FMTBIT_S16_LE |		\
 				   SNDRV_PCM_FMTBIT_S24_LE,		\
 			.channels_min = 2,				\
 			.channels_max = 8,				\
-			.rate_min = 48000,				\
+			.rate_min = 32000,				\
 			.rate_max = 192000,				\
 		},							\
 		.name = #did,						\
@@ -509,13 +513,14 @@ static struct snd_soc_dai_driver q6dsp_audio_fe_dais[] = {
 	}, {
 		.capture = {
 			.stream_name = "Quinary MI2S Capture",
-			.rates = SNDRV_PCM_RATE_48000 | SNDRV_PCM_RATE_8000 |
-				 SNDRV_PCM_RATE_16000,
-			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+			.rates = SNDRV_PCM_RATE_96000 | SNDRV_PCM_RATE_48000 |
+				 SNDRV_PCM_RATE_16000 | SNDRV_PCM_RATE_8000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE |
+				   SNDRV_PCM_FMTBIT_S24_LE,
 			.channels_min = 1,
 			.channels_max = 8,
 			.rate_min =     8000,
-			.rate_max =     48000,
+			.rate_max =     96000,
 		},
 		.id = QUINARY_MI2S_TX,
 		.name = "QUIN_MI2S_TX",

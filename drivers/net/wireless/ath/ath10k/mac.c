@@ -572,8 +572,8 @@ static int ath10k_mac_vif_update_wep_key(struct ath10k_vif *arvif,
 /* General utilities */
 /*********************/
 
-static inline enum wmi_phy_mode
-chan_to_phymode(const struct cfg80211_chan_def *chandef)
+enum wmi_phy_mode
+ath10k_mac_chandef_to_phymode(const struct cfg80211_chan_def *chandef)
 {
 	enum wmi_phy_mode phymode = MODE_UNKNOWN;
 
@@ -1078,7 +1078,7 @@ static int ath10k_monitor_vdev_start(struct ath10k *ar, int vdev_id)
 	/* TODO setup this dynamically, what in case we
 	 * don't have any vifs?
 	 */
-	arg.channel.mode = chan_to_phymode(chandef);
+	arg.channel.mode = ath10k_mac_chandef_to_phymode(chandef);
 	arg.channel.chan_radar =
 			!!(channel->flags & IEEE80211_CHAN_RADAR);
 
@@ -1526,7 +1526,7 @@ static int ath10k_vdev_start_restart(struct ath10k_vif *arvif,
 	arg.channel.freq = chandef->chan->center_freq;
 	arg.channel.band_center_freq1 = chandef->center_freq1;
 	arg.channel.band_center_freq2 = chandef->center_freq2;
-	arg.channel.mode = chan_to_phymode(chandef);
+	arg.channel.mode = ath10k_mac_chandef_to_phymode(chandef);
 
 	arg.channel.min_power = 0;
 	arg.channel.max_power = chandef->chan->max_power * 2;
@@ -4881,6 +4881,7 @@ void ath10k_halt(struct ath10k *ar)
 
 	ar->monitor_started = false;
 	ar->tx_paused = 0;
+	ar->wow.sched_scan_arvif = NULL;
 
 	ath10k_scan_finish(ar);
 	ath10k_peer_cleanup_all(ar);
@@ -5437,6 +5438,15 @@ static int ath10k_start(struct ieee80211_hw *hw)
 		}
 	}
 
+	if (ar->hw_params.radio_link_stats) {
+		ret = ath10k_wmi_tlv_start_link_stats(ar);
+		if (ret) {
+			ath10k_warn(ar, "failed to start link statistics: %d\n",
+				    ret);
+			goto err_core_stop;
+		}
+	}
+
 	ar->num_started_vdevs = 0;
 	ath10k_regd_update(ar);
 
@@ -5513,6 +5523,7 @@ static void ath10k_stop(struct ieee80211_hw *hw, bool suspend)
 	cancel_delayed_work_sync(&ar->scan.timeout);
 	cancel_work_sync(&ar->recovery_check_work);
 	cancel_work_sync(&ar->restart_work);
+	ath10k_ftm_stop(ar);
 
 	/* A recovery that was under way ends here, unfinished. */
 	atomic_set(&ar->pending_recovery, 0);
@@ -5925,6 +5936,8 @@ static int ath10k_add_interface(struct ieee80211_hw *hw,
 				    arvif->vdev_id, ret);
 			goto err_peer_delete;
 		}
+
+		ath10k_apf_vdev_init(arvif);
 	}
 
 	ret = ath10k_mac_set_txbf_conf(arvif);
@@ -6891,7 +6904,7 @@ static void ath10k_sta_rc_update_wk(struct work_struct *wk)
 	if (changed & IEEE80211_RC_BW_CHANGED) {
 		enum wmi_phy_mode mode;
 
-		mode = chan_to_phymode(&def);
+		mode = ath10k_mac_chandef_to_phymode(&def);
 		ath10k_dbg(ar, ATH10K_DBG_STA, "mac update sta %pM peer bw %d phymode %d\n",
 			   sta->addr, bw, mode);
 
@@ -8350,15 +8363,51 @@ ath10k_mac_update_bss_chan_survey(struct ath10k *ar,
 	}
 }
 
+/* Ask the firmware what the radio has spent its time on */
+static void ath10k_mac_update_radio_stats(struct ath10k *ar)
+{
+	int ret;
+
+	lockdep_assert_held(&ar->conf_mutex);
+
+	spin_lock_bh(&ar->data_lock);
+	ar->radio_stats.radio.filled = 0;
+	ar->radio_stats.channel.filled = 0;
+	spin_unlock_bh(&ar->data_lock);
+
+	if (!ar->hw_params.radio_link_stats || ar->state != ATH10K_STATE_ON)
+		return;
+
+	reinit_completion(&ar->radio_stats.done);
+
+	ret = ath10k_wmi_tlv_request_radio_stats(ar);
+	if (ret) {
+		ath10k_warn(ar, "failed to request radio statistics: %d\n",
+			    ret);
+		return;
+	}
+
+	if (!wait_for_completion_timeout(&ar->radio_stats.done, HZ)) {
+		ath10k_warn(ar, "radio statistics timed out, not asking again\n");
+		ar->hw_params.radio_link_stats = false;
+	}
+}
+
+/* The channels, then a record without one for the radio as a whole */
 static int ath10k_get_survey(struct ieee80211_hw *hw, int idx,
 			     struct survey_info *survey)
 {
 	struct ath10k *ar = hw->priv;
 	struct ieee80211_supported_band *sband;
 	struct survey_info *ar_survey = &ar->survey[idx];
+	u32 noise_filled;
 	int ret = 0;
+	s8 noise;
 
 	mutex_lock(&ar->conf_mutex);
+
+	if (idx == 0)
+		ath10k_mac_update_radio_stats(ar);
 
 	sband = hw->wiphy->bands[NL80211_BAND_2GHZ];
 	if (sband && idx >= sband->n_channels) {
@@ -8369,8 +8418,18 @@ static int ath10k_get_survey(struct ieee80211_hw *hw, int idx,
 	if (!sband)
 		sband = hw->wiphy->bands[NL80211_BAND_5GHZ];
 
-	if (!sband || idx >= sband->n_channels) {
-		ret = -ENOENT;
+	if (sband && idx >= sband->n_channels) {
+		idx -= sband->n_channels;
+		sband = NULL;
+	}
+
+	if (!sband) {
+		spin_lock_bh(&ar->data_lock);
+		if (idx == 0 && ar->radio_stats.radio.filled)
+			*survey = ar->radio_stats.radio;
+		else
+			ret = -ENOENT;
+		spin_unlock_bh(&ar->data_lock);
 		goto exit;
 	}
 
@@ -8378,6 +8437,16 @@ static int ath10k_get_survey(struct ieee80211_hw *hw, int idx,
 
 	spin_lock_bh(&ar->data_lock);
 	memcpy(survey, ar_survey, sizeof(*survey));
+
+	/* The times of the last scan say little about the channel in use */
+	if (ar->radio_stats.channel.filled &&
+	    ar->radio_stats.channel.channel == &sband->channels[idx]) {
+		noise = survey->noise;
+		noise_filled = survey->filled & SURVEY_INFO_NOISE_DBM;
+		*survey = ar->radio_stats.channel;
+		survey->noise = noise;
+		survey->filled |= noise_filled;
+	}
 	spin_unlock_bh(&ar->data_lock);
 
 	survey->channel = &sband->channels[idx];
@@ -9736,6 +9805,8 @@ static const struct ieee80211_ops ath10k_ops = {
 	.sta_statistics			= ath10k_sta_statistics,
 	.set_tid_config			= ath10k_mac_op_set_tid_config,
 	.reset_tid_config		= ath10k_mac_op_reset_tid_config,
+	.start_pmsr			= ath10k_ftm_op_start_pmsr,
+	.abort_pmsr			= ath10k_ftm_op_abort_pmsr,
 
 	CFG80211_TESTMODE_CMD(ath10k_tm_cmd)
 
@@ -9743,6 +9814,8 @@ static const struct ieee80211_ops ath10k_ops = {
 	.suspend			= ath10k_wow_op_suspend,
 	.resume				= ath10k_wow_op_resume,
 	.set_wakeup			= ath10k_wow_op_set_wakeup,
+	.sched_scan_start		= ath10k_wow_op_sched_scan_start,
+	.sched_scan_stop		= ath10k_wow_op_sched_scan_stop,
 #endif
 #ifdef CONFIG_MAC80211_DEBUGFS
 	.sta_add_debugfs		= ath10k_sta_add_debugfs,
@@ -10340,6 +10413,14 @@ int ath10k_mac_register(struct ath10k *ar)
 		ar->hw->wiphy->max_sched_scan_plan_iterations =
 			WMI_PNO_MAX_SCHED_SCAN_PLAN_ITRNS;
 		ar->hw->wiphy->features |= NL80211_FEATURE_ND_RANDOM_MAC_ADDR;
+
+		/* scheduled scans are part of the WoWLAN code */
+		if (IS_ENABLED(CONFIG_PM)) {
+			ar->hw->wiphy->max_sched_scan_reqs = 1;
+			ar->hw->wiphy->features |=
+				NL80211_FEATURE_SCHED_SCAN_RANDOM_MAC_ADDR;
+			ieee80211_hw_set(ar->hw, SCHED_SCAN_IN_WOWLAN);
+		}
 	}
 
 	ar->hw->vif_data_size = sizeof(struct ath10k_vif);
@@ -10386,6 +10467,11 @@ int ath10k_mac_register(struct ath10k *ar)
 				   NL80211_FEATURE_AP_SCAN;
 
 	ar->hw->wiphy->max_ap_assoc_sta = ar->max_num_stations;
+
+	ath10k_apf_register(ar);
+
+	if (ar->ftm.capa.ftm.supported)
+		ar->hw->wiphy->pmsr_capa = &ar->ftm.capa;
 
 	ret = ath10k_wow_init(ar);
 	if (ret) {

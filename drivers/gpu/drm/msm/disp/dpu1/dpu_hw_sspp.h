@@ -176,6 +176,50 @@ struct dpu_sw_pipe {
 	enum dpu_sspp_multirect_mode multirect_mode;
 };
 
+#define DPU_SSPP_LUT_SIZE		256
+#define DPU_SSPP_GAMUT_LUT_SIZE		17
+
+/**
+ * enum dpu_sspp_color_block - blocks that convert the colors of an SSPP
+ * @DPU_SSPP_COLOR_NONE:  no color conversion, other than from YUV
+ * @DPU_SSPP_COLOR_GAMUT: a 1D LUT, then a 3D LUT
+ * @DPU_SSPP_COLOR_DGM:   a 1D LUT, then a matrix, then a 1D LUT
+ */
+enum dpu_sspp_color_block {
+	DPU_SSPP_COLOR_NONE,
+	DPU_SSPP_COLOR_GAMUT,
+	DPU_SSPP_COLOR_DGM,
+};
+
+/**
+ * struct dpu_sspp_lut - LUT of a color block
+ * @entries: contents, NULL to bypass the LUT
+ * @seq:     identifies the contents, to load them only once
+ */
+struct dpu_sspp_lut {
+	const struct drm_color_lut32 *entries;
+	u64 seq;
+};
+
+/**
+ * struct dpu_sspp_color_cfg - configuration of a color block
+ * @block:     block that the configuration is for
+ * @unpremult: undo the premultiplication by alpha ahead of the block
+ * @csc:       matrix, NULL to bypass it. That of a VIG SSPP is ahead of the
+ *             gamut block and converts from YUV.
+ * @lut:       first 1D LUT
+ * @gamut_lut: 3D LUT, with red as the fastest index
+ * @post_lut:  1D LUT behind the matrix
+ */
+struct dpu_sspp_color_cfg {
+	enum dpu_sspp_color_block block;
+	bool unpremult;
+	const struct dpu_csc_cfg *csc;
+	struct dpu_sspp_lut lut;
+	struct dpu_sspp_lut gamut_lut;
+	struct dpu_sspp_lut post_lut;
+};
+
 /**
  * struct dpu_hw_sspp_ops - interface to the SSPP Hw driver functions
  * Caller must call the init function to get the pipe context for each pipe
@@ -221,6 +265,14 @@ struct dpu_hw_sspp_ops {
 	 * @data: Pointer to config structure
 	 */
 	void (*setup_csc)(struct dpu_hw_sspp *ctx, const struct dpu_csc_cfg *data);
+
+	/**
+	 * @setup_color: setup the color block
+	 * @pipe: Pointer to software pipe context
+	 * @cfg: Pointer to config structure
+	 */
+	void (*setup_color)(struct dpu_sw_pipe *pipe,
+			    const struct dpu_sspp_color_cfg *cfg);
 
 	/**
 	 * @setup_solidfill: enable/disable colorfill
@@ -305,6 +357,9 @@ struct dpu_hw_sspp_ops {
  * @idx: pipe index
  * @cap: pointer to layer_cfg
  * @mdss_ver: MDSS version info to use for feature checks
+ * @lut_seq: contents of the first 1D LUT, for each rectangle. Zero if unknown.
+ * @gamut_lut_seq: contents of the 3D LUT
+ * @post_lut_seq: contents of the second 1D LUT
  * @ops: pointer to operations possible for this pipe
  */
 struct dpu_hw_sspp {
@@ -318,6 +373,11 @@ struct dpu_hw_sspp {
 
 	const struct dpu_mdss_version *mdss_ver;
 
+	/* Color LUTs that are loaded */
+	u64 lut_seq[2];
+	u64 gamut_lut_seq;
+	u64 post_lut_seq;
+
 	/* Ops */
 	struct dpu_hw_sspp_ops ops;
 };
@@ -329,6 +389,8 @@ struct dpu_hw_sspp *dpu_hw_sspp_init(struct drm_device *dev,
 				     void __iomem *addr,
 				     const struct qcom_ubwc_cfg_data *mdss_data,
 				     const struct dpu_mdss_version *mdss_rev);
+
+void dpu_hw_sspp_reset_color(struct dpu_hw_sspp *ctx);
 
 int _dpu_hw_sspp_init_debugfs(struct dpu_hw_sspp *hw_pipe, struct dpu_kms *kms,
 			      struct dentry *entry);

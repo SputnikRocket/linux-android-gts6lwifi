@@ -817,6 +817,14 @@ static struct dpu_hw_sspp *dpu_rm_try_sspp(struct dpu_rm *rm,
 		if (reqs->yuv && !hw_sspp->cap->sblk->csc_blk.len)
 			continue;
 
+		if (reqs->color == DPU_SSPP_COLOR_GAMUT &&
+		    !hw_sspp->cap->sblk->gamut_blk.len)
+			continue;
+
+		if (reqs->color == DPU_SSPP_COLOR_DGM &&
+		    !hw_sspp->cap->sblk->dgm_blk[0].len)
+			continue;
+
 		if (reqs->rot90 && !(hw_sspp->cap->features & DPU_SSPP_INLINE_ROTATION))
 			continue;
 
@@ -876,6 +884,19 @@ bool dpu_rm_has_spare_sspp(struct dpu_rm *rm,
 	}
 
 	return used < total / 2;
+}
+
+/**
+ * dpu_rm_reset_sspp_color - have the color LUTs of all SSPPs loaded again
+ * @rm: DPU Resource Manager handle
+ */
+void dpu_rm_reset_sspp_color(struct dpu_rm *rm)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(rm->hw_sspp); i++)
+		if (rm->hw_sspp[i])
+			dpu_hw_sspp_reset_color(rm->hw_sspp[i]);
 }
 
 /**

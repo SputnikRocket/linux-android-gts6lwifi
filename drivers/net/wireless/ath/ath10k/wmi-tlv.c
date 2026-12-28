@@ -12,6 +12,8 @@
 #include "wmi.h"
 #include "wmi-ops.h"
 #include "wmi-tlv.h"
+#include "apf.h"
+#include "ftm.h"
 #include "p2p.h"
 #include "testmode.h"
 #include "txrx.h"
@@ -166,6 +168,15 @@ static u16 ath10k_wmi_tlv_len(const void *ptr)
 {
 	return __le16_to_cpu((((const struct wmi_tlv *)ptr) - 1)->len);
 }
+
+/* The statistics tell shorter frames than this from longer ones. ath10k only
+ * reads the radio's, which don't.
+ */
+#define WMI_TLV_LINK_STATS_SHORT_MPDU	128
+
+/* How long Qualcomm's own driver keeps the system awake */
+#define WMI_TLV_NLO_MATCH_WAKE_MS	5000
+#define WMI_TLV_NLO_COMPLETE_WAKE_MS	2000
 
 /**************/
 /* TLV events */
@@ -548,6 +559,189 @@ static void ath10k_wmi_tlv_event_rfkill_state_change(struct ath10k *ar,
 	wiphy_rfkill_set_hw_state(ar->hw->wiphy, !radio);
 }
 
+static void ath10k_wmi_tlv_event_nlo_match(struct ath10k *ar)
+{
+	ath10k_dbg(ar, ATH10K_DBG_WMI, "wmi tlv nlo match\n");
+
+	/* The scan goes on, and there may be a better network */
+	ar->wow.nlo_matched = true;
+	pm_wakeup_event(ar->dev, WMI_TLV_NLO_MATCH_WAKE_MS);
+}
+
+static void ath10k_wmi_tlv_event_nlo_scan_complete(struct ath10k *ar)
+{
+	ath10k_dbg(ar, ATH10K_DBG_WMI, "wmi tlv nlo scan complete, matched %d\n",
+		   ar->wow.nlo_matched);
+
+	if (!ar->wow.nlo_matched)
+		return;
+
+	ar->wow.nlo_matched = false;
+
+	/* User space needs some time to take the results and connect */
+	pm_wakeup_event(ar->dev, WMI_TLV_NLO_COMPLETE_WAKE_MS);
+	ieee80211_sched_scan_results(ar->hw);
+}
+
+static int ath10k_wmi_tlv_radio_stats_iter(struct ath10k *ar, u16 tag, u16 len,
+					   const void *ptr, void *data)
+{
+	const struct wmi_tlv_radio_link_stats *radio = ptr;
+	const struct wmi_tlv_channel_stats *channel = ptr;
+	struct survey_info *survey;
+
+	lockdep_assert_held(&ar->data_lock);
+
+	switch (tag) {
+	case WMI_TLV_TAG_STRUCT_RADIO_LINK_STATS:
+		if (len < sizeof(*radio))
+			return -EPROTO;
+
+		survey = &ar->radio_stats.radio;
+		survey->time = __le32_to_cpu(radio->on_time);
+		survey->time_tx = __le32_to_cpu(radio->tx_time);
+		survey->time_rx = __le32_to_cpu(radio->rx_time);
+		survey->time_scan = __le32_to_cpu(radio->on_time_scan);
+		survey->filled = SURVEY_INFO_TIME | SURVEY_INFO_TIME_TX |
+				 SURVEY_INFO_TIME_RX | SURVEY_INFO_TIME_SCAN;
+		break;
+	case WMI_TLV_TAG_STRUCT_CHANNEL_STATS:
+		if (len < sizeof(*channel))
+			return -EPROTO;
+
+		if (!ar->rx_channel || ar->rx_channel->center_freq !=
+				       __le32_to_cpu(channel->center_freq))
+			break;
+
+		survey = &ar->radio_stats.channel;
+		survey->channel = ar->rx_channel;
+		survey->time = __le32_to_cpu(channel->radio_awake_time);
+		survey->time_busy = __le32_to_cpu(channel->cca_busy_time);
+		survey->time_tx = __le32_to_cpu(channel->tx_time);
+		survey->time_rx = __le32_to_cpu(channel->rx_time);
+		survey->filled = SURVEY_INFO_TIME | SURVEY_INFO_TIME_BUSY |
+				 SURVEY_INFO_TIME_TX | SURVEY_INFO_TIME_RX;
+		break;
+	default:
+		break;
+	}
+
+	return 0;
+}
+
+static int ath10k_wmi_tlv_radio_stats_parse(struct ath10k *ar, u16 tag, u16 len,
+					    const void *ptr, void *data)
+{
+	const struct wmi_tlv_radio_link_stats_ev *ev = ptr;
+	bool *more = data;
+
+	switch (tag) {
+	case WMI_TLV_TAG_STRUCT_RADIO_LINK_STATS_EVENT:
+		if (len < sizeof(*ev))
+			return -EPROTO;
+
+		*more = __le32_to_cpu(ev->more_radio_events);
+		return 0;
+	case WMI_TLV_TAG_ARRAY_STRUCT:
+		return ath10k_wmi_tlv_iter(ar, ptr, len,
+					   ath10k_wmi_tlv_radio_stats_iter,
+					   NULL);
+	default:
+		return 0;
+	}
+}
+
+static void ath10k_wmi_tlv_event_radio_stats(struct ath10k *ar,
+					     struct sk_buff *skb)
+{
+	bool more = false;
+	int ret;
+
+	spin_lock_bh(&ar->data_lock);
+	ret = ath10k_wmi_tlv_iter(ar, skb->data, skb->len,
+				  ath10k_wmi_tlv_radio_stats_parse, &more);
+	spin_unlock_bh(&ar->data_lock);
+
+	if (ret)
+		ath10k_warn(ar, "failed to parse radio statistics: %d\n", ret);
+
+	if (ret || !more)
+		complete(&ar->radio_stats.done);
+}
+
+static void ath10k_wmi_tlv_event_oem_response(struct ath10k *ar,
+					      struct sk_buff *skb)
+{
+	const void **tb;
+	const u8 *data;
+
+	tb = ath10k_wmi_tlv_parse_alloc(ar, skb->data, skb->len, GFP_ATOMIC);
+	if (IS_ERR(tb)) {
+		ath10k_warn(ar, "failed to parse oem response: %ld\n",
+			    PTR_ERR(tb));
+		return;
+	}
+
+	data = tb[WMI_TLV_TAG_ARRAY_BYTE];
+	if (data)
+		ath10k_ftm_event(ar, data, ath10k_wmi_tlv_len(data));
+
+	kfree(tb);
+}
+
+static void ath10k_wmi_tlv_event_bpf_capability(struct ath10k *ar,
+						struct sk_buff *skb)
+{
+	const struct wmi_tlv_bpf_capability_info_ev *ev;
+	const void **tb;
+
+	tb = ath10k_wmi_tlv_parse_alloc(ar, skb->data, skb->len, GFP_ATOMIC);
+	if (IS_ERR(tb)) {
+		ath10k_warn(ar, "failed to parse packet filter capability: %ld\n",
+			    PTR_ERR(tb));
+		return;
+	}
+
+	ev = tb[WMI_TLV_TAG_STRUCT_BPF_CAPABILITY_INFO_EVT];
+	if (ev)
+		ath10k_apf_event_capability(ar, __le32_to_cpu(ev->version),
+					    __le32_to_cpu(ev->max_len));
+
+	kfree(tb);
+}
+
+static void ath10k_wmi_tlv_event_bpf_memory(struct ath10k *ar,
+					    struct sk_buff *skb)
+{
+	const struct wmi_tlv_bpf_get_vdev_work_memory_resp_ev *ev;
+	const void **tb;
+	const u8 *data;
+	u32 len;
+
+	tb = ath10k_wmi_tlv_parse_alloc(ar, skb->data, skb->len, GFP_ATOMIC);
+	if (IS_ERR(tb)) {
+		ath10k_warn(ar, "failed to parse packet filter memory: %ld\n",
+			    PTR_ERR(tb));
+		return;
+	}
+
+	ev = tb[WMI_TLV_TAG_STRUCT_BPF_GET_VDEV_WORK_MEMORY_RESP_EVT];
+	data = tb[WMI_TLV_TAG_ARRAY_BYTE];
+	if (!ev || !data)
+		goto out;
+
+	len = __le32_to_cpu(ev->len);
+	if (len > ath10k_wmi_tlv_len(data))
+		goto out;
+
+	ath10k_apf_event_memory(ar, __le32_to_cpu(ev->vdev_id),
+				__le32_to_cpu(ev->offset), data, len,
+				__le32_to_cpu(ev->more_data));
+
+out:
+	kfree(tb);
+}
+
 static int ath10k_wmi_tlv_event_temperature(struct ath10k *ar,
 					    struct sk_buff *skb)
 {
@@ -835,6 +1029,24 @@ static void ath10k_wmi_tlv_op_rx(struct ath10k *ar, struct sk_buff *skb)
 		break;
 	case WMI_TLV_TDLS_PEER_EVENTID:
 		ath10k_wmi_event_tdls_peer(ar, skb);
+		break;
+	case WMI_TLV_NLO_MATCH_EVENTID:
+		ath10k_wmi_tlv_event_nlo_match(ar);
+		break;
+	case WMI_TLV_NLO_SCAN_COMPLETE_EVENTID:
+		ath10k_wmi_tlv_event_nlo_scan_complete(ar);
+		break;
+	case WMI_TLV_RADIO_LINK_STATS_EVENTID:
+		ath10k_wmi_tlv_event_radio_stats(ar, skb);
+		break;
+	case WMI_TLV_OEM_RESPONSE_EVENTID:
+		ath10k_wmi_tlv_event_oem_response(ar, skb);
+		break;
+	case WMI_TLV_BPF_CAPABILITY_INFO_EVENTID:
+		ath10k_wmi_tlv_event_bpf_capability(ar, skb);
+		break;
+	case WMI_TLV_BPF_GET_VDEV_WORK_MEMORY_RESP_EVENTID:
+		ath10k_wmi_tlv_event_bpf_memory(ar, skb);
 		break;
 	case WMI_TLV_PEER_DELETE_RESP_EVENTID:
 		ath10k_wmi_tlv_event_peer_delete_resp(ar, skb);
@@ -4348,6 +4560,220 @@ ath10k_wmi_tlv_op_gen_vdev_spectral_enable(struct ath10k *ar, u32 vdev_id,
 	cmd->enable_cmd = __cpu_to_le32(enable);
 
 	return skb;
+}
+
+static void *ath10k_wmi_tlv_put(void **ptr, u16 tag, u16 len)
+{
+	struct wmi_tlv *tlv = *ptr;
+
+	tlv->tag = __cpu_to_le16(tag);
+	tlv->len = __cpu_to_le16(len);
+	*ptr += sizeof(*tlv) + len;
+
+	return tlv->value;
+}
+
+int ath10k_wmi_tlv_start_link_stats(struct ath10k *ar)
+{
+	struct wmi_tlv_start_link_stats_cmd *cmd;
+	struct sk_buff *skb;
+	void *ptr;
+
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(struct wmi_tlv) + sizeof(*cmd));
+	if (!skb)
+		return -ENOMEM;
+
+	ptr = skb->data;
+	cmd = ath10k_wmi_tlv_put(&ptr, WMI_TLV_TAG_STRUCT_START_LINK_STATS_CMD,
+				 sizeof(*cmd));
+	cmd->mpdu_size_threshold = __cpu_to_le32(WMI_TLV_LINK_STATS_SHORT_MPDU);
+
+	return ath10k_wmi_cmd_send(ar, skb, WMI_TLV_START_LINK_STATS_CMDID);
+}
+
+int ath10k_wmi_tlv_request_radio_stats(struct ath10k *ar)
+{
+	struct wmi_tlv_request_link_stats_cmd *cmd;
+	struct sk_buff *skb;
+	void *ptr;
+
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(struct wmi_tlv) + sizeof(*cmd));
+	if (!skb)
+		return -ENOMEM;
+
+	ptr = skb->data;
+	cmd = ath10k_wmi_tlv_put(&ptr,
+				 WMI_TLV_TAG_STRUCT_REQUEST_LINK_STATS_CMD,
+				 sizeof(*cmd));
+	cmd->stats_type = __cpu_to_le32(WMI_TLV_LINK_STATS_RADIO);
+
+	return ath10k_wmi_cmd_send(ar, skb, WMI_TLV_REQUEST_LINK_STATS_CMDID);
+}
+
+/* @len is a multiple of four */
+int ath10k_wmi_tlv_oem_req(struct ath10k *ar, const void *data, u32 len)
+{
+	struct sk_buff *skb;
+	void *ptr;
+
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(struct wmi_tlv) + len);
+	if (!skb)
+		return -ENOMEM;
+
+	ptr = skb->data;
+	memcpy(ath10k_wmi_tlv_put(&ptr, WMI_TLV_TAG_ARRAY_BYTE, len), data,
+	       len);
+
+	return ath10k_wmi_cmd_send(ar, skb, WMI_TLV_OEM_REQ_CMDID);
+}
+
+int ath10k_wmi_tlv_bpf_get_capability(struct ath10k *ar)
+{
+	struct wmi_tlv_bpf_get_capability_cmd *cmd;
+	struct sk_buff *skb;
+	void *ptr;
+
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(struct wmi_tlv) + sizeof(*cmd));
+	if (!skb)
+		return -ENOMEM;
+
+	ptr = skb->data;
+	ath10k_wmi_tlv_put(&ptr, WMI_TLV_TAG_STRUCT_BPF_GET_CAPABILITY_CMD,
+			   sizeof(*cmd));
+
+	return ath10k_wmi_cmd_send(ar, skb, WMI_TLV_BPF_GET_CAPABILITY_CMDID);
+}
+
+int ath10k_wmi_tlv_bpf_set_instructions(struct ath10k *ar, u32 vdev_id,
+					u32 total_len, u32 offset,
+					const u8 *data, u32 len)
+{
+	struct wmi_tlv_bpf_set_vdev_instructions_cmd *cmd;
+	size_t skb_len = sizeof(struct wmi_tlv) + sizeof(*cmd);
+	struct sk_buff *skb;
+	void *ptr;
+
+	if (len)
+		skb_len += sizeof(struct wmi_tlv) + roundup(len, 4);
+
+	skb = ath10k_wmi_alloc_skb(ar, skb_len);
+	if (!skb)
+		return -ENOMEM;
+
+	ptr = skb->data;
+	cmd = ath10k_wmi_tlv_put(&ptr,
+				 WMI_TLV_TAG_STRUCT_BPF_SET_VDEV_INSTRUCTIONS_CMD,
+				 sizeof(*cmd));
+	cmd->vdev_id = __cpu_to_le32(vdev_id);
+	cmd->total_len = __cpu_to_le32(total_len);
+	cmd->offset = __cpu_to_le32(offset);
+	cmd->len = __cpu_to_le32(len);
+
+	if (len)
+		memcpy(ath10k_wmi_tlv_put(&ptr, WMI_TLV_TAG_ARRAY_BYTE,
+					  roundup(len, 4)),
+		       data, len);
+
+	return ath10k_wmi_cmd_send(ar, skb,
+				   WMI_TLV_BPF_SET_VDEV_INSTRUCTIONS_CMDID);
+}
+
+int ath10k_wmi_tlv_bpf_set_active_mode(struct ath10k *ar, u32 vdev_id,
+				       enum wmi_tlv_bpf_active_mode mcbc_mode,
+				       enum wmi_tlv_bpf_active_mode uc_mode)
+{
+	struct wmi_tlv_bpf_set_vdev_active_mode_cmd *cmd;
+	struct sk_buff *skb;
+	void *ptr;
+
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(struct wmi_tlv) + sizeof(*cmd));
+	if (!skb)
+		return -ENOMEM;
+
+	ptr = skb->data;
+	cmd = ath10k_wmi_tlv_put(&ptr,
+				 WMI_TLV_TAG_STRUCT_BPF_SET_VDEV_ACTIVE_MODE_CMD,
+				 sizeof(*cmd));
+	cmd->vdev_id = __cpu_to_le32(vdev_id);
+	cmd->mcbc_mode = __cpu_to_le32(mcbc_mode);
+	cmd->uc_mode = __cpu_to_le32(uc_mode);
+
+	return ath10k_wmi_cmd_send(ar, skb,
+				   WMI_TLV_BPF_SET_VDEV_ACTIVE_MODE_CMDID);
+}
+
+int ath10k_wmi_tlv_bpf_set_enable(struct ath10k *ar, u32 vdev_id, bool enable)
+{
+	struct wmi_tlv_bpf_set_vdev_enable_cmd *cmd;
+	struct sk_buff *skb;
+	void *ptr;
+
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(struct wmi_tlv) + sizeof(*cmd));
+	if (!skb)
+		return -ENOMEM;
+
+	ptr = skb->data;
+	cmd = ath10k_wmi_tlv_put(&ptr,
+				 WMI_TLV_TAG_STRUCT_BPF_SET_VDEV_ENABLE_CMD,
+				 sizeof(*cmd));
+	cmd->vdev_id = __cpu_to_le32(vdev_id);
+	cmd->enable = __cpu_to_le32(enable);
+
+	return ath10k_wmi_cmd_send(ar, skb, WMI_TLV_BPF_SET_VDEV_ENABLE_CMDID);
+}
+
+int ath10k_wmi_tlv_bpf_write_memory(struct ath10k *ar, u32 vdev_id,
+				    u32 version, u32 program_len, u32 offset,
+				    const u8 *data, u32 len)
+{
+	struct wmi_tlv_bpf_set_vdev_work_memory_cmd *cmd;
+	struct sk_buff *skb;
+	void *ptr;
+
+	skb = ath10k_wmi_alloc_skb(ar, 2 * sizeof(struct wmi_tlv) +
+				       sizeof(*cmd) + roundup(len, 4));
+	if (!skb)
+		return -ENOMEM;
+
+	ptr = skb->data;
+	cmd = ath10k_wmi_tlv_put(&ptr,
+				 WMI_TLV_TAG_STRUCT_BPF_SET_VDEV_WORK_MEMORY_CMD,
+				 sizeof(*cmd));
+	cmd->vdev_id = __cpu_to_le32(vdev_id);
+	cmd->version = __cpu_to_le32(version);
+	cmd->program_len = __cpu_to_le32(program_len);
+	cmd->offset = __cpu_to_le32(offset);
+	cmd->len = __cpu_to_le32(len);
+
+	memcpy(ath10k_wmi_tlv_put(&ptr, WMI_TLV_TAG_ARRAY_BYTE,
+				  roundup(len, 4)),
+	       data, len);
+
+	return ath10k_wmi_cmd_send(ar, skb,
+				   WMI_TLV_BPF_SET_VDEV_WORK_MEMORY_CMDID);
+}
+
+int ath10k_wmi_tlv_bpf_read_memory(struct ath10k *ar, u32 vdev_id, u32 offset,
+				   u32 len)
+{
+	struct wmi_tlv_bpf_get_vdev_work_memory_cmd *cmd;
+	struct sk_buff *skb;
+	void *ptr;
+
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(struct wmi_tlv) + sizeof(*cmd));
+	if (!skb)
+		return -ENOMEM;
+
+	ptr = skb->data;
+	cmd = ath10k_wmi_tlv_put(&ptr,
+				 WMI_TLV_TAG_STRUCT_BPF_GET_VDEV_WORK_MEMORY_CMD,
+				 sizeof(*cmd));
+	cmd->vdev_id = __cpu_to_le32(vdev_id);
+	cmd->offset = __cpu_to_le32(offset);
+	cmd->len = __cpu_to_le32(len);
+
+	return ath10k_wmi_cmd_send(ar, skb,
+				   WMI_TLV_BPF_GET_VDEV_WORK_MEMORY_CMDID);
 }
 
 /****************/

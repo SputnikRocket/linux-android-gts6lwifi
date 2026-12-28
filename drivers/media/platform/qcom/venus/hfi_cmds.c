@@ -1289,38 +1289,6 @@ pkt_session_set_property_4xx(struct hfi_session_set_property_pkt *pkt,
 		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*range);
 		break;
 	}
-	case HFI_PROPERTY_CONFIG_VENC_MAX_BITRATE:
-	case HFI_PROPERTY_CONFIG_VDEC_POST_LOOP_DEBLOCKER:
-	case HFI_PROPERTY_PARAM_BUFFER_ALLOC_MODE:
-	case HFI_PROPERTY_PARAM_VENC_SESSION_QP:
-	case HFI_PROPERTY_PARAM_VENC_SESSION_QP_RANGE:
-		/* not implemented on Venus 4xx */
-		return -ENOTSUPP;
-	default:
-		return pkt_session_set_property_3xx(pkt, cookie, ptype, pdata);
-	}
-
-	return 0;
-}
-
-static int
-pkt_session_set_property_6xx(struct hfi_session_set_property_pkt *pkt,
-			     void *cookie, u32 ptype, void *pdata)
-{
-	void *prop_data;
-
-	if (!pkt || !cookie || !pdata)
-		return -EINVAL;
-
-	prop_data = &pkt->data[1];
-
-	pkt->shdr.hdr.size = sizeof(*pkt);
-	pkt->shdr.hdr.pkt_type = HFI_CMD_SESSION_SET_PROPERTY;
-	pkt->shdr.session_id = hash32_ptr(cookie);
-	pkt->num_properties = 1;
-	pkt->data[0] = ptype;
-
-	switch (ptype) {
 	case HFI_PROPERTY_PARAM_UNCOMPRESSED_PLANE_ACTUAL_CONSTRAINTS_INFO: {
 		struct hfi_uncompressed_plane_actual_constraints_info *in = pdata;
 		struct hfi_uncompressed_plane_actual_constraints_info *info = prop_data;
@@ -1334,6 +1302,20 @@ pkt_session_set_property_6xx(struct hfi_session_set_property_pkt *pkt,
 		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*info);
 		break;
 	}
+	case HFI_PROPERTY_PARAM_VENC_LOW_LATENCY_MODE: {
+		struct hfi_enable *in = pdata, *en = prop_data;
+
+		en->enable = in->enable;
+		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*en);
+		break;
+	}
+	case HFI_PROPERTY_CONFIG_VENC_VBV_HRD_BUF_SIZE: {
+		struct hfi_vbv_hrd_buf_size *in = pdata, *hrd = prop_data;
+
+		hrd->buf_size_ms = in->buf_size_ms;
+		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*hrd);
+		break;
+	}
 	case HFI_PROPERTY_CONFIG_HEIC_FRAME_QUALITY: {
 		struct hfi_heic_frame_quality *in = pdata, *cq = prop_data;
 
@@ -1341,8 +1323,22 @@ pkt_session_set_property_6xx(struct hfi_session_set_property_pkt *pkt,
 		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*cq);
 		break;
 	}
+	case HFI_PROPERTY_PARAM_VENC_VIDEO_SIGNAL_INFO: {
+		struct hfi_video_signal_info *in = pdata, *info = prop_data;
+
+		*info = *in;
+		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*info);
+		break;
+	}
+	case HFI_PROPERTY_CONFIG_VENC_MAX_BITRATE:
+	case HFI_PROPERTY_CONFIG_VDEC_POST_LOOP_DEBLOCKER:
+	case HFI_PROPERTY_PARAM_BUFFER_ALLOC_MODE:
+	case HFI_PROPERTY_PARAM_VENC_SESSION_QP:
+	case HFI_PROPERTY_PARAM_VENC_SESSION_QP_RANGE:
+		/* not implemented on Venus 4xx */
+		return -ENOTSUPP;
 	default:
-		return pkt_session_set_property_4xx(pkt, cookie, ptype, pdata);
+		return pkt_session_set_property_3xx(pkt, cookie, ptype, pdata);
 	}
 
 	return 0;
@@ -1366,10 +1362,7 @@ int pkt_session_set_property(struct hfi_session_set_property_pkt *pkt,
 	if (hfi_ver == HFI_VERSION_3XX)
 		return pkt_session_set_property_3xx(pkt, cookie, ptype, pdata);
 
-	if (hfi_ver == HFI_VERSION_4XX)
-		return pkt_session_set_property_4xx(pkt, cookie, ptype, pdata);
-
-	return pkt_session_set_property_6xx(pkt, cookie, ptype, pdata);
+	return pkt_session_set_property_4xx(pkt, cookie, ptype, pdata);
 }
 
 void pkt_set_version(enum hfi_version version)

@@ -644,6 +644,12 @@ struct ath10k_hw_params {
 	 * ATH10K_FW_FEATURE_MFP_SUPPORT.
 	 */
 	bool peer_pmf_support;
+
+	/* The firmware accounts the time that the radio spends */
+	bool radio_link_stats;
+
+	/* The firmware measures distances with the messages of ftm.c */
+	bool ftm_support;
 };
 
 struct htt_resp;

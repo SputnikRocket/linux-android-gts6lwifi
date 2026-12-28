@@ -21,14 +21,14 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 |---|---|---|
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works | [platform](bringup-notes/platform.md), [power and thermal](bringup-notes/power-and-thermal.md) |
 | Storage: UFS, microSD | Works, with the UFS controller's inline crypto engine (ICE) for Android's file encryption | [storage](bringup-notes/storage.md) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). White corrected for each panel, and the current of bright pictures limited, as stock. No white bars at boot. The SMMU faults and coloured stripes of the handover are fixed, to be tested | [display](bringup-notes/display.md) |
-| Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again. Its charger mode, palms told from fingers, and starting it again after an error are to be tested | [touchscreen](bringup-notes/touchscreen.md) |
-| GPU: Adreno 640 | Works (Mesa in userspace), without hangs or page faults | [GPU](bringup-notes/gpu.md) |
-| Video encoder and decoder: Venus (IRIS1) | H.264, HEVC, VP8 and VP9 play, with seeking, and screen recording works. Recording with the Camera app hangs the encoder. To be tested: 10-bit HEVC and VP9, and the restart of firmware that hangs | [video codecs](bringup-notes/video-codecs.md) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). White corrected for each panel, and the current of bright pictures limited, as stock. No white bars or SMMU faults at boot. To be tested: colours converted by the planes (`COLOR_PIPELINE`), and dithering | [display](bringup-notes/display.md) |
+| Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again. To be tested: its charger mode, palms told from fingers, starting it again after an error, a glove mode, a mode for the noise of a monitor, and a single tap with the screen off | [touchscreen](bringup-notes/touchscreen.md) |
+| GPU: Adreno 640 | Works (Mesa in userspace), without hangs or page faults. To be tested: switching its core off between frames, as stock does, which is off without `msm.enable_ifpc=1` | [GPU](bringup-notes/gpu.md) |
+| Video encoder and decoder: Venus (IRIS1) | H.264, HEVC, VP8 and VP9 play, with seeking, and screen recording works. Recording with the Camera app hangs the encoder. To be tested: 10-bit HEVC and VP9, MPEG-2, encoding HEVC (with 10 bits as well), and the restart of firmware that hangs | [video codecs](bringup-notes/video-codecs.md) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; the front and ultra wide cameras give pictures; the rear one didn't, and its new settings are not tested yet | [cameras](bringup-notes/cameras.md) |
 | Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from three of the ADSP's streams (fast, deep buffer and multichannel). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
-| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. USB with a PC works after a display was unplugged, and with the screen off. While the tablet powers another phone or tablet, its boost cut out twice a second (fixed, to be tested). A 5120x1440 display drops the connection after some seconds, likely because of its adapter. The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested). Moisture detection, a cable check before 9 V, and turning USB data off (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
+| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. USB with a PC works after a display was unplugged, and with the screen off. While the tablet powers another phone or tablet, its boost cut out twice a second (fixed, to be tested). A 5120x1440 display drops the connection after some seconds, likely because of its adapter. The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested). Moisture detection, a cable check before 9 V, turning USB data off or the power drawn from the port, power profiles, DisplayPort's state, and full 5 V current over a bad cable (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
 | Battery: SM5705 fuel gauge and charger | Works: level, voltage, current, charge left, stock's charge currents and temperature limits. Untested: fast charging to 15 W (3 A of charge), the charger as a cooling device, and userspace holding the charging off (`charge_behaviour`) or lowering the float voltage, for the AOSP tree's charge limit and ageing compensation | [battery and charging](bringup-notes/battery-and-charging.md) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot (2.4 and 5 GHz), Wi-Fi Direct. The firmware crashed on leaving one particular access point (fixed, to be tested) | [Wi-Fi](bringup-notes/wifi.md) |
 | Bluetooth: WCN3998 (hci_qca) | Works, A2DP included | [Bluetooth](bringup-notes/bluetooth.md) |
@@ -39,7 +39,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Suspend | Works | [power and thermal](bringup-notes/power-and-thermal.md) |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 | [boot and diagnostics](bringup-notes/boot-and-diagnostics.md) |
 | Keyboard cover with touchpad (EF-DT860), on the pogo pins | Keys, touchpad, waking by a key, and fast charging with the cover attached (written from Samsung's driver, to be tested) | [Keys and cover](bringup-notes/keys-and-cover.md) |
-| S Pen: Wacom W9021 | To be tested: position, pressure, tilt, height, the side button, whether the pen is on the tablet's back, and the compensation for the keyboard cover | [S Pen](bringup-notes/s-pen.md) |
+| S Pen: Wacom W9021 | To be tested: position, pressure, tilt, height, the side button, whether the pen is on the tablet's back, gestures that wake the tablet, charging the pen, and the compensation for the keyboard cover | [S Pen](bringup-notes/s-pen.md) |
 | Grip sensors: two A96T356 | To be tested: IIO proximity sensors with events, for the AOSP tree's sensors HAL | [sensors](bringup-notes/sensors.md) |
 | Fingerprint sensor | Not yet: no mainline driver | |
 
@@ -60,12 +60,12 @@ board's configuration, documentation and boot diagnostics.
 | `arch/arm64/boot/dts/qcom/sm8150.dtsi` | SM8150's camera subsystem and CCI, Venus, the audio DSP services (APR), the voltage and bandwidth that the UFS controller needs, and the CPUs' memory bandwidth (see [Performance and power](#performance-and-power)) |
 | `arch/arm64/configs/gts6lwifi.config` | The config, on top of `gki_defconfig`. It leaves out what the tablet can never have or have plugged in: other SoCs' drivers, PCI, firmware interfaces SM8150's firmware lacks, and virtual machine guests' devices. Anything USB-C, Bluetooth or the microSD slot can bring stays |
 | `drivers/gpu/drm/panel/panel-samsung-amsa05rb06-*` | The panel driver, and Samsung's smart dimming; its colour mode and sunlight boost attributes |
-| `drivers/gpu/drm/msm/`, `drivers/phy/qualcomm/phy-qcom-qmp-combo.c`, `drivers/clk/qcom/dispcc-sm8250.c` | DisplayPort's lanes as the PHY has them, its power references, and training the link again; the PHY's way from DisplayPort back to USB; the DSI host's deferred continuous clock (`qcom,defer-continuous-clock`); the handover from the bootloader's display (autorefresh stopped and pipes unstaged before the IOMMU attaches, on every interface of a bonded panel; the display clock left running at registration); when a command mode panel shows a frame, by its TE |
+| `drivers/gpu/drm/msm/`, `drivers/phy/qualcomm/phy-qcom-qmp-combo.c`, `drivers/clk/qcom/dispcc-sm8250.c` | DisplayPort's lanes as the PHY has them, its power references, and training the link again; the PHY's way from DisplayPort back to USB; the DSI host's deferred continuous clock (`qcom,defer-continuous-clock`); the handover from the bootloader's display (autorefresh stopped and pipes unstaged before the IOMMU attaches, on every interface of a bonded panel; the display clock left running at registration); when a command mode panel shows a frame, by its TE; SM8150's colour conversion in the planes |
 | `drivers/phy/qualcomm/phy-qcom-qmp-ufs.c` | SM8150's settings for storage at HS-G3, and the rest of those at HS-G4 |
 | `drivers/ufs/host/ufs-qcom.c`, `drivers/ufs/core/ufshcd.c` | The adaptation time of the device's receivers, and the write booster of the tablet's UFS 3.0 device |
-| `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode |
+| `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode, glove mode, and taps with the screen off |
 | `drivers/input/keyboard/samsung-ef-dt860.c`, `drivers/fpga/ice40-spi.c` | The keyboard cover's driver; the supply of the FPGA between the pogo pins and the I2C bus, and its image in transfers that the SPI controller's DMA takes |
-| `drivers/input/touchscreen/wacom_w9000.c` | The S Pen digitizer's driver: the W9021, its tilt, the pen on the tablet's back, its power following the panel, and the compensation for the keyboard cover |
+| `drivers/input/touchscreen/wacom_w9000.c` | The S Pen digitizer's driver: the W9021, its tilt, the pen on the tablet's back, its gestures on the dark screen, its charger, its power following the panel, and the compensation for the keyboard cover |
 | `drivers/soc/qcom/smp2p_sleepstate.c` | Tells the SLPI when the system suspends, for it to hold back the sensor events that aren't to wake it |
 | `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, the USB role on its way to the controller, Samsung AFC and Quick Charge 2.0, the port's supply with the Type-C controller's Rp or PD contract, keeping the tablet awake on a computer's port, and whether the keyboard cover is attached |
 | `drivers/usb/typec/s2mm005.c` | The S2MM005 USB Type-C and PD controller, with DisplayPort alternate mode and the PD contract |
@@ -73,7 +73,7 @@ board's configuration, documentation and boot diagnostics.
 | `drivers/power/supply/sm5705_fuel_gauge.c`, `sm5705_charger.c`, `power_supply_core.c` | The SM5705's fuel gauge and charger (whose boost powers the USB port for OTG; fast charging; a cooling device; userspace's charge behaviour and float voltage), and the battery's charging past its alert temperatures |
 | `drivers/media/platform/qcom/venus/` | SM8150's video encoder and decoder (IRIS1) |
 | `drivers/media/platform/qcom/camss/`, `drivers/media/i2c/s5k4ha.c` | SM8150's camera subsystem (Titan 175), and the S5K4HA and S5K5E9 sensors |
-| `sound/soc/qcom/sm8250.c`, `sound/soc/codecs/cs35l41*`, `cs48l32*` | TDM speakers and Quinary MI2S capture on the SM8250 machine driver (which now takes SM8150); the amplifiers' slot width and brownout controls; the CS48L33 and its microphone supply and bias |
+| `sound/soc/qcom/sm8250.c`, `sound/soc/codecs/cs35l41*`, `cs48l32*` | TDM speakers and Quinary MI2S capture on the SM8250 machine driver (which now takes SM8150); the amplifiers' slot width and brownout controls; the CS48L33 and its microphone supply and bias, and its DSP, which can listen for hotwords and wake the tablet |
 | `sound/soc/qcom/qdsp6/q6asm.c`, `q6asm-dai.c` | Compressed playback's volume and position, its pause and end while it drains, and the gapless next track's stream; a stream that starts again after an underrun |
 | `drivers/net/wireless/ath/ath10k/` | WCN3990-family fixes, some of them posted upstream: protected management frames, disconnecting, and recovering from a firmware crash |
 | `net/qrtr/`, `drivers/soc/qcom/qcom_pd_mapper.c`, `drivers/misc/fastrpc.c` | QRTR announcements, SM8150's sensor protection domain, and FastRPC buffers for SM8150's SLPI |
@@ -328,14 +328,28 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
 * Cables: the chip checks for a short from VBUS to CC or SBU. Only once it
   has, and found none, may a charger go to 9 V over D+/D-, as stock has it,
   and over a bad cable the driver asks a PD source for no more than 5 V. The
-  `s2mm005-typec` supply's health tells.
+  `s2mm005-typec` supply's health tells. At 5 V, a charger on such a cable
+  gives what BC1.2 found, as on stock.
+* The power profiles of both ends are in the USB Power Delivery class
+  (`/sys/class/typec/port0/usb_power_delivery`, `port0-partner/`), with the
+  partner's PD revision and product type VDOs.
+* DisplayPort's state is in `displayport/` in the driver's sysfs directory: the
+  sink's status (`vdo`), the pin assignment and the hot plug signal, with a
+  uevent for each change (`Documentation/ABI/testing/sysfs-driver-s2mm005`).
+* An analog headphone adapter is an audio accessory partner. The tablet has no
+  analog audio on the port, as stock.
+* The power drawn from the port can be stopped, for the USB HAL: 0 in the
+  `sm5705-usb` supply's `input_current_limit`, which any other limit from 100
+  mA to 3 A lowers. It is back at shutdown.
 * USB data can be turned off as charging goes on, for the USB HAL:
   `usb_data_enabled` in the sysfs directories of `s2mm005` (the SuperSpeed
   lines, DisplayPort too) and `sm5705-muic` (D+/D-).
 * The redriver is reset at probe, with stock's tuning of the USB 3 lines
   (`nxp,usb-upstream-tuning`, `nxp,usb-downstream-tuning`).
-* Not done: Samsung's accessories (VR, DeX) and the analog audio accessory
-  mode. Stock also drives GPIO 135 high through a power role swap and while
+* Not done: Samsung's own mode of its docks (SVID 0x04e8). It opens the way for
+  messages of its DeX app to the dock's fan and firmware, which aren't known,
+  and might disturb DisplayPort, which works without. Nor the tablet's source
+  capabilities, which stock doesn't read from the chip. Stock also drives GPIO 135 high through a power role swap and while
   wet, to "keep the USB path"; what it switches isn't known.
 
 ### Display
@@ -418,7 +432,8 @@ screen off: with the panel on, it is started as stock starts it (a system
 reset, tried three times with a power cycle between tries; the event queue
 cleared; the touch types set; a forced calibration; the scan mode); with
 the panel off, it is off, or, while it may wake the tablet
-(`power/wakeup`), in its low power mode watching for Samsung's double tap
+(`power/wakeup`), in its low power mode watching for Samsung's double tap,
+and a single one if asked to (`double_tap`, `single_tap`)
 (the low power operating mode, the wakeup gesture, and bit 5 of its gesture
 library's mode). A double tap comes as a gesture event, reported as
 `KEY_WAKEUP`. When the controller resets itself, reports an error or no longer
@@ -434,7 +449,7 @@ command, until the screen had been off and on. The panel's first power
 cycle, as Android starts its display, doesn't bring it back, the next one
 does, and nothing done to the controller alone. The panel driver now sends
 the panel's setting for the touchscreen again once the panel is on, and keeps
-the panel off at least a second. It must not read the setting back: a panel
+the panel off at least 0.75 s. It must not read the setting back: a panel
 that has been off for a while doesn't answer, and its left half then stays
 frozen until the next power-on.
 
@@ -504,6 +519,17 @@ frozen until the next power-on.
   idle seconds, so that the access point doesn't drop the tablet, and
   listens to every third DTIM beacon, at least once a second, as stock has
   it (unless it says that it chooses the interval itself).
+* **To be tested**: the firmware looks for known networks by itself while
+  nothing is connected (a scheduled scan, `WMI_SERVICE_NLO`), also while
+  the tablet sleeps; it runs Android's packet filter
+  (`WMI_SERVICE_BPF_OFFLOAD`), which reaches ath10k through Qualcomm's
+  vendor command; and it counts the radio's time, which is in the survey
+  (`iw dev wlan0 survey dump`). `wmi_services` in ath10k's debugfs
+  directory says what the firmware has. An access point on another channel
+  than the station's needs `WMI_SERVICE_ADAPTIVE_OCS`.
+* **To be tested**: distances to access points with 802.11mc, through
+  cfg80211's peer measurements (`WMI_SERVICE_RTT`). `iw phy` lists them
+  under "PEER_MEASUREMENTS" if the firmware can.
 * The factory's MAC address is in a file on stock's `efs` partition. The
   AOSP build gives it to ath10k (`ath10k_core`'s `mac_address` parameter)
   before it starts the modem. Without it, ath10k takes the firmware's, or a
@@ -651,6 +677,9 @@ Four speakers, two at each end, each with a Cirrus Logic CS35L41 amplifier
   data line (GPIOs 149 to 152), the SoC being the I2S master at 48 kHz; its
   SYSCLK (98.304 MHz) runs from its FLL, locked to the bit clock, which the
   SM8250 machine driver sets up.
+* The CS48L33's DSP can listen for a hotword on its own, which the AOSP tree's
+  sound trigger HAL sets up: its FLL then runs from the 32 kHz sleep clock,
+  so that it goes on in suspend, and its interrupt wakes the tablet.
 
 ### Sensors
 
@@ -721,6 +750,12 @@ Android's players send a stream's parameter sets in a buffer of their own,
 which the firmware takes for a picture. A flag tells it better for H.264. For
 HEVC, the driver keeps the parameter sets, and sends them in front of the
 next picture.
+
+The encoder takes NV12, or P010 for HEVC Main 10, with rows of a multiple of
+256 bytes. At a constant bitrate it works as stock's does then, with the
+firmware's low latency mode and both of its stages on one core. A constant
+quality is only for HEVC with nothing but key frames, which is all that the
+firmware takes it for.
 
 As stock's, the driver restarts the firmware when it doesn't answer a command,
 when its watchdog bites, and when it is still busy at the time to suspend.

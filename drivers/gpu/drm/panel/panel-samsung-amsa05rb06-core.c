@@ -1134,6 +1134,8 @@ static int amsa05rb06_get_modes(struct drm_panel *panel,
 	struct amsa05rb06 *ctx = to_amsa05rb06(panel);
 
 	ctx->connector = connector;
+	/* What the link carries: tells the display controller to dither */
+	connector->display_info.bpc = 8;
 
 	return drm_connector_helper_get_modes_fixed(connector, &amsa05rb06_mode);
 }

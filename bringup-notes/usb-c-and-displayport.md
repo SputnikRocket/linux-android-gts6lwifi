@@ -67,6 +67,12 @@ a600000.usb. Not tested on the tablet, and it changes how every attach works. If
 USB misbehaves, write "on" there. If that doesn't help, suspect the flattened
 node of the controller, whose path in sysfs has lost a6f8800.usb.
 
+Open: an adapter to a full-size DisplayPort connector gives no picture, one to
+HDMI does (2026-12-28). Its cause isn't known yet. Three differences from
+Samsung's drivers, any of which could be it, are gone: which adapters get a pin
+assignment, the hot plug of an adapter that doesn't say that it is connected,
+and the AUX settings to try with a display that doesn't answer. Not tested.
+
 See also: the AOSP tree's bringup-notes/usb-c-and-displayport.md, for the other tree's side, where it has one.
 
 ## Changelog
@@ -533,3 +539,11 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-28 `e11044c09` **arm64: dts: qcom: sm8150: Flatten the first USB controller's node**
   The old binding's driver isn't told of an unplugged cable, so it couldn't let
   the controller sleep. All boards with the SM8150 change with it.
+
+- 2026-12-28 `54f623654` **usb: typec: s2mm005: Take more DisplayPort adapters**
+  Such as ones whose status never says that a display is connected, though
+  their Attention has the hot plug, as Samsung's driver takes them.
+
+- 2026-12-28 `e7f22c105` **phy: qcom: qmp-combo: Try other AUX settings on SM8150**
+  Samsung's three for this tablet, after the default, when a display doesn't
+  answer over AUX.

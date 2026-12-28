@@ -332,6 +332,7 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	struct v4l2_format format;
 	u32 pixfmt_out = 0, pixfmt_cap = 0;
 	struct vb2_queue *q;
+	bool same_size;
 
 	q = v4l2_m2m_get_vq(inst->m2m_ctx, f->type);
 
@@ -342,15 +343,22 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	/*
 	 * After a source change, clients may set the capture format they were
 	 * told, before they free the buffers of the last: there is nothing to
-	 * change, and the crop rectangle is the stream's.
+	 * change. If they choose another pixel format for the same size, that
+	 * is all that changes: the crop rectangle is the stream's.
 	 */
-	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE && inst->reconfig &&
-	    fmt == inst->fmt_cap && pixmp->width == inst->width &&
-	    pixmp->height == inst->height)
+	same_size = f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+		    inst->reconfig && pixmp->width == inst->width &&
+		    pixmp->height == inst->height;
+	if (same_size && fmt == inst->fmt_cap)
 		return 0;
 
 	if (vb2_is_busy(q))
 		return -EBUSY;
+
+	if (same_size) {
+		inst->fmt_cap = fmt;
+		return 0;
+	}
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		pixfmt_out = pixmp->pixelformat;

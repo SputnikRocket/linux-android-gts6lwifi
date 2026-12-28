@@ -274,3 +274,14 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-28 `51b8a25c6` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add USB headphones to the sound card**
   The stream is device 11, after the hotword's and the USB port's own. The AOSP
   tree's audio HAL uses it if the user turns that on.
+
+- 2026-12-28 `f7dbe70bd` **ASoC: qdsp6: q6dsp-lpass-ports: Add DisplayPort's other rates**
+  The rates that stock has.
+
+- 2026-12-28 `b56d22de6` **ASoC: qcom: sm8250: Play a stream's own format over DisplayPort**
+  Up to 7.1, 24 bits and 192 kHz. To be tested that a display plays Android's
+  sound and MP3 files as before.
+
+- 2026-12-28 `d30756816` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add a direct stream for displays**
+  The sound card's device 12. The AOSP tree's audio HAL plays an app's 5.1, 7.1
+  or high-resolution sound on it.

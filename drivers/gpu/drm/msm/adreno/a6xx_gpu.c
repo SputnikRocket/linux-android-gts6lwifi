@@ -363,9 +363,15 @@ static void a6xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
 	struct msm_ringbuffer *ring = submit->ring;
+	bool ifpc = a6xx_gpu->gmu.idle_level == GMU_IDLE_STATE_IFPC;
 	unsigned int i, ibs = 0;
 
 	adreno_check_and_reenable_stall(adreno_gpu);
+
+	if (ifpc) {
+		OUT_PKT7(ring, CP_SET_MARKER, 1);
+		OUT_RING(ring, 0x101); /* IFPC disable */
+	}
 
 	a6xx_set_pagetable(a6xx_gpu, ring, submit);
 
@@ -435,6 +441,11 @@ static void a6xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 	OUT_RING(ring, lower_32_bits(rbmemptr(ring, fence)));
 	OUT_RING(ring, upper_32_bits(rbmemptr(ring, fence)));
 	OUT_RING(ring, submit->seqno);
+
+	if (ifpc) {
+		OUT_PKT7(ring, CP_SET_MARKER, 1);
+		OUT_RING(ring, 0x100); /* IFPC enable */
+	}
 
 	trace_msm_gpu_submit_flush(submit, adreno_gpu->funcs->get_timestamp(gpu));
 
@@ -806,6 +817,36 @@ static void a6xx_set_ubwc_config(struct msm_gpu *gpu)
 		  qcom_ubwc_macrotile_mode(cfg));
 }
 
+static void a6xx_patch_pwrup_reglist(struct msm_gpu *gpu)
+{
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
+	const struct a6xx_info *info = adreno_gpu->info->a6xx;
+	const struct adreno_reglist_list *lists[] = {
+		info->ifpc_reglist,
+		info->pwrup_reglist,
+	};
+	struct cpu_gpu_lock *lock = a6xx_gpu->pwrup_reglist_ptr;
+	u32 *dest = (u32 *)&lock->regs[0];
+
+	lock->gpu_req = lock->cpu_req = lock->turn = 0;
+
+	for (int i = 0; i < ARRAY_SIZE(lists); i++) {
+		for (int j = 0; j < lists[i]->count; j++) {
+			*dest++ = lists[i]->regs[j];
+			*dest++ = gpu_read(gpu, lists[i]->regs[j]);
+		}
+	}
+
+	/*
+	 * Both are in dwords, unlike on A7xx: the length of the whole list, and
+	 * where the registers start that are for preemption as well. Performance
+	 * counters' selects can follow at the end.
+	 */
+	lock->list_length = dest - (u32 *)&lock->regs[0];
+	lock->list_offset = 2 * info->ifpc_reglist->count;
+}
+
 static void a7xx_patch_pwrup_reglist(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
@@ -900,11 +941,18 @@ static int a7xx_preempt_start(struct msm_gpu *gpu)
 
 static int a6xx_cp_init(struct msm_gpu *gpu)
 {
+	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(to_adreno_gpu(gpu));
 	struct msm_ringbuffer *ring = gpu->rb[0];
+	bool reglist = a6xx_gpu->pwrup_reglist_emitted;
+	u32 mask = 0x0000002f;
 
-	OUT_PKT7(ring, CP_ME_INIT, 8);
+	/* Set the operation mode, and pass a register list with a spinlock */
+	if (reglist)
+		mask |= BIT(6) | BIT(8);
 
-	OUT_RING(ring, 0x0000002f);
+	OUT_PKT7(ring, CP_ME_INIT, reglist ? 11 : 8);
+
+	OUT_RING(ring, mask);
 
 	/* Enable multiple hardware contexts */
 	OUT_RING(ring, 0x00000003);
@@ -919,9 +967,19 @@ static int a6xx_cp_init(struct msm_gpu *gpu)
 	/* No workarounds enabled */
 	OUT_RING(ring, 0x00000000);
 
+	if (reglist) {
+		/* Operation mode mask */
+		OUT_RING(ring, 0x00000002);
+
+		OUT_RING(ring, lower_32_bits(a6xx_gpu->pwrup_reglist_iova));
+		OUT_RING(ring, upper_32_bits(a6xx_gpu->pwrup_reglist_iova));
+		OUT_RING(ring, 0x00000000);
+	}
+
 	/* Pad rest of the cmds with 0's */
 	OUT_RING(ring, 0x00000000);
-	OUT_RING(ring, 0x00000000);
+	if (!reglist)
+		OUT_RING(ring, 0x00000000);
 
 	a6xx_flush(gpu, ring);
 	return a6xx_idle(gpu, ring) ? 0 : -EINVAL;
@@ -1483,6 +1541,10 @@ static int hw_init(struct msm_gpu *gpu)
 
 	if (adreno_is_a7xx(adreno_gpu) && !a6xx_gpu->pwrup_reglist_emitted) {
 		a7xx_patch_pwrup_reglist(gpu);
+		a6xx_gpu->pwrup_reglist_emitted = true;
+	} else if (gmu->idle_level == GMU_IDLE_STATE_IFPC &&
+		   !a6xx_gpu->pwrup_reglist_emitted) {
+		a6xx_patch_pwrup_reglist(gpu);
 		a6xx_gpu->pwrup_reglist_emitted = true;
 	}
 
@@ -2462,6 +2524,8 @@ perfcntr_select(struct msm_ringbuffer *ring, enum adreno_pipe pipe,
 		uint32_t regidx, uint32_t *countables, uint32_t nr,
 		uint32_t **reglist)
 {
+	bool aperture = to_adreno_gpu(ring->gpu)->info->family >= ADRENO_7XX_GEN1;
+
 	OUT_PKT4(ring, regidx, nr);
 	for (unsigned i = 0; i < nr; i++)
 		OUT_RING(ring, countables[i]);
@@ -2474,7 +2538,8 @@ perfcntr_select(struct msm_ringbuffer *ring, enum adreno_pipe pipe,
 		 * Bitfield is in same position on a7xx, but only 2 bits..
 		 * which is sufficient for NONE/BR/BV:
 		 */
-		*(*reglist)++ = A8XX_CP_APERTURE_CNTL_HOST_PIPEID(pipe);
+		if (aperture)
+			*(*reglist)++ = A8XX_CP_APERTURE_CNTL_HOST_PIPEID(pipe);
 		*(*reglist)++ = regidx + i;
 		*(*reglist)++ = countables[i];
 	}
@@ -2509,6 +2574,17 @@ a6xx_perfcntr_configure(struct msm_gpu *gpu, struct msm_ringbuffer *ring,
 		 * Ensure CP sees the dynamic_list_len update before we
 		 * start modifying the SEL entries:
 		 */
+		dma_wmb();
+	} else if (a6xx_gpu->pwrup_reglist_emitted) {
+		const struct a6xx_info *info = adreno_gpu->info->a6xx;
+		struct cpu_gpu_lock *lock = a6xx_gpu->pwrup_reglist_ptr;
+
+		reglist = (uint32_t *)&lock->regs[0];
+		reglist += 2 * (info->ifpc_reglist->count + info->pwrup_reglist->count);
+		reglist_sel_start = reglist;
+
+		/* As above, but the length is in dwords, and of the whole list: */
+		lock->list_length = reglist - (uint32_t *)&lock->regs[0];
 		dma_wmb();
 	}
 
@@ -2570,7 +2646,6 @@ a6xx_perfcntr_configure(struct msm_gpu *gpu, struct msm_ringbuffer *ring,
 	 */
 	if (reglist) {
 		struct cpu_gpu_lock *lock = a6xx_gpu->pwrup_reglist_ptr;
-		unsigned nr_regs = (reglist - reglist_sel_start) / 3;
 
 		/*
 		 * Ensure CP sees updates to the pwrup_reglist before it
@@ -2579,7 +2654,11 @@ a6xx_perfcntr_configure(struct msm_gpu *gpu, struct msm_ringbuffer *ring,
 		dma_wmb();
 
 		/* Update dynamic reglist len to include new SEL reg programming: */
-		lock->dynamic_list_len = a6xx_gpu->dynamic_sel_reglist_offset + nr_regs;
+		if (adreno_gpu->info->family >= ADRENO_7XX_GEN1)
+			lock->dynamic_list_len = a6xx_gpu->dynamic_sel_reglist_offset +
+						 (reglist - reglist_sel_start) / 3;
+		else
+			lock->list_length = reglist - (uint32_t *)&lock->regs[0];
 
 		WARN_ON_ONCE(reglist > (uint32_t *)((uint8_t *)lock + PWRUP_REGLIST_SIZE));
 	}

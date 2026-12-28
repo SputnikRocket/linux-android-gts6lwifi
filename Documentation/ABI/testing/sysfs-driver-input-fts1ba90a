@@ -1,3 +1,14 @@
+What:		/sys/bus/i2c/devices/<busnum>-<addr>/external_display
+Date:		December 2026
+KernelVersion:	7.4
+Contact:	linux-input@vger.kernel.org
+Description:
+		Whether an external display is connected, as a boolean, for the
+		controller to cope with the electrical noise that brings.
+		Userspace writes it, as Samsung's software does. The setting is
+		kept while the controller is off, and set again whenever it
+		next scans.
+
 What:		/sys/bus/i2c/devices/<busnum>-<addr>/game_mode
 Date:		December 2026
 KernelVersion:	7.4

@@ -64,6 +64,8 @@
 
 /* Samsung's game mode, a function of FTS_CMD_SET_FUNCTION */
 #define FTS_FUNCTION_GAME_MODE		0x11
+/* And its mode for the noise of an external display */
+#define FTS_FUNCTION_DISPLAY_NOISE	0x01
 
 /* The wakeup gesture Samsung's driver sets with the double tap */
 #define FTS_WAKEUP_GESTURE_DOUBLETAP	0x02
@@ -161,6 +163,8 @@ struct fts1ba90a {
 	bool charging;
 	/* Game mode asked for, set whenever the controller scans */
 	bool game_mode;
+	/* An external display is connected, set whenever the controller scans */
+	bool external_display;
 	/* When the interrupt came: the time of the events it is for */
 	ktime_t irq_time;
 	u8 events[FTS_EVENT_FIFO_MAX * FTS_EVENT_SIZE];
@@ -322,6 +326,16 @@ static int fts1ba90a_set_game_mode(struct fts1ba90a *ts)
 }
 
 /*
+ * Tell the controller whether an external display is connected, for it to
+ * cope with the noise that brings
+ */
+static int fts1ba90a_set_external_display(struct fts1ba90a *ts)
+{
+	return fts1ba90a_set_function(ts, FTS_FUNCTION_DISPLAY_NOISE,
+				      ts->external_display);
+}
+
+/*
  * Tell the controller whether a charger is connected, for it to cope with
  * the noise that brings
  */
@@ -347,6 +361,11 @@ static void fts1ba90a_restore_modes(struct fts1ba90a *ts)
 	ret = fts1ba90a_set_game_mode(ts);
 	if (ret)
 		dev_warn(&ts->client->dev, "failed to set game mode: %d\n", ret);
+
+	ret = fts1ba90a_set_external_display(ts);
+	if (ret)
+		dev_warn(&ts->client->dev,
+			 "failed to set external display mode: %d\n", ret);
 }
 
 static int fts1ba90a_system_reset(struct fts1ba90a *ts)
@@ -975,7 +994,47 @@ static ssize_t game_mode_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(game_mode);
 
+static ssize_t external_display_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+
+	guard(mutex)(&ts->input->mutex);
+
+	return sysfs_emit(buf, "%d\n", ts->external_display);
+}
+
+static ssize_t external_display_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+	bool connected;
+	int ret;
+
+	ret = kstrtobool(buf, &connected);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&ts->input->mutex);
+
+	if (connected == ts->external_display)
+		return count;
+	ts->external_display = connected;
+
+	/* Otherwise set when the controller next scans */
+	if (ts->running && !ts->lowpower) {
+		ret = fts1ba90a_set_external_display(ts);
+		if (ret)
+			return ret;
+	}
+
+	return count;
+}
+static DEVICE_ATTR_RW(external_display);
+
 static struct attribute *fts1ba90a_attrs[] = {
+	&dev_attr_external_display.attr,
 	&dev_attr_game_mode.attr,
 	NULL
 };

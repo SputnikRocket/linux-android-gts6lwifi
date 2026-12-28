@@ -246,3 +246,9 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-28 `3f76bd511` **media: venus: venc: Keep the delay low at a constant bitrate**
   For video calls and screen casting, as Qualcomm's driver does.
+
+- 2026-12-28 `f3bbeee59` **media: venus: vdec: Send MPEG-2's headers with the next picture**
+  Not seen, but expected from what HEVC did. To be tested on the tablet.
+
+- 2026-12-28 `7e3ae12f7` **media: venus: vdec: Add the MPEG-2 profile and level controls**
+  For Android's codec service, which now offers MPEG-2.

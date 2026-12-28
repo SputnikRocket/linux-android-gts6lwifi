@@ -1035,6 +1035,7 @@ static void s2mm005_update_port(struct s2mm005 *s, u32 msg_irq)
 static void s2mm005_discover_identity(struct s2mm005 *s)
 {
 	u32 msg[S2MM005_MSG_LEN / 4];
+	unsigned int i, n;
 
 	if (s2mm005_read_msg(s, S2MM005_REG_RX_DIS_ID, msg))
 		return;
@@ -1042,6 +1043,11 @@ static void s2mm005_discover_identity(struct s2mm005 *s)
 	s->partner_ident.id_header = msg[S2MM005_MSG_VDO];
 	s->partner_ident.cert_stat = msg[S2MM005_MSG_VDO + 1];
 	s->partner_ident.product = msg[S2MM005_MSG_VDO + 2];
+	/* The product type's VDOs, as many as there are */
+	n = S2MM005_MSG_VDM_HEADER + pd_header_cnt(msg[S2MM005_MSG_HEADER]);
+	for (i = 0; i < ARRAY_SIZE(s->partner_ident.vdo); i++)
+		s->partner_ident.vdo[i] = S2MM005_MSG_VDO + 3 + i < n ?
+					  msg[S2MM005_MSG_VDO + 3 + i] : 0;
 	if (s->partner) {
 		typec_partner_set_pd_revision(s->partner, s2mm005_msg_rev(msg));
 		typec_partner_set_identity(s->partner);

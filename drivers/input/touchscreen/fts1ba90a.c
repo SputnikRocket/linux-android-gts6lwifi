@@ -74,8 +74,9 @@
 #define FTS_SPONGE_MODE			0x0000
 #define FTS_SPONGE_MODE_DOUBLETAP	BIT(5)
 
-/* Touch types to report: finger, palm and wet finger */
+/* Touch types to report: finger, palm and wet finger, and gloved finger */
 #define FTS_TOUCH_TYPES			(BIT(0) | BIT(5) | BIT(6))
+#define FTS_TOUCH_TYPE_GLOVE		BIT(3)
 
 #define FTS_DEVICE_ID0			0x39
 #define FTS_DEVICE_ID1			0x36
@@ -165,6 +166,8 @@ struct fts1ba90a {
 	bool game_mode;
 	/* An external display is connected, set whenever the controller scans */
 	bool external_display;
+	/* Report touches through a glove too, set whenever it scans */
+	bool glove_mode;
 	/* When the interrupt came: the time of the events it is for */
 	ktime_t irq_time;
 	u8 events[FTS_EVENT_FIFO_MAX * FTS_EVENT_SIZE];
@@ -325,6 +328,15 @@ static int fts1ba90a_set_game_mode(struct fts1ba90a *ts)
 	return fts1ba90a_set_function(ts, FTS_FUNCTION_GAME_MODE, ts->game_mode);
 }
 
+/* The kinds of touch to report */
+static int fts1ba90a_set_touch_types(struct fts1ba90a *ts)
+{
+	u16 types = FTS_TOUCH_TYPES | (ts->glove_mode ? FTS_TOUCH_TYPE_GLOVE : 0);
+	const u8 cmd[] = { FTS_CMD_SET_TOUCH_TYPE, types & 0xff, types >> 8 };
+
+	return fts1ba90a_write(ts, cmd, sizeof(cmd));
+}
+
 /*
  * Tell the controller whether an external display is connected, for it to
  * cope with the noise that brings
@@ -353,6 +365,10 @@ static int fts1ba90a_set_charger_mode(struct fts1ba90a *ts)
 static void fts1ba90a_restore_modes(struct fts1ba90a *ts)
 {
 	int ret;
+
+	ret = fts1ba90a_set_touch_types(ts);
+	if (ret)
+		dev_warn(&ts->client->dev, "failed to set touch types: %d\n", ret);
 
 	ret = fts1ba90a_set_charger_mode(ts);
 	if (ret)
@@ -438,9 +454,6 @@ static int fts1ba90a_reset(struct fts1ba90a *ts)
 static int fts1ba90a_init(struct fts1ba90a *ts)
 {
 	static const u8 clear[] = { FTS_CMD_CLEAR_ALL_EVENT };
-	static const u8 types[] = { FTS_CMD_SET_TOUCH_TYPE,
-				    FTS_TOUCH_TYPES & 0xff,
-				    FTS_TOUCH_TYPES >> 8 };
 	struct device *dev = &ts->client->dev;
 	int ret;
 
@@ -454,7 +467,7 @@ static int fts1ba90a_init(struct fts1ba90a *ts)
 	if (ret)
 		return ret;
 
-	ret = fts1ba90a_write(ts, types, sizeof(types));
+	ret = fts1ba90a_set_touch_types(ts);
 	if (ret)
 		return ret;
 
@@ -1033,9 +1046,49 @@ static ssize_t external_display_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(external_display);
 
+static ssize_t glove_mode_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+
+	guard(mutex)(&ts->input->mutex);
+
+	return sysfs_emit(buf, "%d\n", ts->glove_mode);
+}
+
+static ssize_t glove_mode_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct fts1ba90a *ts = dev_get_drvdata(dev);
+	bool enable;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&ts->input->mutex);
+
+	if (enable == ts->glove_mode)
+		return count;
+	ts->glove_mode = enable;
+
+	/* Otherwise set when the controller next scans */
+	if (ts->running && !ts->lowpower) {
+		ret = fts1ba90a_set_touch_types(ts);
+		if (ret)
+			return ret;
+	}
+
+	return count;
+}
+static DEVICE_ATTR_RW(glove_mode);
+
 static struct attribute *fts1ba90a_attrs[] = {
 	&dev_attr_external_display.attr,
 	&dev_attr_game_mode.attr,
+	&dev_attr_glove_mode.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(fts1ba90a);

@@ -305,6 +305,8 @@ struct dpu_caps {
  * @qseed_ver: qseed version
  * @scaler_blk:
  * @csc_blk:
+ * @gamut_blk: 1D and 3D color LUTs behind the CSC
+ * @dgm_blk: 1D color LUTs around a CSC, for each of the two rectangles
  * @format_list: Pointer to list of supported formats
  * @num_formats: Number of supported formats
  * @dpu_rotation_cfg: inline rotation configuration
@@ -314,6 +316,8 @@ struct dpu_sspp_sub_blks {
 	u32 qseed_ver;
 	struct dpu_scaler_blk scaler_blk;
 	struct dpu_pp_blk csc_blk;
+	struct dpu_pp_blk gamut_blk;
+	struct dpu_pp_blk dgm_blk[2];
 	struct dpu_sspp_v13_rec_blk sspp_rec0_blk;
 	struct dpu_sspp_v13_rec_blk sspp_rec1_blk;
 

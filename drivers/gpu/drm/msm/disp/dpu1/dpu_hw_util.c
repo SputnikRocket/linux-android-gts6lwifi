@@ -388,12 +388,10 @@ end:
 	DPU_REG_WRITE(c, QSEED3_OP_MODE + scaler_offset, op_mode);
 }
 
-void dpu_hw_csc_setup(struct dpu_hw_blk_reg_map *c,
-		u32 csc_reg_off,
-		const struct dpu_csc_cfg *data, bool csc10)
+void dpu_hw_csc_matrix_setup(struct dpu_hw_blk_reg_map *c, u32 csc_reg_off,
+			     const struct dpu_csc_cfg *data)
 {
 	static const u32 matrix_shift = 7;
-	u32 clamp_shift = csc10 ? 16 : 8;
 	u32 val;
 
 	/* matrix coeff - convert S15.16 to S4.9 */
@@ -411,6 +409,16 @@ void dpu_hw_csc_setup(struct dpu_hw_blk_reg_map *c,
 	DPU_REG_WRITE(c, csc_reg_off + 0xc, val);
 	val = (data->csc_mv[8] >> matrix_shift) & 0x1FFF;
 	DPU_REG_WRITE(c, csc_reg_off + 0x10, val);
+}
+
+void dpu_hw_csc_setup(struct dpu_hw_blk_reg_map *c,
+		u32 csc_reg_off,
+		const struct dpu_csc_cfg *data, bool csc10)
+{
+	u32 clamp_shift = csc10 ? 16 : 8;
+	u32 val;
+
+	dpu_hw_csc_matrix_setup(c, csc_reg_off, data);
 
 	/* Pre clamp */
 	val = (data->csc_pre_lv[0] << clamp_shift) | data->csc_pre_lv[1];

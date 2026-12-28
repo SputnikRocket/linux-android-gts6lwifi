@@ -29,6 +29,9 @@
  * only while the port controller is a sink: a power role swap can make the
  * host the sink, and the device the source.
  *
+ * Userspace can limit what the tablet draws from the port, down to nothing
+ * (input_current_limit): the charger goes by it.
+ *
  * The MUIC also does Samsung's Adaptive Fast Charging (AFC) and Quick
  * Charge 2.0: on a dedicated charger that answers on D+/D-, it asks for
  * 9 V, as stock does (stock's muic_afc.c and muic_regmap_sm5705.c). The
@@ -174,6 +177,10 @@
 #define SM5705_USB_UV			5000000
 #define SM5705_USB_UA			500000
 #define SM5705_BC12_UA			1500000
+/* The most the tablet draws from any port: Samsung's max_input_current */
+#define SM5705_MAX_UA			3000000
+/* The least the charger can limit it to, but for nothing */
+#define SM5705_MIN_UA			100000
 
 /*
  * Stock's AFC timing: D+ reset every 1.7 s, 25 times, while a dedicated
@@ -238,6 +245,8 @@ struct sm5705_muic {
 	unsigned int afc_reads;
 	int afc_uv;
 	int afc_ua;
+	/* What userspace lets the tablet draw */
+	int limit_ua;
 };
 
 /* Reading the interrupts clears them */
@@ -578,9 +587,34 @@ static int sm5705_muic_get_property(struct power_supply *psy,
 		if (!ret)
 			val->intval = psp == POWER_SUPPLY_PROP_CURRENT_MAX ? ua : uv;
 		return ret;
+	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+		val->intval = READ_ONCE(muic->limit_ua);
+		return 0;
 	default:
 		return -EINVAL;
 	}
+}
+
+static int sm5705_muic_set_property(struct power_supply *psy,
+				    enum power_supply_property psp,
+				    const union power_supply_propval *val)
+{
+	struct sm5705_muic *muic = power_supply_get_drvdata(psy);
+	int ua = min(val->intval, SM5705_MAX_UA);
+
+	if (psp != POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT || ua < 0)
+		return -EINVAL;
+
+	WRITE_ONCE(muic->limit_ua, ua < SM5705_MIN_UA ? 0 : ua);
+	/* The charger, which it supplies, and userspace read it again */
+	power_supply_changed(psy);
+	return 0;
+}
+
+static int sm5705_muic_property_is_writeable(struct power_supply *psy,
+					     enum power_supply_property psp)
+{
+	return psp == POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT;
 }
 
 static const enum power_supply_property sm5705_muic_properties[] = {
@@ -588,6 +622,7 @@ static const enum power_supply_property sm5705_muic_properties[] = {
 	POWER_SUPPLY_PROP_USB_TYPE,
 	POWER_SUPPLY_PROP_CURRENT_MAX,
 	POWER_SUPPLY_PROP_VOLTAGE_MAX,
+	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
 };
 
 static const struct power_supply_desc sm5705_muic_usb_desc = {
@@ -600,6 +635,8 @@ static const struct power_supply_desc sm5705_muic_usb_desc = {
 	.properties = sm5705_muic_properties,
 	.num_properties = ARRAY_SIZE(sm5705_muic_properties),
 	.get_property = sm5705_muic_get_property,
+	.set_property = sm5705_muic_set_property,
+	.property_is_writeable = sm5705_muic_property_is_writeable,
 };
 
 /*
@@ -1403,6 +1440,7 @@ static int sm5705_muic_probe(struct i2c_client *client)
 		return dev_err_probe(dev, ret,
 				     "failed to register the extcon device\n");
 
+	muic->limit_ua = SM5705_MAX_UA;
 	psy_cfg.drv_data = muic;
 	psy_cfg.fwnode = dev_fwnode(dev);
 	muic->usb = devm_power_supply_register(dev, &sm5705_muic_usb_desc,

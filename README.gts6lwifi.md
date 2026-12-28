@@ -21,8 +21,8 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 |---|---|---|
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works | [platform](bringup-notes/platform.md), [power and thermal](bringup-notes/power-and-thermal.md) |
 | Storage: UFS, microSD | Works, with the UFS controller's inline crypto engine (ICE) for Android's file encryption | [storage](bringup-notes/storage.md) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). White corrected for each panel, and the current of bright pictures limited, as stock. No white bars at boot. The SMMU faults and coloured stripes of the handover are fixed, to be tested | [display](bringup-notes/display.md) |
-| Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again. Its charger mode, palms told from fingers, and starting it again after an error are to be tested | [touchscreen](bringup-notes/touchscreen.md) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). White corrected for each panel, and the current of bright pictures limited, as stock. No white bars or SMMU faults at boot. To be tested: colours converted by the planes (`COLOR_PIPELINE`), and dithering | [display](bringup-notes/display.md) |
+| Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again. To be tested: its charger mode, palms told from fingers, starting it again after an error, a glove mode, a mode for the noise of a monitor, and a single tap with the screen off | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), without hangs or page faults | [GPU](bringup-notes/gpu.md) |
 | Video encoder and decoder: Venus (IRIS1) | H.264, HEVC, VP8 and VP9 play, with seeking, and screen recording works. Recording with the Camera app hangs the encoder. To be tested: 10-bit HEVC and VP9, encoding HEVC (with 10 bits as well), and the restart of firmware that hangs | [video codecs](bringup-notes/video-codecs.md) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; the front and ultra wide cameras give pictures; the rear one didn't, and its new settings are not tested yet | [cameras](bringup-notes/cameras.md) |
@@ -60,10 +60,10 @@ board's configuration, documentation and boot diagnostics.
 | `arch/arm64/boot/dts/qcom/sm8150.dtsi` | SM8150's camera subsystem and CCI, Venus, the audio DSP services (APR), the voltage and bandwidth that the UFS controller needs, and the CPUs' memory bandwidth (see [Performance and power](#performance-and-power)) |
 | `arch/arm64/configs/gts6lwifi.config` | The config, on top of `gki_defconfig`. It leaves out what the tablet can never have or have plugged in: other SoCs' drivers, PCI, firmware interfaces SM8150's firmware lacks, and virtual machine guests' devices. Anything USB-C, Bluetooth or the microSD slot can bring stays |
 | `drivers/gpu/drm/panel/panel-samsung-amsa05rb06-*` | The panel driver, and Samsung's smart dimming; its colour mode and sunlight boost attributes |
-| `drivers/gpu/drm/msm/`, `drivers/phy/qualcomm/phy-qcom-qmp-combo.c`, `drivers/clk/qcom/dispcc-sm8250.c` | DisplayPort's lanes as the PHY has them, its power references, and training the link again; the PHY's way from DisplayPort back to USB; the DSI host's deferred continuous clock (`qcom,defer-continuous-clock`); the handover from the bootloader's display (autorefresh stopped and pipes unstaged before the IOMMU attaches, on every interface of a bonded panel; the display clock left running at registration); when a command mode panel shows a frame, by its TE |
+| `drivers/gpu/drm/msm/`, `drivers/phy/qualcomm/phy-qcom-qmp-combo.c`, `drivers/clk/qcom/dispcc-sm8250.c` | DisplayPort's lanes as the PHY has them, its power references, and training the link again; the PHY's way from DisplayPort back to USB; the DSI host's deferred continuous clock (`qcom,defer-continuous-clock`); the handover from the bootloader's display (autorefresh stopped and pipes unstaged before the IOMMU attaches, on every interface of a bonded panel; the display clock left running at registration); when a command mode panel shows a frame, by its TE; SM8150's colour conversion in the planes |
 | `drivers/phy/qualcomm/phy-qcom-qmp-ufs.c` | SM8150's settings for storage at HS-G3, and the rest of those at HS-G4 |
 | `drivers/ufs/host/ufs-qcom.c`, `drivers/ufs/core/ufshcd.c` | The adaptation time of the device's receivers, and the write booster of the tablet's UFS 3.0 device |
-| `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode |
+| `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode, glove mode, and taps with the screen off |
 | `drivers/input/keyboard/samsung-ef-dt860.c`, `drivers/fpga/ice40-spi.c` | The keyboard cover's driver; the supply of the FPGA between the pogo pins and the I2C bus, and its image in transfers that the SPI controller's DMA takes |
 | `drivers/input/touchscreen/wacom_w9000.c` | The S Pen digitizer's driver: the W9021, its tilt, the pen on the tablet's back, its gestures on the dark screen, its charger, its power following the panel, and the compensation for the keyboard cover |
 | `drivers/soc/qcom/smp2p_sleepstate.c` | Tells the SLPI when the system suspends, for it to hold back the sensor events that aren't to wake it |
@@ -418,7 +418,8 @@ screen off: with the panel on, it is started as stock starts it (a system
 reset, tried three times with a power cycle between tries; the event queue
 cleared; the touch types set; a forced calibration; the scan mode); with
 the panel off, it is off, or, while it may wake the tablet
-(`power/wakeup`), in its low power mode watching for Samsung's double tap
+(`power/wakeup`), in its low power mode watching for Samsung's double tap,
+and a single one if asked to (`double_tap`, `single_tap`)
 (the low power operating mode, the wakeup gesture, and bit 5 of its gesture
 library's mode). A double tap comes as a gesture event, reported as
 `KEY_WAKEUP`. When the controller resets itself, reports an error or no longer
@@ -434,7 +435,7 @@ command, until the screen had been off and on. The panel's first power
 cycle, as Android starts its display, doesn't bring it back, the next one
 does, and nothing done to the controller alone. The panel driver now sends
 the panel's setting for the touchscreen again once the panel is on, and keeps
-the panel off at least a second. It must not read the setting back: a panel
+the panel off at least 0.75 s. It must not read the setting back: a panel
 that has been off for a while doesn't answer, and its left half then stays
 frozen until the next power-on.
 

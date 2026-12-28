@@ -21,6 +21,7 @@
 
 #include "msm_drv.h"
 #include "dpu_kms.h"
+#include "dpu_colorop.h"
 #include "dpu_hw_sspp.h"
 #include "dpu_hw_util.h"
 #include "dpu_trace.h"
@@ -515,7 +516,8 @@ static void _dpu_plane_setup_pixel_ext(struct dpu_hw_scaler3_cfg *scale_cfg,
 	}
 }
 
-static const struct dpu_csc_cfg *_dpu_plane_get_csc(struct dpu_sw_pipe *pipe,
+static const struct dpu_csc_cfg *_dpu_plane_get_csc(struct dpu_plane_state *pstate,
+						    struct dpu_sw_pipe *pipe,
 						    const struct msm_format *fmt)
 {
 	const struct dpu_csc_cfg *csc_ptr;
@@ -523,8 +525,11 @@ static const struct dpu_csc_cfg *_dpu_plane_get_csc(struct dpu_sw_pipe *pipe,
 	if (!MSM_FORMAT_IS_YUV(fmt))
 		return NULL;
 
-	if (BIT(DPU_SSPP_CSC_10BIT) & pipe->sspp->cap->features)
-		csc_ptr = &dpu_csc10_YUV2RGB_601L;
+	if (pstate->base.color_pipeline)
+		csc_ptr = &pstate->color.csc;
+	else if (BIT(DPU_SSPP_CSC_10BIT) & pipe->sspp->cap->features)
+		csc_ptr = dpu_hw_get_csc10_yuv2rgb(pstate->base.color_encoding,
+						   pstate->base.color_range);
 	else
 		csc_ptr = &dpu_csc_YUV2RGB_601L;
 
@@ -819,6 +824,7 @@ static int dpu_plane_atomic_check_pipe(struct dpu_plane *pdpu,
 #define MAX_DOWNSCALE_RATIO	4
 
 static int dpu_plane_atomic_check_nosspp(struct drm_plane *plane,
+					 struct drm_atomic_commit *state,
 					 struct drm_plane_state *new_plane_state,
 					 const struct drm_crtc_state *crtc_state)
 {
@@ -826,6 +832,7 @@ static int dpu_plane_atomic_check_nosspp(struct drm_plane *plane,
 	struct dpu_plane *pdpu = to_dpu_plane(plane);
 	struct dpu_plane_state *pstate = to_dpu_plane_state(new_plane_state);
 	struct drm_rect fb_rect = { 0 };
+	const struct msm_format *fmt;
 
 	min_scale = FRAC_16_16(1, MAX_UPSCALE_RATIO);
 	max_scale = MAX_DOWNSCALE_RATIO << 16;
@@ -838,6 +845,14 @@ static int dpu_plane_atomic_check_nosspp(struct drm_plane *plane,
 		DPU_DEBUG_PLANE(pdpu, "Check plane state failed (%d)\n", ret);
 		return ret;
 	}
+
+	fmt = new_plane_state->fb ? msm_framebuffer_format(new_plane_state->fb) : NULL;
+	ret = dpu_colorop_atomic_check(new_plane_state, state,
+				       fmt && MSM_FORMAT_IS_YUV(fmt),
+				       fmt && fmt->alpha_enable, &pstate->color);
+	if (ret)
+		return ret;
+
 	if (!new_plane_state->visible)
 		return 0;
 
@@ -1009,6 +1024,13 @@ static int dpu_plane_split(struct drm_plane *plane,
 	return 0;
 }
 
+/* The two rectangles of an SSPP share all but the first 1D LUT and the matrix */
+static bool dpu_plane_color_is_multirect_capable(const struct dpu_plane_state *pstate)
+{
+	return pstate->color.block != DPU_SSPP_COLOR_GAMUT &&
+	       !pstate->color.post_lut.blob;
+}
+
 static int dpu_plane_is_multirect_capable(struct dpu_hw_sspp *sspp,
 					  struct dpu_sw_pipe_cfg *pipe_cfg,
 					  const struct msm_format *fmt)
@@ -1150,6 +1172,12 @@ static int dpu_plane_try_multirect_shared(struct dpu_plane_state *pstate,
 	    prev_pipe->multirect_mode != DPU_SSPP_MULTIRECT_NONE)
 		return false;
 
+	if (!dpu_plane_color_is_multirect_capable(pstate) ||
+	    !dpu_plane_color_is_multirect_capable(prev_adjacent_pstate) ||
+	    (pstate->color.block == DPU_SSPP_COLOR_DGM &&
+	     !prev_pipe->sspp->cap->sblk->dgm_blk[1].len))
+		return false;
+
 	/* Do not validate SSPP of current plane when it is not ready */
 	if (!dpu_plane_is_multirect_capable(pipe->sspp, pipe_cfg, fmt) ||
 	    !dpu_plane_is_multirect_capable(prev_pipe->sspp, prev_pipe_cfg, prev_fmt))
@@ -1209,7 +1237,7 @@ static int dpu_plane_atomic_check(struct drm_plane *plane,
 		crtc_state = drm_atomic_get_new_crtc_state(state,
 							   plane_state->crtc);
 
-	ret = dpu_plane_atomic_check_nosspp(plane, plane_state, crtc_state);
+	ret = dpu_plane_atomic_check_nosspp(plane, state, plane_state, crtc_state);
 	if (ret)
 		return ret;
 
@@ -1217,8 +1245,8 @@ static int dpu_plane_atomic_check(struct drm_plane *plane,
 		return 0;
 
 	/*
-	 * Force resource reallocation if the format of FB or src/dst have
-	 * changed. We might need to allocate different SSPP or SSPPs for this
+	 * Force resource reallocation if the format of FB, src/dst or the color
+	 * conversion have changed. We might need to allocate different SSPP or SSPPs for this
 	 * plane than the one used previously.
 	 */
 	if (!old_plane_state || !old_plane_state->fb ||
@@ -1226,6 +1254,7 @@ static int dpu_plane_atomic_check(struct drm_plane *plane,
 	    old_plane_state->src_h != plane_state->src_h ||
 	    old_plane_state->crtc_w != plane_state->crtc_w ||
 	    old_plane_state->crtc_h != plane_state->crtc_h ||
+	    plane_state->color_mgmt_changed ||
 	    msm_framebuffer_format(old_plane_state->fb) !=
 	    msm_framebuffer_format(plane_state->fb))
 		crtc_state->planes_changed = true;
@@ -1268,7 +1297,8 @@ static int dpu_plane_assign_resource_in_stage(struct dpu_sw_pipe *pipe,
 	    drm_rect_width(&r_pipe_cfg->src_rect) > caps->split_linewidth) {
 		if (!dpu_rm_has_spare_sspp(&dpu_kms->rm, global_state, crtc))
 			return -ENODEV;
-	} else if (dpu_plane_try_multirect_parallel(pipe, pipe_cfg, r_pipe, r_pipe_cfg,
+	} else if (dpu_plane_color_is_multirect_capable(to_dpu_plane_state(plane_state)) &&
+		   dpu_plane_try_multirect_parallel(pipe, pipe_cfg, r_pipe, r_pipe_cfg,
 						    pipe->sspp,
 						    msm_framebuffer_format(plane_state->fb),
 						    caps->max_linewidth)) {
@@ -1321,6 +1351,7 @@ static int dpu_plane_virtual_assign_resources(struct drm_crtc *crtc,
 	reqs.scale = (plane_state->src_w >> 16 != plane_state->crtc_w) ||
 		(plane_state->src_h >> 16 != plane_state->crtc_h);
 
+	reqs.color = pstate->color.block;
 	reqs.rot90 = drm_rotation_90_or_270(plane_state->rotation);
 
 	for (i = 0; i < STAGES_PER_PLANE; i++) {
@@ -1381,6 +1412,9 @@ static int dpu_plane_assign_resources(struct drm_crtc *crtc,
 				dpu_kms->catalog->caps->max_linewidth);
 		return -E2BIG;
 	}
+
+	if (r_pipe->sspp && !dpu_plane_color_is_multirect_capable(pstate))
+		return -E2BIG;
 
 	return dpu_plane_atomic_check_sspp(plane, state, crtc_state);
 }
@@ -1449,7 +1483,7 @@ static void dpu_plane_flush_csc(struct dpu_plane *pdpu, struct dpu_sw_pipe *pipe
 	if (!pipe->sspp || !pipe->sspp->ops.setup_csc)
 		return;
 
-	csc_ptr = _dpu_plane_get_csc(pipe, format);
+	csc_ptr = _dpu_plane_get_csc(to_dpu_plane_state(pdpu->base.state), pipe, format);
 	if (!csc_ptr)
 		return;
 
@@ -1460,6 +1494,18 @@ static void dpu_plane_flush_csc(struct dpu_plane *pdpu, struct dpu_sw_pipe *pipe
 
 	pipe->sspp->ops.setup_csc(pipe->sspp, csc_ptr);
 
+}
+
+static void dpu_plane_flush_color(struct dpu_plane_state *pstate,
+				  struct dpu_sw_pipe *pipe)
+{
+	struct dpu_sspp_color_cfg cfg;
+
+	if (!pipe->sspp || !pipe->sspp->ops.setup_color)
+		return;
+
+	dpu_colorop_get_hw_cfg(&pstate->color, &cfg);
+	pipe->sspp->ops.setup_color(pipe, &cfg);
 }
 
 /**
@@ -1491,8 +1537,10 @@ void dpu_plane_flush(struct drm_plane *plane)
 		/* force 100% alpha */
 		_dpu_plane_color_fill(pdpu, pdpu->color_fill, 0xFF);
 	else {
-		for (i = 0; i < PIPES_PER_PLANE; i++)
+		for (i = 0; i < PIPES_PER_PLANE; i++) {
 			dpu_plane_flush_csc(pdpu, &pstate->pipe[i]);
+			dpu_plane_flush_color(pstate, &pstate->pipe[i]);
+		}
 	}
 
 	/* flag h/w flush complete */
@@ -1881,6 +1929,7 @@ static struct drm_plane *dpu_plane_init_common(struct drm_device *dev,
 					       bool inline_rotation,
 					       const uint32_t *format_list,
 					       uint32_t num_formats,
+					       bool csc10, bool gamut, bool dgm,
 					       enum dpu_sspp pipe)
 {
 	struct drm_plane *plane = NULL;
@@ -1921,6 +1970,23 @@ static struct drm_plane *dpu_plane_init_common(struct drm_device *dev,
 	drm_plane_create_rotation_property(plane,
 		    DRM_MODE_ROTATE_0, supported_rotations);
 
+	if (csc10) {
+		ret = drm_plane_create_color_properties(plane,
+				BIT(DRM_COLOR_YCBCR_BT601) |
+				BIT(DRM_COLOR_YCBCR_BT709) |
+				BIT(DRM_COLOR_YCBCR_BT2020),
+				BIT(DRM_COLOR_YCBCR_LIMITED_RANGE) |
+				BIT(DRM_COLOR_YCBCR_FULL_RANGE),
+				DRM_COLOR_YCBCR_BT601,
+				DRM_COLOR_YCBCR_LIMITED_RANGE);
+		if (ret)
+			DPU_ERROR("failed to install color properties, rc = %d\n", ret);
+	}
+
+	ret = dpu_colorop_init_pipelines(plane, gamut, dgm);
+	if (ret)
+		DPU_ERROR("failed to install color pipelines, rc = %d\n", ret);
+
 	drm_plane_enable_fb_damage_clips(plane);
 
 	DPU_DEBUG("%s created for pipe:%u id:%u\n", plane->name,
@@ -1958,6 +2024,9 @@ struct drm_plane *dpu_plane_init(struct drm_device *dev,
 				      pipe_hw->cap->features & BIT(DPU_SSPP_INLINE_ROTATION),
 				      pipe_hw->cap->sblk->format_list,
 				      pipe_hw->cap->sblk->num_formats,
+				      pipe_hw->cap->features & BIT(DPU_SSPP_CSC_10BIT),
+				      pipe_hw->cap->sblk->gamut_blk.len,
+				      pipe_hw->cap->sblk->dgm_blk[0].len,
 				      pipe);
 	if (IS_ERR(plane))
 		return plane;
@@ -1986,6 +2055,7 @@ struct drm_plane *dpu_plane_init_virtual(struct drm_device *dev,
 	struct msm_drm_private *priv = dev->dev_private;
 	struct dpu_kms *kms = to_dpu_kms(priv->kms);
 	bool has_inline_rotation = false;
+	bool has_csc10 = false, has_gamut = false, has_dgm = false;
 	const u32 *format_list = NULL;
 	u32 num_formats = 0;
 	int i;
@@ -1996,6 +2066,10 @@ struct drm_plane *dpu_plane_init_virtual(struct drm_device *dev,
 
 		if (test_bit(DPU_SSPP_INLINE_ROTATION, &cfg->features))
 			has_inline_rotation = true;
+
+		has_csc10 |= test_bit(DPU_SSPP_CSC_10BIT, &cfg->features);
+		has_gamut |= cfg->sblk->gamut_blk.len > 0;
+		has_dgm |= cfg->sblk->dgm_blk[0].len > 0;
 
 		if (!format_list ||
 		    cfg->sblk->csc_blk.len) {
@@ -2008,6 +2082,7 @@ struct drm_plane *dpu_plane_init_virtual(struct drm_device *dev,
 				      has_inline_rotation,
 				      format_list,
 				      num_formats,
+				      has_csc10, has_gamut, has_dgm,
 				      SSPP_NONE);
 	if (IS_ERR(plane))
 		return plane;

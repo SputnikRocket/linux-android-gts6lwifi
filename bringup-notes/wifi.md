@@ -253,3 +253,26 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   comes without the end of its A-MSDU. Only that frame is dropped now. To be
   tested; the log then has "dropping a partial amsdu", and Wi-Fi stays
   connected.
+
+- 2026-12-28 `5ef609797` **wifi: ath10k: give the delay of net detect in milliseconds**
+  The firmware reads the delay before the first scan in milliseconds, and got
+  seconds.
+
+- 2026-12-28 `6d6a2b00f` **wifi: mac80211: let devices keep a scheduled scan in WoWLAN**
+  mac80211 stopped a scheduled scan before each suspend. A driver can now say
+  that its firmware keeps it.
+
+- 2026-12-28 `a5965072b` **wifi: ath10k: let the firmware run scheduled scans**
+  The firmware looks for the networks that Android names, by itself, also
+  while the tablet sleeps, and wakes it when it finds one (Qualcomm's network
+  list offload, which stock uses). Needs `WMI_SERVICE_NLO`. To be tested.
+
+- 2026-12-28 `94ab8deba` **wifi: ath10k: support the Android packet filter of the firmware**
+  Android's network stack writes a program for the firmware that drops the
+  packets nobody needs, before they wake the tablet. It comes in as Qualcomm's
+  vendor command, as AOSP has no standard one. Needs
+  `WMI_SERVICE_BPF_OFFLOAD`. To be tested.
+
+- 2026-12-28 `77a92234b` **wifi: ath10k: report the radio's statistics of WCN3990 in the survey**
+  How long the radio was on, sent, received and scanned, and how busy the
+  channel in use is. To be tested.

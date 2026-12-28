@@ -530,6 +530,9 @@ frozen until the next power-on.
 * **To be tested**: distances to access points with 802.11mc, through
   cfg80211's peer measurements (`WMI_SERVICE_RTT`). `iw phy` lists them
   under "PEER_MEASUREMENTS" if the firmware can.
+* **To be tested**: Wi-Fi Aware's discovery and messages (NAN,
+  `WMI_SERVICE_NAN`). The firmware does all of it; ath10k passes its messages
+  on through Qualcomm's vendor command 171, which `iw phy` doesn't name.
 * The factory's MAC address is in a file on stock's `efs` partition. The
   AOSP build gives it to ath10k (`ath10k_core`'s `mac_address` parameter)
   before it starts the modem. Without it, ath10k takes the firmware's, or a

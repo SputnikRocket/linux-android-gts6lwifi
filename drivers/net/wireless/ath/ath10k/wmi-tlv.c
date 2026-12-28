@@ -14,6 +14,7 @@
 #include "wmi-tlv.h"
 #include "apf.h"
 #include "ftm.h"
+#include "nan.h"
 #include "p2p.h"
 #include "testmode.h"
 #include "txrx.h"
@@ -689,6 +690,38 @@ static void ath10k_wmi_tlv_event_oem_response(struct ath10k *ar,
 	kfree(tb);
 }
 
+static void ath10k_wmi_tlv_event_nan(struct ath10k *ar, struct sk_buff *skb)
+{
+	const struct wmi_tlv_nan_ev *ev;
+	const void **tb;
+	const u8 *data;
+	u32 len;
+
+	tb = ath10k_wmi_tlv_parse_alloc(ar, skb->data, skb->len, GFP_ATOMIC);
+	if (IS_ERR(tb)) {
+		ath10k_warn(ar, "failed to parse nan event: %ld\n",
+			    PTR_ERR(tb));
+		return;
+	}
+
+	ev = tb[WMI_TLV_TAG_STRUCT_NAN_EVENT_HDR];
+	data = tb[WMI_TLV_TAG_ARRAY_BYTE];
+	if (!ev || !data)
+		goto out;
+
+	/* The data is padded */
+	len = __le32_to_cpu(ev->data_len);
+	if (len > ath10k_wmi_tlv_len(data)) {
+		ath10k_warn(ar, "invalid nan event data len %u\n", len);
+		goto out;
+	}
+
+	ath10k_nan_event(ar, data, len);
+
+out:
+	kfree(tb);
+}
+
 static void ath10k_wmi_tlv_event_bpf_capability(struct ath10k *ar,
 						struct sk_buff *skb)
 {
@@ -1041,6 +1074,9 @@ static void ath10k_wmi_tlv_op_rx(struct ath10k *ar, struct sk_buff *skb)
 		break;
 	case WMI_TLV_OEM_RESPONSE_EVENTID:
 		ath10k_wmi_tlv_event_oem_response(ar, skb);
+		break;
+	case WMI_TLV_NAN_EVENTID:
+		ath10k_wmi_tlv_event_nan(ar, skb);
 		break;
 	case WMI_TLV_BPF_CAPABILITY_INFO_EVENTID:
 		ath10k_wmi_tlv_event_bpf_capability(ar, skb);
@@ -4625,6 +4661,38 @@ int ath10k_wmi_tlv_oem_req(struct ath10k *ar, const void *data, u32 len)
 	       len);
 
 	return ath10k_wmi_cmd_send(ar, skb, WMI_TLV_OEM_REQ_CMDID);
+}
+
+int ath10k_wmi_tlv_nan_req(struct ath10k *ar, const void *data, u32 len)
+{
+	struct wmi_tlv_nan_host_config *config;
+	u32 aligned_len = roundup(len, 4);
+	struct wmi_tlv_nan_cmd *cmd;
+	struct sk_buff *skb;
+	void *ptr;
+
+	skb = ath10k_wmi_alloc_skb(ar, sizeof(struct wmi_tlv) + sizeof(*cmd) +
+				   sizeof(struct wmi_tlv) + aligned_len +
+				   2 * sizeof(struct wmi_tlv) + sizeof(*config));
+	if (!skb)
+		return -ENOMEM;
+
+	ptr = skb->data;
+	cmd = ath10k_wmi_tlv_put(&ptr, WMI_TLV_TAG_STRUCT_NAN_CMD_PARAM,
+				 sizeof(*cmd));
+	cmd->data_len = __cpu_to_le32(len);
+
+	memcpy(ath10k_wmi_tlv_put(&ptr, WMI_TLV_TAG_ARRAY_BYTE, aligned_len),
+	       data, len);
+
+	ptr = ath10k_wmi_tlv_put(&ptr, WMI_TLV_TAG_ARRAY_STRUCT,
+				 sizeof(struct wmi_tlv) + sizeof(*config));
+	config = ath10k_wmi_tlv_put(&ptr, WMI_TLV_TAG_STRUCT_NAN_HOST_CONFIG,
+				    sizeof(*config));
+	config->flags = __cpu_to_le32(WMI_TLV_NAN_FLAG_RANGING_INITIATOR |
+				      WMI_TLV_NAN_FLAG_RANGING_RESPONDER);
+
+	return ath10k_wmi_cmd_send(ar, skb, WMI_TLV_NAN_CMDID);
 }
 
 int ath10k_wmi_tlv_bpf_get_capability(struct ath10k *ar)

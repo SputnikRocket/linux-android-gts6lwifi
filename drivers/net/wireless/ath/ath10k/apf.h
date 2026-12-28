@@ -4,6 +4,7 @@
 
 #include <linux/completion.h>
 #include <linux/types.h>
+#include <net/cfg80211.h>
 
 struct ath10k;
 struct ath10k_vif;
@@ -60,8 +61,9 @@ enum ath10k_packet_filter_attr {
 	ATH10K_PACKET_FILTER_ATTR_MAX = __ATH10K_PACKET_FILTER_ATTR_LAST - 1,
 };
 
+extern const struct wiphy_vendor_command ath10k_apf_vendor_cmd;
+
 void ath10k_apf_start(struct ath10k *ar);
-void ath10k_apf_register(struct ath10k *ar);
 void ath10k_apf_vdev_init(struct ath10k_vif *arvif);
 void ath10k_apf_event_capability(struct ath10k *ar, u32 version, u32 max_len);
 void ath10k_apf_event_memory(struct ath10k *ar, u32 vdev_id, u32 offset,

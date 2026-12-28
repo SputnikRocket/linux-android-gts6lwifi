@@ -64,6 +64,11 @@ properties:
   clock-names:
     const: mclk1
 
+  wakeup-source:
+    description:
+      The interrupt can wake the system, for the DSP's voice triggers.
+    type: boolean
+
   '#sound-dai-cells':
     const: 1
 

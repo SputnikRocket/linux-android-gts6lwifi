@@ -1144,6 +1144,8 @@ EXPORT_SYMBOL_GPL(wm_adsp_event);
 int wm_adsp2_component_probe(struct wm_adsp *dsp, struct snd_soc_component *component)
 {
 	struct snd_soc_dapm_context *dapm = snd_soc_component_to_dapm(component);
+	struct cs_dsp_coeff_ctl *cs_ctl;
+	struct wm_coeff_ctl *ctl;
 	char preload[32];
 
 	if (!dsp->cs_dsp.no_core_startstop) {
@@ -1155,17 +1157,43 @@ int wm_adsp2_component_probe(struct wm_adsp *dsp, struct snd_soc_component *comp
 
 	dsp->component = component;
 
+	/*
+	 * The card may have been bound before, and the firmware's controls
+	 * went with it: give the new one those of the firmware seen so far.
+	 */
+	scoped_guard(mutex, &dsp->cs_dsp.pwr_lock) {
+		list_for_each_entry(cs_ctl, &dsp->cs_dsp.ctl_list, list) {
+			ctl = cs_ctl->priv;
+			if (ctl)
+				schedule_work(&ctl->work);
+		}
+	}
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(wm_adsp2_component_probe);
 
 int wm_adsp2_component_remove(struct wm_adsp *dsp, struct snd_soc_component *component)
 {
+	struct cs_dsp_coeff_ctl *cs_ctl;
+	struct wm_coeff_ctl *ctl;
+
 	if (!dsp)
 		return 0;
 
 	if (!dsp->component)
 		return 0;
+
+	/* Nothing may add controls to the component from here on */
+	flush_work(&dsp->boot_work);
+	list_for_each_entry(cs_ctl, &dsp->cs_dsp.ctl_list, list) {
+		ctl = cs_ctl->priv;
+		if (ctl)
+			cancel_work_sync(&ctl->work);
+	}
+
+	/* The preload pin goes with the card: the next one starts without */
+	dsp->preloaded = false;
 
 	cs_dsp_cleanup_debugfs(&dsp->cs_dsp);
 	dsp->component = NULL;
@@ -1815,6 +1843,7 @@ int wm_adsp_compr_handle_irq(struct wm_adsp *dsp)
 {
 	struct wm_adsp_compr_buf *buf;
 	struct wm_adsp_compr *compr;
+	bool triggered = false;
 	int ret = 0;
 
 	mutex_lock(&dsp->cs_dsp.pwr_lock);
@@ -1847,12 +1876,16 @@ int wm_adsp_compr_handle_irq(struct wm_adsp *dsp)
 		}
 
 		if (wm_adsp_fw[dsp->fw].voice_trigger && buf->irq_count == 2)
-			ret = WM_ADSP_COMPR_VOICE_TRIGGER;
+			triggered = true;
 
 out_notify:
 		if (compr && compr->stream)
 			snd_compr_fragment_elapsed(compr->stream);
 	}
+
+	/* Whichever buffer it was: a later one doesn't hide it */
+	if (triggered)
+		ret = WM_ADSP_COMPR_VOICE_TRIGGER;
 
 out:
 	mutex_unlock(&dsp->cs_dsp.pwr_lock);

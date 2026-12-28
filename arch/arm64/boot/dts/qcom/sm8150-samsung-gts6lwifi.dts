@@ -657,6 +657,23 @@
 				sound-dai = <&mdss_dp>;
 			};
 		};
+
+		/*
+		 * What the codec's own DSP hears while it listens for a
+		 * hotword, read from it over SPI. Last, to leave the numbers
+		 * of the PCMs above as they are.
+		 */
+		hotword-dai-link {
+			link-name = "Hotword";
+
+			cpu {
+				sound-dai = <&audio_codec 6>;
+			};
+
+			codec {
+				sound-dai = <&audio_codec 7>;
+			};
+		};
 	};
 
 	/*
@@ -1976,6 +1993,8 @@
 	 * The audio codec, a CS48L33, as on stock: its interrupt on GPIO 12,
 	 * its reset on PM8150L's GPIO 2, and its microphone supply and bias
 	 * at stock's 2.0 V and 1.8 V. Both microphones are differential.
+	 * Its MCLK1 is the PMIC's 32 kHz clock, which keeps running while the
+	 * tablet sleeps, so that its DSP can listen for a hotword then.
 	 */
 	audio_codec: codec@0 {
 		compatible = "cirrus,cs48l33";
@@ -1983,7 +2002,11 @@
 		spi-max-frequency = <25000000>;
 
 		interrupts-extended = <&tlmm 12 IRQ_TYPE_LEVEL_LOW>;
+		wakeup-source;
 		reset-gpios = <&pm8150l_gpios 2 GPIO_ACTIVE_LOW>;
+
+		clocks = <&sleep_clk>;
+		clock-names = "mclk1";
 
 		vdd-a-supply = <&vreg_s4a_1p8>;
 		vdd-io-supply = <&vreg_s4a_1p8>;

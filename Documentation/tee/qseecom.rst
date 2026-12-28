@@ -119,6 +119,11 @@ Buffers the secure world reads are copied through kernel-only memory, so user
 space cannot change them after validation while the secure world is reading
 them.
 
+Some applications answer over the request instead of in the response buffer. A
+request passed as MEMREF_INOUT is copied back as the application left it. That
+is refused along with address patches, whose physical addresses it would
+reveal.
+
 The size of a MEMREF_OUTPUT is **not** updated on return. QSEECOM reports no
 response length, so there is nothing to report one from; the size a caller
 passes in is the size of the buffer it offered, and how much of it is

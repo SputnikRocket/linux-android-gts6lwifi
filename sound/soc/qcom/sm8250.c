@@ -118,6 +118,18 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 
+	/*
+	 * DisplayPort: as the stream that starts it, which knows what the
+	 * display takes, up to 7.1 at 192 kHz and 24 bits. A compressed stream
+	 * has no parameters here (soc_compr_set_params_fe()), and gets those
+	 * below.
+	 */
+	if (cpu_dai->id == DISPLAY_PORT_RX && rate->max) {
+		channels->min = max(channels->min, 2U);
+		channels->max = max(channels->max, 2U);
+		return 0;
+	}
+
 	rate->min = rate->max = 48000;
 
 	/*

@@ -660,8 +660,9 @@
 
 		/*
 		 * What the codec's own DSP hears while it listens for a
-		 * hotword, read from it over SPI. Last, to leave the numbers
-		 * of the PCMs above as they are.
+		 * hotword, read from it over SPI. Here and below, new links
+		 * come last, to leave the numbers of the PCMs above as they
+		 * are.
 		 */
 		hotword-dai-link {
 			link-name = "Hotword";
@@ -672,6 +673,43 @@
 
 			codec {
 				sound-dai = <&audio_codec 7>;
+			};
+		};
+
+		/*
+		 * USB headphones, which the ADSP plays on through the USB
+		 * controller by itself, while the CPU sleeps
+		 */
+		usb-dai-link {
+			link-name = "USB Playback";
+
+			cpu {
+				sound-dai = <&q6afedai USB_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&q6usbdai USB_RX>;
+			};
+		};
+
+		mm7-dai-link {
+			link-name = "MultiMedia7";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA7>;
+			};
+		};
+
+		/* An app's own multichannel or high-resolution sound, to a display */
+		mm8-dai-link {
+			link-name = "MultiMedia8";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA8>;
 			};
 		};
 	};

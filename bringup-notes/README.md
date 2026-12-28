@@ -9,7 +9,7 @@ each. Commits that only edit the documentation are left out.
 | --- | --- |
 | [Display](display.md) | 93 |
 | [Touchscreen](touchscreen.md) | 22 |
-| [S Pen](s-pen.md) | 12 |
+| [S Pen](s-pen.md) | 17 |
 | [GPU](gpu.md) | 10 |
 | [Video codecs](video-codecs.md) | 45 |
 | [Cameras](cameras.md) | 35 |
@@ -21,7 +21,7 @@ each. Commits that only edit the documentation are left out.
 | [Remote processors](remote-processors.md) | 7 |
 | [Sensors](sensors.md) | 12 |
 | [Vibrator](vibrator.md) | 4 |
-| [Keys and cover](keys-and-cover.md) | 16 |
+| [Keys and cover](keys-and-cover.md) | 17 |
 | [Storage](storage.md) | 14 |
 | [Power and thermal](power-and-thermal.md) | 15 |
 | [Platform](platform.md) | 15 |

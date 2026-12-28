@@ -39,7 +39,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Suspend | Works | [power and thermal](bringup-notes/power-and-thermal.md) |
 | Debug UART | `uart2` (GPIO 85/86) as `ttyMSM0`, 115200n8 | [boot and diagnostics](bringup-notes/boot-and-diagnostics.md) |
 | Keyboard cover with touchpad (EF-DT860), on the pogo pins | Keys, touchpad, waking by a key, and fast charging with the cover attached (written from Samsung's driver, to be tested) | [Keys and cover](bringup-notes/keys-and-cover.md) |
-| S Pen: Wacom W9021 | To be tested: position, pressure, tilt, height, the side button, whether the pen is on the tablet's back, and the compensation for the keyboard cover | [S Pen](bringup-notes/s-pen.md) |
+| S Pen: Wacom W9021 | To be tested: position, pressure, tilt, height, the side button, whether the pen is on the tablet's back, gestures that wake the tablet, charging the pen, and the compensation for the keyboard cover | [S Pen](bringup-notes/s-pen.md) |
 | Grip sensors: two A96T356 | To be tested: IIO proximity sensors with events, for the AOSP tree's sensors HAL | [sensors](bringup-notes/sensors.md) |
 | Fingerprint sensor | Not yet: no mainline driver | |
 
@@ -65,7 +65,7 @@ board's configuration, documentation and boot diagnostics.
 | `drivers/ufs/host/ufs-qcom.c`, `drivers/ufs/core/ufshcd.c` | The adaptation time of the device's receivers, and the write booster of the tablet's UFS 3.0 device |
 | `drivers/input/touchscreen/fts1ba90a.c` | The touchscreen driver, with Samsung's game mode |
 | `drivers/input/keyboard/samsung-ef-dt860.c`, `drivers/fpga/ice40-spi.c` | The keyboard cover's driver; the supply of the FPGA between the pogo pins and the I2C bus, and its image in transfers that the SPI controller's DMA takes |
-| `drivers/input/touchscreen/wacom_w9000.c` | The S Pen digitizer's driver: the W9021, its tilt, the pen on the tablet's back, its power following the panel, and the compensation for the keyboard cover |
+| `drivers/input/touchscreen/wacom_w9000.c` | The S Pen digitizer's driver: the W9021, its tilt, the pen on the tablet's back, its gestures on the dark screen, its charger, its power following the panel, and the compensation for the keyboard cover |
 | `drivers/soc/qcom/smp2p_sleepstate.c` | Tells the SLPI when the system suspends, for it to hold back the sensor events that aren't to wake it |
 | `drivers/extcon/extcon-sm5705.c` | The SM5705's MUIC: USB's data lines, the port's type, the USB role on its way to the controller, Samsung AFC and Quick Charge 2.0, the port's supply with the Type-C controller's Rp or PD contract, keeping the tablet awake on a computer's port, and whether the keyboard cover is attached |
 | `drivers/usb/typec/s2mm005.c` | The S2MM005 USB Type-C and PD controller, with DisplayPort alternate mode and the PD contract |

@@ -1409,6 +1409,10 @@
 		compatible = "siliconmitus,sm5705-charger";
 		reg = <0x49>;
 
+		interrupts-extended = <&tlmm 41 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&charger_int_n>;
+		pinctrl-names = "default";
+
 		/* The battery's thermistor, as the fuel gauge's */
 		io-channels = <&pm8150l_adc ADC5_AMUX_THM1_100K_PU>;
 		io-channel-names = "temp";
@@ -1419,6 +1423,10 @@
 
 		monitored-battery = <&battery>;
 		siliconmitus,fuel-gauge = <&fuel_gauge>;
+
+		/* A charging dock, on the pogo pins */
+		charging_dock: dock {
+		};
 
 		/* USB OTG: the charger's boost powers the port */
 		otg_vbus: usb-otg-vbus {
@@ -1535,8 +1543,8 @@
 		io-channels = <&pm8150l_adc ADC5_AMUX_THM1_100K_PU>;
 		io-channel-names = "temp";
 
-		/* The USB port, which the charger charges from */
-		power-supplies = <&muic>;
+		/* The USB port and the dock, which the charger charges from */
+		power-supplies = <&muic>, <&charging_dock>;
 
 		monitored-battery = <&battery>;
 
@@ -2150,6 +2158,13 @@
 
 	cam_vio_en: cam-vio-en-state {
 		pins = "gpio54";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	charger_int_n: charger-int-n-state {
+		pins = "gpio41";
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;

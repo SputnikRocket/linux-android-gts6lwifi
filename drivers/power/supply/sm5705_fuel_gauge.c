@@ -26,7 +26,9 @@
  * With its interrupt, the gauge wakes the system when the battery's voltage
  * falls too low, for userspace to shut down. In deep cold the voltage
  * collapses long before the state of charge is at 0: the driver then reports
- * the battery as empty, as Samsung's does.
+ * the battery as empty, as Samsung's does. In suspend, the gauge also wakes
+ * the system as the state of charge gets low, so that userspace doesn't have
+ * to check it often.
  *
  * The register formats are those of Samsung's driver for the Galaxy Tab S6
  * (SM-T860).
@@ -65,6 +67,7 @@
 #define SM5705_FG_REG_INT_MASK		0x03
 #define SM5705_FG_REG_STATUS		0x04
 #define SM5705_FG_ALARM_VOLTAGE		BIT(0)	/* in CNTL, INT and STATUS */
+#define SM5705_FG_ALARM_SOC		BIT(3)
 #define SM5705_FG_REG_SOC		0x05	/* percent, 8.8 */
 #define SM5705_FG_REG_OCV		0x06	/* volts, 4.11 */
 #define SM5705_FG_REG_VOLTAGE		0x07	/* volts, 3.11 */
@@ -72,6 +75,7 @@
 #define SM5705_FG_REG_TEMP		0x09	/* degrees, sign and 7.8 */
 #define SM5705_FG_REG_SOC_CYCLE		0x0a
 #define SM5705_FG_REG_V_ALARM		0x0c	/* volts, 8.8 */
+#define SM5705_FG_REG_SOC_ALARM		0x0e	/* percent, 8.8 */
 #define SM5705_FG_REG_OP_STATUS		0x10
 #define SM5705_FG_OP_STATUS_MODEL	BIT(4)	/* a battery model is loaded */
 #define SM5705_FG_REG_TOPOFF_SOC	0x12
@@ -150,6 +154,12 @@
 #define SM5705_FG_ALARM_EMPTY_DECIDEG	(-100)
 /* For userspace to see the battery's state before the system suspends again */
 #define SM5705_FG_ALARM_AWAKE_MS	5000
+
+/*
+ * In suspend, the state of charge to wake the system at, for Android's low
+ * battery warning, and then at every percent below
+ */
+#define SM5705_FG_ALARM_SOC_PERCENT	15
 
 /* How often the gauge is corrected: Samsung's */
 #define SM5705_FG_UPDATE_MS		30000
@@ -434,14 +444,15 @@ static unsigned int sm5705_fg_model_reg(struct sm5705_fg *fg, unsigned int reg)
 	return 0;
 }
 
-/* The voltage alarm only, as Samsung's */
+/* The voltage alarm only, as Samsung's; the state of charge's in suspend */
 static int sm5705_fg_enable_alarm(struct sm5705_fg *fg)
 {
 	unsigned int val;
 	int ret;
 
 	ret = regmap_write(fg->regmap, SM5705_FG_REG_INT_MASK,
-			   SM5705_FG_CNTL_ALARMS & ~SM5705_FG_ALARM_VOLTAGE);
+			   SM5705_FG_CNTL_ALARMS & ~(SM5705_FG_ALARM_VOLTAGE |
+						     SM5705_FG_ALARM_SOC));
 	if (!ret)
 		ret = regmap_write(fg->regmap, SM5705_FG_REG_V_ALARM,
 				   SM5705_FG_ALARM_MV * 256 / 1000);
@@ -1011,11 +1022,18 @@ static irqreturn_t sm5705_fg_irq(int irq, void *data)
 	    sm5705_fg_read(fg, SM5705_FG_REG_STATUS, &status))
 		return IRQ_NONE;
 
-	if (!(events & status & SM5705_FG_ALARM_VOLTAGE))
-		return IRQ_HANDLED;
+	/* Once: held by it, the line couldn't tell of a low voltage */
+	if (events & SM5705_FG_ALARM_SOC)
+		regmap_clear_bits(fg->regmap, SM5705_FG_REG_CNTL,
+				  SM5705_FG_ALARM_SOC);
 
-	dev_warn(fg->dev, "the battery's voltage is low\n");
-	WRITE_ONCE(fg->low, true);
+	if (events & status & SM5705_FG_ALARM_VOLTAGE) {
+		dev_warn(fg->dev, "the battery's voltage is low\n");
+		WRITE_ONCE(fg->low, true);
+	} else if (!(events & SM5705_FG_ALARM_SOC)) {
+		return IRQ_HANDLED;
+	}
+
 	pm_wakeup_event(fg->dev, SM5705_FG_ALARM_AWAKE_MS);
 	power_supply_changed(fg->psy);
 	return IRQ_HANDLED;
@@ -1041,6 +1059,40 @@ static int sm5705_fg_setup_alarm(struct sm5705_fg *fg, int irq)
 	return devm_pm_set_wake_irq(fg->dev, irq);
 }
 
+/* For the next percent that userspace has to know of at once */
+static int sm5705_fg_suspend(struct device *dev)
+{
+	struct sm5705_fg *fg = i2c_get_clientdata(to_i2c_client(dev));
+	unsigned int soc, percent;
+	int ret;
+
+	if (to_i2c_client(dev)->irq <= 0 || !device_may_wakeup(dev))
+		return 0;
+
+	ret = regmap_read(fg->regmap, SM5705_FG_REG_SOC, &soc);
+	if (ret)
+		goto err;
+
+	percent = DIV_ROUND_CLOSEST(soc, 256);
+	if (percent < 2) {
+		ret = regmap_clear_bits(fg->regmap, SM5705_FG_REG_CNTL,
+					SM5705_FG_ALARM_SOC);
+	} else {
+		/* Below the half that is rounded up to the percent before */
+		percent = min(percent - 1, SM5705_FG_ALARM_SOC_PERCENT);
+		ret = sm5705_fg_set(fg, SM5705_FG_REG_SOC_ALARM,
+				    percent * 256 + 127);
+		if (!ret)
+			ret = regmap_set_bits(fg->regmap, SM5705_FG_REG_CNTL,
+					      SM5705_FG_ALARM_SOC);
+	}
+err:
+	/* Not worth staying awake for: the voltage alarm is still there */
+	if (ret)
+		dev_warn(dev, "cannot set the low battery alarm: %d\n", ret);
+	return 0;
+}
+
 /* The work's timer doesn't count the time in suspend */
 static int sm5705_fg_resume(struct device *dev)
 {
@@ -1052,7 +1104,7 @@ static int sm5705_fg_resume(struct device *dev)
 	return 0;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(sm5705_fg_pm_ops, NULL,
+static DEFINE_SIMPLE_DEV_PM_OPS(sm5705_fg_pm_ops, sm5705_fg_suspend,
 				sm5705_fg_resume);
 
 static const struct regmap_config sm5705_fg_regmap_config = {

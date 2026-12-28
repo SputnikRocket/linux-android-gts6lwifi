@@ -20,6 +20,7 @@
 #include <linux/jiffies.h>
 #include <linux/lockdep.h>
 #include <linux/minmax.h>
+#include <linux/pm_wakeup.h>
 #include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
@@ -36,6 +37,7 @@
 
 /* Commands */
 #define CMD_QUERY		0x2a
+#define CMD_SURVEY_SCREEN	0x2b	/* watch for gestures of the pen as well */
 #define CMD_SURVEY_EXIT		0x2d	/* scan for the pen on the screen */
 #define CMD_SCAN_STOP		0x30
 #define CMD_SCAN_START		0x31	/* 133 times a second, the default */
@@ -55,6 +57,13 @@
 /* Message types, where messages have one */
 #define MSG_TYPE_MASK		GENMASK(3, 0)
 #define MSG_TYPE_COORD		1
+#define MSG_TYPE_GESTURE	3
+
+/* A gesture's message, sent in the survey mode with gestures */
+#define MSG_GESTURE_BUTTON	BIT(5)		/* byte 0: with the side button */
+#define MSG_GESTURE_ID_MASK	GENMASK(3, 0)	/* byte 6 */
+#define MSG_GESTURE_HOVER	2
+#define MSG_GESTURE_DOUBLE_TAP	4
 
 /* The pressure in messages that have a type: the bits above it aren't part of it */
 #define MSG_TYPED_PRESSURE_MASK	GENMASK(11, 0)
@@ -64,7 +73,8 @@
  *		   coordinates in what the controller sends, without a command.
  * @msg_typed: messages say what they are in their first byte's lower half
  * @has_tilt: the query has the tilt's range, and messages have the tilt
- * @has_survey: has a survey mode, in which it only senses the pen in its slot
+ * @has_survey: has survey modes, in which it only senses the pen in its slot,
+ *		or also watches for a few gestures of the pen on the screen
  * @has_cover: can compensate for the metal and the magnets of a keyboard cover
  */
 struct wacom_w9000_variant {
@@ -82,6 +92,8 @@ enum wacom_w9000_mode {
 	WACOM_W9000_OFF,
 	/* Powered, sensing the pen in its slot only */
 	WACOM_W9000_SURVEY,
+	/* The same, and watching for the pen's gestures on the dark screen */
+	WACOM_W9000_SURVEY_GESTURES,
 	/* Scanning for the pen on the screen */
 	WACOM_W9000_SCAN,
 };
@@ -126,6 +138,8 @@ struct wacom_w9000_data {
 	bool reset_pending;
 	/* Left as it is, whatever the panel and the input device do */
 	bool suspended;
+	/* The pen-inserted interrupt was armed to wake the system */
+	bool pen_inserted_wake;
 };
 
 static int wacom_w9000_recv(struct i2c_client *client, u8 len, u8 *data)
@@ -244,6 +258,10 @@ static void wacom_w9000_report_pen_inserted(struct wacom_w9000_data *wacom_data)
 
 	input_report_switch(wacom_data->input_dev, SW_PEN_INSERTED, inserted);
 	input_sync(wacom_data->input_dev);
+
+	/* The pen makes no gestures while it is in its slot */
+	if (device_may_wakeup(&wacom_data->client->dev))
+		schedule_work(&wacom_data->update_work);
 }
 
 static void wacom_w9000_enable_irqs(struct wacom_w9000_data *wacom_data)
@@ -298,16 +316,28 @@ static void wacom_w9000_power_off(struct wacom_w9000_data *wacom_data)
 	wacom_w9000_release_pen(wacom_data);
 }
 
-/* Switch between the survey and the scan mode, with the controller powered */
-static int wacom_w9000_set_survey(struct wacom_w9000_data *wacom_data, bool survey)
+static bool wacom_w9000_is_survey(enum wacom_w9000_mode mode)
+{
+	return mode == WACOM_W9000_SURVEY || mode == WACOM_W9000_SURVEY_GESTURES;
+}
+
+/* Switch between the survey and scan modes, with the controller powered */
+static int wacom_w9000_send_mode(struct wacom_w9000_data *wacom_data,
+				 enum wacom_w9000_mode mode)
 {
 	struct i2c_client *client = wacom_data->client;
-	u8 command = survey ? CMD_SURVEY_SLOT : CMD_SURVEY_EXIT;
+	bool survey = wacom_w9000_is_survey(mode);
 	unsigned long now = jiffies;
+	u8 command;
 	int res;
 
-	/* Not while it still goes into the survey mode */
-	if (wacom_data->mode == WACOM_W9000_SURVEY &&
+	if (mode == WACOM_W9000_SURVEY_GESTURES)
+		command = CMD_SURVEY_SCREEN;
+	else
+		command = survey ? CMD_SURVEY_SLOT : CMD_SURVEY_EXIT;
+
+	/* Not while it still goes into a survey mode */
+	if (wacom_w9000_is_survey(wacom_data->mode) &&
 	    time_before(now, wacom_data->survey_time))
 		msleep(jiffies_to_msecs(wacom_data->survey_time - now));
 
@@ -315,12 +345,10 @@ static int wacom_w9000_set_survey(struct wacom_w9000_data *wacom_data, bool surv
 
 	res = i2c_master_send(client, &command, sizeof(command));
 	if (res == sizeof(command)) {
+		wacom_data->mode = mode;
 		if (survey) {
-			wacom_data->mode = WACOM_W9000_SURVEY;
 			wacom_data->survey_time = jiffies + msecs_to_jiffies(SURVEY_DELAY_MS);
 			wacom_w9000_release_pen(wacom_data);
-		} else {
-			wacom_data->mode = WACOM_W9000_SCAN;
 		}
 	}
 
@@ -339,7 +367,6 @@ static int wacom_w9000_set_survey(struct wacom_w9000_data *wacom_data, bool surv
 static int wacom_w9000_set_mode(struct wacom_w9000_data *wacom_data,
 				enum wacom_w9000_mode mode)
 {
-	bool survey = mode == WACOM_W9000_SURVEY;
 	bool was_off = wacom_data->mode == WACOM_W9000_OFF;
 	int error;
 
@@ -352,7 +379,7 @@ static int wacom_w9000_set_mode(struct wacom_w9000_data *wacom_data,
 	}
 
 	if (!was_off) {
-		error = wacom_w9000_set_survey(wacom_data, survey);
+		error = wacom_w9000_send_mode(wacom_data, mode);
 		if (!error)
 			return 0;
 
@@ -365,8 +392,8 @@ static int wacom_w9000_set_mode(struct wacom_w9000_data *wacom_data,
 	if (error)
 		return error;
 
-	if (survey) {
-		error = wacom_w9000_set_survey(wacom_data, true);
+	if (wacom_w9000_is_survey(mode)) {
+		error = wacom_w9000_send_mode(wacom_data, mode);
 		if (error)
 			wacom_w9000_power_off(wacom_data);
 	}
@@ -438,6 +465,24 @@ static int wacom_w9000_update_cover(struct wacom_w9000_data *wacom_data)
 	return 0;
 }
 
+/*
+ * With the screen off, watch for the pen's gestures if they may wake the
+ * system, unless the pen is in its slot: that takes less power.
+ */
+static enum wacom_w9000_mode wacom_w9000_idle_mode(struct wacom_w9000_data *wacom_data)
+{
+	bool gestures = wacom_data->variant->has_survey &&
+			device_may_wakeup(&wacom_data->client->dev);
+
+	if (!wacom_data->pen_inserted_gpio)
+		return gestures ? WACOM_W9000_SURVEY_GESTURES : WACOM_W9000_OFF;
+
+	if (gestures && !gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio))
+		return WACOM_W9000_SURVEY_GESTURES;
+
+	return WACOM_W9000_SURVEY;
+}
+
 /* Bring the controller to the mode it should be in */
 static int wacom_w9000_update(struct wacom_w9000_data *wacom_data, bool open)
 {
@@ -460,10 +505,8 @@ static int wacom_w9000_update(struct wacom_w9000_data *wacom_data, bool open)
 
 	if (open && READ_ONCE(wacom_data->panel_on))
 		mode = WACOM_W9000_SCAN;
-	else if (wacom_data->pen_inserted_gpio)
-		mode = WACOM_W9000_SURVEY;
 	else
-		mode = WACOM_W9000_OFF;
+		mode = wacom_w9000_idle_mode(wacom_data);
 
 	error = wacom_w9000_set_mode(wacom_data, mode);
 	if (error)
@@ -541,7 +584,39 @@ static void wacom_w9000_report_tilt(struct wacom_w9000_data *wacom_data,
 	input_report_abs(wacom_data->input_dev, ABS_TILT_Y, tilt_y);
 }
 
-static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
+/*
+ * A gesture on the dark screen: the pen's side button pressed over it, to
+ * write a note, or a double tap, to turn it on
+ */
+static void wacom_w9000_gesture(struct wacom_w9000_data *wacom_data, const u8 *data)
+{
+	unsigned int key;
+
+	/* A message from before the screen was turned on */
+	if (wacom_data->mode != WACOM_W9000_SURVEY_GESTURES)
+		return;
+
+	switch (data[6] & MSG_GESTURE_ID_MASK) {
+	case MSG_GESTURE_HOVER:
+		if (!(data[0] & MSG_GESTURE_BUTTON))
+			return;
+		key = KEY_MEMO;
+		break;
+	case MSG_GESTURE_DOUBLE_TAP:
+		key = KEY_WAKEUP;
+		break;
+	default:
+		return;
+	}
+
+	pm_wakeup_event(&wacom_data->client->dev, 0);
+	input_report_key(wacom_data->input_dev, key, 1);
+	input_sync(wacom_data->input_dev);
+	input_report_key(wacom_data->input_dev, key, 0);
+	input_sync(wacom_data->input_dev);
+}
+
+static void wacom_w9000_message(struct wacom_w9000_data *wacom_data)
 {
 	struct i2c_client *client = wacom_data->client;
 	struct device *dev = &wacom_data->client->dev;
@@ -565,10 +640,18 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 
 	dev_dbg(dev, "data: %*ph\n", wacom_data->variant->msg_coord_num, data);
 
-	/* The others are notices and replies to commands */
-	if (wacom_data->variant->msg_typed &&
-	    (data[0] & MSG_TYPE_MASK) != MSG_TYPE_COORD)
-		return;
+	if (wacom_data->variant->msg_typed) {
+		switch (data[0] & MSG_TYPE_MASK) {
+		case MSG_TYPE_COORD:
+			break;
+		case MSG_TYPE_GESTURE:
+			wacom_w9000_gesture(wacom_data, data);
+			return;
+		default:
+			/* Notices, and replies to commands */
+			return;
+		}
+	}
 
 	/* A message from before the survey mode */
 	if (wacom_data->mode != WACOM_W9000_SCAN)
@@ -623,7 +706,7 @@ static irqreturn_t wacom_w9000_interrupt(int irq, void *dev_id)
 {
 	struct wacom_w9000_data *wacom_data = dev_id;
 
-	wacom_w9000_coord(wacom_data);
+	wacom_w9000_message(wacom_data);
 
 	return IRQ_HANDLED;
 }
@@ -805,6 +888,16 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	input_set_capability(input_dev, EV_KEY, BTN_TOOL_RUBBER);
 	input_set_capability(input_dev, EV_KEY, BTN_STYLUS);
 
+	/*
+	 * Gestures on the dark screen, where the device tree makes the
+	 * controller a wakeup source (the I2C core then arms its interrupt to
+	 * wake the system while power/wakeup is enabled)
+	 */
+	if (wacom_data->variant->has_survey && device_can_wakeup(dev)) {
+		input_set_capability(input_dev, EV_KEY, KEY_MEMO);
+		input_set_capability(input_dev, EV_KEY, KEY_WAKEUP);
+	}
+
 	input_set_abs_params(input_dev, ABS_X, 0, wacom_data->prop.max_x, 4, 0);
 	input_set_abs_params(input_dev, ABS_Y, 0, wacom_data->prop.max_y, 4, 0);
 	input_set_abs_params(input_dev, ABS_PRESSURE, 0, wacom_data->max_pressure, 0, 0);
@@ -858,8 +951,8 @@ static int wacom_w9000_probe(struct i2c_client *client)
 			return dev_err_probe(dev, error, "Failed to follow the extcon device\n");
 	}
 
-	/* The pen's slot is watched whether the input device is open or not */
-	if (wacom_data->pen_inserted_gpio)
+	/* These are watched for whether the input device is open or not */
+	if (wacom_data->pen_inserted_gpio || device_may_wakeup(dev))
 		schedule_work(&wacom_data->update_work);
 
 	return 0;
@@ -871,8 +964,13 @@ static void wacom_w9000_shutdown(struct i2c_client *client)
 }
 
 /*
- * With a slot for the pen, the controller stays in the survey mode, but
- * doesn't wake the system: a pen put in or taken out shows on resume.
+ * With a slot for the pen, the controller stays in the survey mode. If it may
+ * wake the system, the pen's gestures do, and so does a pen put in or taken
+ * out, after which the controller goes to the other survey mode. Else, that
+ * shows on resume.
+ *
+ * What the controller has to say can only be read once the bus has resumed:
+ * keep the interrupts disabled until then. They still wake the system.
  */
 static int wacom_w9000_suspend(struct device *dev)
 {
@@ -885,8 +983,12 @@ static int wacom_w9000_suspend(struct device *dev)
 	wacom_w9000_update(wacom_data, false);
 
 	wacom_data->suspended = true;
-	if (wacom_data->mode != WACOM_W9000_OFF)
+	if (wacom_data->mode != WACOM_W9000_OFF) {
 		wacom_w9000_disable_irqs(wacom_data);
+		wacom_data->pen_inserted_wake =
+			wacom_data->pen_inserted_gpio && device_may_wakeup(dev) &&
+			!enable_irq_wake(wacom_data->pen_inserted_irq);
+	}
 
 	return 0;
 }
@@ -897,6 +999,11 @@ static int wacom_w9000_resume(struct device *dev)
 	struct wacom_w9000_data *wacom_data = i2c_get_clientdata(client);
 
 	guard(mutex)(&wacom_data->input_dev->mutex);
+
+	if (wacom_data->pen_inserted_wake) {
+		disable_irq_wake(wacom_data->pen_inserted_irq);
+		wacom_data->pen_inserted_wake = false;
+	}
 
 	wacom_data->suspended = false;
 	if (wacom_data->mode != WACOM_W9000_OFF)

@@ -285,3 +285,21 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-28 `d30756816` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add a direct stream for displays**
   The sound card's device 12. The AOSP tree's audio HAL plays an app's 5.1, 7.1
   or high-resolution sound on it.
+
+- 2026-12-28 `f9bf7362a` **ASoC: qdsp6: q6asm-dai: Record at up to 96 kHz**
+  With longer periods, for the wider samples.
+
+- 2026-12-28 `4dc489714` **ASoC: qdsp6: q6dsp-lpass-ports: Record 24 bits and 96 kHz on Quinary MI2S**
+  The microphones' interface.
+
+- 2026-12-28 `3a09d93de` **ASoC: qcom: sm8250: Record 24 bits and 96 kHz from the CS48L32**
+  Stock recorded at 48 kHz only. To be tested: usual recordings as before, and
+  `tinycap /data/local/tmp/a.wav -D 0 -d 1 -c 2 -r 96000 -b 24` with the
+  microphones' routes on.
+
+- 2026-12-28 `369393139` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: List the new streams' DAIs**
+  Without them, `51b8a25c6` would have left the tablet without a sound card.
+
+- 2026-12-28 `42c3db59a` **ASoC: qdsp6: q6asm: Refuse a session that is in use**
+  High-resolution recording and a display's direct sound share the ADSP's last
+  free session: only one of them runs at a time.

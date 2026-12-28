@@ -54,6 +54,7 @@ struct sm8250_snd_data {
 	bool jack_setup;
 	/* Streams on Quinary MI2S, whose playback and capture share a clock */
 	unsigned int quin_mi2s_clk_count;
+	unsigned int quin_mi2s_bclk;
 	/* The codec's bit clock, and whether its DSP needs a clock without it */
 	struct mutex codec_clk_lock;
 	unsigned int codec_bclk;
@@ -108,6 +109,11 @@ static unsigned int sm8250_tdm_ibit_clk(unsigned int id)
 	}
 }
 
+static bool sm8250_is_cs48l32(struct snd_soc_dai *codec_dai)
+{
+	return !strcmp(codec_dai->name, CS48L32_DAI_NAME);
+}
+
 static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				     struct snd_pcm_hw_params *params)
 {
@@ -117,6 +123,7 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 					SNDRV_PCM_HW_PARAM_CHANNELS);
 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
 
 	/*
 	 * DisplayPort: as the stream that starts it, which knows what the
@@ -127,6 +134,20 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	if (cpu_dai->id == DISPLAY_PORT_RX && rate->max) {
 		channels->min = max(channels->min, 2U);
 		channels->max = max(channels->max, 2U);
+		return 0;
+	}
+
+	/*
+	 * The CS48L32's microphones: 24 bits and 96 kHz for a stream that asks
+	 * for them, and otherwise the usual format
+	 */
+	if (cpu_dai->id == QUINARY_MI2S_TX && sm8250_is_cs48l32(codec_dai)) {
+		rate->min = rate->max = rate->min > 48000 ? 96000 : 48000;
+		channels->min = channels->max = 2;
+		if (!snd_mask_test_format(fmt, SNDRV_PCM_FORMAT_S24_LE)) {
+			snd_mask_none(fmt);
+			snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+		}
 		return 0;
 	}
 
@@ -188,7 +209,7 @@ static int sm8250_cs48l32_set_bclk(struct snd_soc_dai *codec_dai,
 				   struct sm8250_snd_data *data,
 				   unsigned int bclk)
 {
-	if (strcmp(codec_dai->name, CS48L32_DAI_NAME))
+	if (!sm8250_is_cs48l32(codec_dai))
 		return 0;
 
 	guard(mutex)(&data->codec_clk_lock);
@@ -240,6 +261,49 @@ static int sm8250_cs48l32_voice_init(struct snd_soc_pcm_runtime *rtd)
 				       ARRAY_SIZE(sm8250_cs48l32_routes));
 }
 
+static int sm8250_quin_mi2s_clk_enable(struct snd_pcm_substream *substream,
+				       struct sm8250_snd_data *data,
+				       unsigned int bclk)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+	int ret;
+
+	ret = snd_soc_dai_set_sysclk(cpu_dai, Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT,
+				     bclk, substream->stream);
+	if (ret)
+		return ret;
+
+	ret = sm8250_cs48l32_set_bclk(codec_dai, data, bclk);
+	if (ret) {
+		dev_err(rtd->dev, "cannot clock the codec: %d\n", ret);
+		sm8250_cs48l32_set_bclk(codec_dai, data, 0);
+		snd_soc_dai_set_sysclk(cpu_dai, Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT,
+				       0, substream->stream);
+		return ret;
+	}
+
+	data->quin_mi2s_bclk = bclk;
+
+	return 0;
+}
+
+static void sm8250_quin_mi2s_clk_disable(struct snd_pcm_substream *substream,
+					 struct sm8250_snd_data *data)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+
+	if (!data->quin_mi2s_bclk)
+		return;
+
+	sm8250_cs48l32_set_bclk(snd_soc_rtd_to_codec(rtd, 0), data, 0);
+	snd_soc_dai_set_sysclk(cpu_dai, Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT, 0,
+			       substream->stream);
+	data->quin_mi2s_bclk = 0;
+}
+
 /*
  * Quinary MI2S: the bit clock runs from the first stream's start to the
  * last one's end, and the codec's clocks with it
@@ -259,39 +323,44 @@ static int sm8250_quin_mi2s_start(struct snd_pcm_substream *substream,
 	if (data->quin_mi2s_clk_count++)
 		return 0;
 
-	ret = snd_soc_dai_set_sysclk(cpu_dai, Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT,
-				     MI2S_BCLK_RATE, substream->stream);
+	ret = sm8250_quin_mi2s_clk_enable(substream, data, MI2S_BCLK_RATE);
 	if (ret)
-		goto err;
+		data->quin_mi2s_clk_count--;
 
-	ret = sm8250_cs48l32_set_bclk(codec_dai, data, MI2S_BCLK_RATE);
-	if (ret) {
-		dev_err(rtd->dev, "cannot clock the codec: %d\n", ret);
-		sm8250_cs48l32_set_bclk(codec_dai, data, 0);
-		snd_soc_dai_set_sysclk(cpu_dai, Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT,
-				       0, substream->stream);
-		goto err;
-	}
-
-	return 0;
-
-err:
-	data->quin_mi2s_clk_count--;
 	return ret;
+}
+
+/*
+ * The bit clock follows the format: two slots, of 32 bits for 24-bit samples.
+ * That of a stream in the other direction can't change.
+ */
+static int sm8250_quin_mi2s_hw_params(struct snd_pcm_substream *substream,
+				      struct snd_pcm_hw_params *params)
+{
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+	unsigned int bclk = params_rate(params) * 2 *
+			    params_physical_width(params);
+
+	if (!sm8250_is_cs48l32(snd_soc_rtd_to_codec(rtd, 0)) ||
+	    bclk == data->quin_mi2s_bclk)
+		return 0;
+
+	if (data->quin_mi2s_clk_count > 1)
+		return -EBUSY;
+
+	sm8250_quin_mi2s_clk_disable(substream, data);
+
+	return sm8250_quin_mi2s_clk_enable(substream, data, bclk);
 }
 
 static void sm8250_quin_mi2s_stop(struct snd_pcm_substream *substream,
 				  struct sm8250_snd_data *data)
 {
-	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
-	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
-
 	if (--data->quin_mi2s_clk_count)
 		return;
 
-	sm8250_cs48l32_set_bclk(snd_soc_rtd_to_codec(rtd, 0), data, 0);
-	snd_soc_dai_set_sysclk(cpu_dai, Q6AFE_LPASS_CLK_ID_QUI_MI2S_IBIT, 0,
-			       substream->stream);
+	sm8250_quin_mi2s_clk_disable(substream, data);
 }
 
 /* The streams on a TDM port's interface. Its bit clock IDs are in pairs. */
@@ -516,7 +585,13 @@ static int sm8250_snd_hw_params(struct snd_pcm_substream *substream,
 	if (sm8250_tdm_ibit_clk(cpu_dai->id))
 		return sm8250_tdm_hw_params(substream, params);
 
-	return 0;
+	switch (cpu_dai->id) {
+	case QUINARY_MI2S_RX:
+	case QUINARY_MI2S_TX:
+		return sm8250_quin_mi2s_hw_params(substream, params);
+	default:
+		return 0;
+	}
 }
 
 static int sm8250_snd_prepare(struct snd_pcm_substream *substream)

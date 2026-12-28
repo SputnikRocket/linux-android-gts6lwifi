@@ -265,6 +265,7 @@ struct s2mm005 {
 
 	/* DisplayPort */
 	bool dp_svid;		/* the partner has the DisplayPort SVID */
+	u32 dp_vdo;		/* the partner's DisplayPort capabilities, or 0 */
 	u8 dp_pins;		/* the partner's pin assignments, DP_PIN_ASSIGN_x bits */
 	int dp_pin;		/* the pin assignment chosen, or -1 */
 	bool dp_configured;
@@ -583,16 +584,28 @@ static void s2mm005_notify_hpd(struct s2mm005 *s, bool hpd)
 						connector_status_disconnected);
 }
 
+/* The displayport attributes changed: userspace reads them on the uevent */
+static void s2mm005_dp_changed(struct s2mm005 *s)
+{
+	kobject_uevent(&s->dev->kobj, KOBJ_CHANGE);
+}
+
 static void s2mm005_dp_reset(struct s2mm005 *s)
 {
+	bool changed = s->dp_vdo;
+
 	if (s->dp_configured && s->hpd)
 		s2mm005_notify_hpd(s, false);
 
 	s->dp_svid = false;
+	s->dp_vdo = 0;
 	s->dp_pins = 0;
 	s->dp_pin = -1;
 	s->dp_configured = false;
 	s->hpd = false;
+
+	if (changed)
+		s2mm005_dp_changed(s);
 }
 
 static int s2mm005_set_vbus(struct s2mm005 *s, bool on)
@@ -1061,7 +1074,7 @@ static void s2mm005_discover_identity(struct s2mm005 *s)
 static void s2mm005_discover_svids(struct s2mm005 *s)
 {
 	u32 msg[S2MM005_MSG_LEN / 4];
-	unsigned int i, n;
+	unsigned int i, n, svids = 0;
 
 	if (s2mm005_read_msg(s, S2MM005_REG_RX_DIS_SVID, msg))
 		return;
@@ -1075,9 +1088,14 @@ static void s2mm005_discover_svids(struct s2mm005 *s)
 		if (msg[i] >> 16 == USB_TYPEC_DP_SID ||
 		    (msg[i] & 0xffff) == USB_TYPEC_DP_SID)
 			s->dp_svid = true;
+		/* A 0 ends them */
+		svids += !!(msg[i] >> 16) + !!(msg[i] & 0xffff);
 		dev_dbg(s->dev, "partner SVIDs %04x %04x\n", msg[i] >> 16,
 			msg[i] & 0xffff);
 	}
+
+	if (s->partner)
+		typec_partner_set_num_altmodes(s->partner, svids);
 }
 
 static void s2mm005_discover_modes(struct s2mm005 *s)
@@ -1092,10 +1110,12 @@ static void s2mm005_discover_modes(struct s2mm005 *s)
 	if (PD_VDO_VID(msg[S2MM005_MSG_VDM_HEADER]) == USB_TYPEC_DP_SID &&
 	    pd_header_cnt(msg[S2MM005_MSG_HEADER]) > 1) {
 		vdo = msg[S2MM005_MSG_VDO];
+		s->dp_vdo = vdo;
 		if (DP_CAP_CAPABILITY(vdo) & DP_CAP_UFP_D)
 			s->dp_pins = DP_CAP_PIN_ASSIGN_UFP_D(vdo);
 		dev_dbg(s->dev, "DisplayPort capabilities %#010x: pins %#04x\n",
 			vdo, s->dp_pins);
+		s2mm005_dp_changed(s);
 	}
 
 	/* As stock: the chip waits for this before it enters the mode */
@@ -1144,6 +1164,7 @@ static int s2mm005_pick_pin(u8 pins, bool multi_function)
 static void s2mm005_dp_status(struct s2mm005 *s, u16 reg)
 {
 	u32 msg[S2MM005_MSG_LEN / 4];
+	bool changed;
 	u32 status;
 	int pin, ret;
 
@@ -1154,8 +1175,10 @@ static void s2mm005_dp_status(struct s2mm005 *s, u16 reg)
 	dev_dbg(s->dev, "DisplayPort status %#010x\n", status);
 
 	if (!DP_STATUS_CONNECTION(status)) {
-		if (s->dp_configured && s->hpd)
+		if (s->dp_configured && s->hpd) {
 			s2mm005_notify_hpd(s, false);
+			s2mm005_dp_changed(s);
+		}
 		return;
 	}
 
@@ -1183,8 +1206,11 @@ static void s2mm005_dp_status(struct s2mm005 *s, u16 reg)
 
 	/* The hot plug, once the lines are DisplayPort's */
 	if (s->dp_configured) {
-		if (status & DP_STATUS_IRQ_HPD || !!(status & DP_STATUS_HPD_STATE) != s->hpd)
+		changed = !!(status & DP_STATUS_HPD_STATE) != s->hpd;
+		if (status & DP_STATUS_IRQ_HPD || changed)
 			s2mm005_notify_hpd(s, status & DP_STATUS_HPD_STATE);
+		if (changed)
+			s2mm005_dp_changed(s);
 	} else {
 		s->hpd = status & DP_STATUS_HPD_STATE;
 	}
@@ -1205,6 +1231,7 @@ static void s2mm005_dp_configure(struct s2mm005 *s)
 
 	if (hpd)
 		s2mm005_notify_hpd(s, true);
+	s2mm005_dp_changed(s);
 }
 
 static void s2mm005_exit_mode(struct s2mm005 *s)
@@ -1623,7 +1650,75 @@ static struct attribute *s2mm005_attrs[] = {
 	&dev_attr_usb_data_enabled.attr,
 	NULL
 };
-ATTRIBUTE_GROUPS(s2mm005);
+
+static const struct attribute_group s2mm005_group = {
+	.attrs = s2mm005_attrs,
+};
+
+/*
+ * The DisplayPort alternate mode, with the typec_displayport driver's
+ * attributes. That driver itself would send the mode's messages, which this
+ * chip does.
+ */
+static ssize_t vdo_show(struct device *dev, struct device_attribute *attr,
+			char *buf)
+{
+	struct s2mm005 *s = dev_get_drvdata(dev);
+
+	guard(mutex)(&s->lock);
+	return sysfs_emit(buf, "0x%08x\n", s->dp_vdo);
+}
+static DEVICE_ATTR_RO(vdo);
+
+static ssize_t pin_assignment_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	struct s2mm005 *s = dev_get_drvdata(dev);
+	const char *sep = "";
+	ssize_t len = 0;
+	int i;
+
+	guard(mutex)(&s->lock);
+	for (i = DP_PIN_ASSIGN_A; i <= DP_PIN_ASSIGN_F; i++) {
+		if (!(s->dp_pins & BIT(i)))
+			continue;
+		len += sysfs_emit_at(buf, len,
+				     s->dp_configured && i == s->dp_pin ?
+				     "%s[%c]" : "%s%c", sep, 'A' + i);
+		sep = " ";
+	}
+
+	return len + sysfs_emit_at(buf, len, "\n");
+}
+static DEVICE_ATTR_RO(pin_assignment);
+
+static ssize_t hpd_show(struct device *dev, struct device_attribute *attr,
+			char *buf)
+{
+	struct s2mm005 *s = dev_get_drvdata(dev);
+
+	guard(mutex)(&s->lock);
+	return sysfs_emit(buf, "%d\n", s->dp_configured && s->hpd);
+}
+static DEVICE_ATTR_RO(hpd);
+
+static struct attribute *s2mm005_dp_attrs[] = {
+	&dev_attr_vdo.attr,
+	&dev_attr_pin_assignment.attr,
+	&dev_attr_hpd.attr,
+	NULL
+};
+
+static const struct attribute_group s2mm005_dp_group = {
+	.name = "displayport",
+	.attrs = s2mm005_dp_attrs,
+};
+
+static const struct attribute_group *s2mm005_groups[] = {
+	&s2mm005_group,
+	&s2mm005_dp_group,
+	NULL
+};
 
 static const struct power_supply_desc s2mm005_psy_desc = {
 	.name = "s2mm005-typec",

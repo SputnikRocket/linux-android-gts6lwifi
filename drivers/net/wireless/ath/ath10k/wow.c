@@ -14,6 +14,10 @@
 #include "wmi.h"
 #include "wmi-ops.h"
 
+/* DTIM beacons per wakeup in WoWLAN, and at most this many 100 ms */
+#define WOW_LISTEN_DTIMS		3
+#define WOW_MAX_LISTEN_INTERVAL		10
+
 static const struct wiphy_wowlan_support ath10k_wowlan_support = {
 	.flags = WIPHY_WOWLAN_DISCONNECT |
 		 WIPHY_WOWLAN_MAGIC_PKT,
@@ -508,8 +512,43 @@ static int ath10k_vif_wow_gtk_offload(struct ath10k_vif *arvif, bool enable)
 				      WMI_GTK_OFFLOAD_OP_DISABLE, NULL);
 }
 
+/*
+ * Wake up for every third DTIM beacon rather than for each while the host
+ * sleeps, but at least about once a second, unless the firmware chooses the
+ * listen interval itself.
+ */
+static int ath10k_vif_wow_set_listen_interval(struct ath10k_vif *arvif,
+					      bool enable)
+{
+	struct ieee80211_bss_conf *info = &arvif->vif->bss_conf;
+	struct ath10k *ar = arvif->ar;
+	u32 dtim_period, interval = 1;
+
+	/* other firmware interfaces may not count it in beacons */
+	if (ar->running_fw->fw_file.wmi_op_version != ATH10K_FW_WMI_OP_VERSION_TLV ||
+	    test_bit(WMI_SERVICE_LISTEN_INTERVAL_OFFLOAD, ar->wmi.svc_map))
+		return 0;
+
+	if (enable) {
+		dtim_period = info->dtim_period;
+		if (!dtim_period)
+			return 0;
+
+		/* a DTIM period in units of about 100 ms */
+		interval = dtim_period * max(info->beacon_int / 100, 1);
+		interval = clamp(WOW_MAX_LISTEN_INTERVAL / interval, 1,
+				 WOW_LISTEN_DTIMS) * dtim_period;
+	}
+
+	return ath10k_wmi_vdev_set_param(ar, arvif->vdev_id,
+					 ar->wmi.vdev_param->listen_interval,
+					 interval);
+}
+
 static int ath10k_wow_protocol_offload(struct ath10k *ar, bool enable)
 {
+	u32 keepalive = enable ? WMI_STA_KEEPALIVE_INTERVAL_DEFAULT :
+				 WMI_STA_KEEPALIVE_INTERVAL_DISABLE;
 	struct ath10k_vif *arvif;
 	int ret;
 
@@ -531,6 +570,17 @@ static int ath10k_wow_protocol_offload(struct ath10k *ar, bool enable)
 		if (ret && ret != -EOPNOTSUPP) {
 			ath10k_warn(ar, "failed to %s gtk offload on vdev %i: %d\n",
 				    enable ? "enable" : "disable",
+				    arvif->vdev_id, ret);
+			return ret;
+		}
+
+		ret = ath10k_mac_vif_set_keepalive(arvif, keepalive);
+		if (ret)
+			return ret;
+
+		ret = ath10k_vif_wow_set_listen_interval(arvif, enable);
+		if (ret) {
+			ath10k_warn(ar, "failed to set listen interval on vdev %i: %d\n",
 				    arvif->vdev_id, ret);
 			return ret;
 		}
@@ -696,6 +746,11 @@ exit:
 		switch (ar->state) {
 		case ATH10K_STATE_ON:
 			ar->state = ATH10K_STATE_RESTARTING;
+			/* mac80211 starts the device again, but doesn't stop
+			 * it first
+			 */
+			ath10k_halt(ar);
+			ar->wow.resume_restart = true;
 			ret = 1;
 			break;
 		case ATH10K_STATE_OFF:
@@ -711,6 +766,15 @@ exit:
 	}
 
 	mutex_unlock(&ar->conf_mutex);
+
+	/* A recovery may have been requested meanwhile. This restart replaces
+	 * it: run after ath10k_start(), it would take the device for wedged.
+	 */
+	if (ret == 1) {
+		cancel_work_sync(&ar->recovery_check_work);
+		cancel_work_sync(&ar->restart_work);
+	}
+
 	return ret;
 }
 

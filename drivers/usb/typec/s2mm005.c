@@ -17,6 +17,8 @@
  * as Samsung's battery driver does, the driver then asks for the fixed PDO
  * up to 9 V that gives the most power, up to 15 W, if that is another.
  *
+ * The chip also tells when there is moisture in the connector.
+ *
  * The register interface is from Samsung's driver for the Galaxy Tab S6
  * (SM-T860), drivers/ccic/s2mm005*.c and ccic_alternate.c.
  */
@@ -33,6 +35,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
+#include <linux/kstrtox.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -42,6 +45,7 @@
 #include <linux/property.h>
 #include <linux/regulator/consumer.h>
 #include <linux/string_choices.h>
+#include <linux/sysfs.h>
 #include <linux/unaligned.h>
 #include <linux/usb/pd.h>
 #include <linux/usb/pd_vdo.h>
@@ -63,6 +67,13 @@
 #define S2MM005_STATUS_MSG_IRQ		4
 #define S2MM005_STATUS_VDM_IRQ		5
 #define S2MM005_STATUS_AP_REQ		7
+/* The low power state, and what the chip measured in it */
+#define S2MM005_REG_LP_STATE		0x0060
+#define S2MM005_LP_AUTO			BIT(0)
+#define S2MM005_LP_WATER		BIT(3)
+#define S2MM005_LP_DRY			BIT(5)
+#define S2MM005_LP_CABLE_ONLY		BIT(8)
+#define S2MM005_LP_SBU_CHECKED		BIT(9)
 /* Messages received: message header, VDM header, VDOs */
 #define S2MM005_REG_RX_DIS_ID		0x0520
 #define S2MM005_REG_RX_DIS_SVID		0x0540
@@ -94,18 +105,30 @@
 #define S2MM005_CC_STATE_VCONN		4
 #define S2MM005_FUNC_IS_DFP		BIT(26)
 #define S2MM005_FUNC_RP_LEVEL		GENMASK(28, 27)
+/* The cable shorts VBUS to CC, or to SBU */
+#define S2MM005_FUNC_VBUS_CC_SHORT	BIT(29)
+#define S2MM005_FUNC_VBUS_SBU_SHORT	BIT(30)
 #define S2MM005_FUNC_RESET		BIT(31)
 
 /* The PD policy engine's states the driver acts on */
 #define S2MM005_PD_DETACHED		0
 #define S2MM005_PD_SRC_STARTUP		1
 #define S2MM005_PD_SRC_DISCOVERY	2
-#define S2MM005_PD_SRC_DISABLED		7
+#define S2MM005_PD_SRC_SEND_CAP		3
+#define S2MM005_PD_SRC_TRANSITION	5
 #define S2MM005_PD_SRC_READY		6
+#define S2MM005_PD_SRC_DISABLED		7
+#define S2MM005_PD_SRC_CAP_RESPONSE	8
+#define S2MM005_PD_SRC_GIVE_CAP		12
+#define S2MM005_PD_SRC_GET_SINK_CAP	13
+#define S2MM005_PD_SRC_WAIT_NEW_CAP	14
 #define S2MM005_PD_SNK_WAIT_CAP		17
 #define S2MM005_PD_SNK_EVALUATE_CAP	18
 #define S2MM005_PD_SNK_SELECT_CAP	19
+#define S2MM005_PD_SNK_TRANSITION	20
 #define S2MM005_PD_SNK_READY		21
+#define S2MM005_PD_SNK_GIVE_SINK_CAP	24
+#define S2MM005_PD_SNK_GET_SRC_CAP	25
 #define S2MM005_PD_ERROR_RECOVERY	29
 /* Power role swap: the source's VBUS off, and the new source's on */
 #define S2MM005_PD_PRS_SRC_OFF		52
@@ -154,7 +177,9 @@
 #define S2MM005_MODE_POWER_NEGO		0x42
 #define S2MM005_CMD_LPM			0x0f
 #define S2MM005_LPM_AUTO		0x06
+#define S2MM005_LPM_WATER		0x09
 #define S2MM005_LPM_OFF_ATTACHED	0x0b
+#define S2MM005_LPM_CABLE_ONLY		0x0d
 
 /* The chip takes 16 bytes at a time */
 #define S2MM005_MAX_WRITE		16
@@ -188,8 +213,18 @@ struct s2mm005 {
 	struct power_supply *psy;
 	struct auxiliary_device *hpd_bridge;
 	struct typec_altmode dp_alt;
+	/* The SuperSpeed lines' mode, and with DisplayPort the partner's status */
+	unsigned long mode;
+	bool mode_dp;
+	u32 mode_dp_status;
+	/* Userspace turned USB data off: the SuperSpeed lines are safe */
+	bool data_off;
 
 	u32 func_state;
+	/* Moisture in the connector: nothing is attached until it is dry */
+	bool wet;
+	/* As a sink, the cable: POWER_SUPPLY_HEALTH_x */
+	int health;
 	bool attached;
 	bool vbus_on;
 	/* A role swap since the attach: the roles are the chip's, from now */
@@ -198,12 +233,15 @@ struct s2mm005 {
 	enum typec_data_role data_role;
 	enum typec_pwr_opmode opmode;
 	/*
-	 * As a sink, the contract, 0 without; and a PDO asked for since the
-	 * source's capabilities, with the contract before it
+	 * As a sink, the contract, 0 without; whether it is being negotiated
+	 * again; and a PDO asked for since the source's capabilities, whether
+	 * the source still has to answer, and the contract before it
 	 */
 	unsigned int pd_mv;
 	unsigned int pd_ma;
+	bool renegotiating;
 	bool pdo_asked;
+	bool pdo_pending;
 	unsigned int pd_prev_mv;
 	unsigned int pd_prev_ma;
 	/* A swap asked for, and the roles before it */
@@ -278,6 +316,18 @@ static void s2mm005_wake(struct s2mm005 *s)
 	for (i = 0; i < S2MM005_I2C_TRIES; i++)
 		s2mm005_read(s, S2MM005_REG_SW_VERSION, &dummy, 1);
 	usleep_range(10, 20);
+}
+
+static void s2mm005_set_lpm(struct s2mm005 *s, u8 mode)
+{
+	const u8 cmd[] = { S2MM005_CMD_LPM, mode };
+	int ret;
+
+	s2mm005_wake(s);
+	ret = s2mm005_write(s, S2MM005_REG_CMD, cmd, sizeof(cmd));
+	if (ret)
+		dev_err(s->dev, "cannot set low power mode %#x: %d\n", mode,
+			ret);
 }
 
 /* A message the chip received: little-endian words */
@@ -388,17 +438,17 @@ static enum typec_orientation s2mm005_orientation(struct s2mm005 *s)
 	return val ? TYPEC_ORIENTATION_REVERSE : TYPEC_ORIENTATION_NORMAL;
 }
 
-/* The SuperSpeed lines: USB, DisplayPort with a pin assignment, or safe */
-static void s2mm005_set_mode(struct s2mm005 *s, unsigned long mode,
-			     bool dp, u32 dp_status)
+/* Sets the SuperSpeed lines' mode: the one of the port, or safe */
+static void s2mm005_apply_mode(struct s2mm005 *s)
 {
+	unsigned long mode = s->data_off ? TYPEC_STATE_SAFE : s->mode;
 	struct typec_displayport_data dp_data = {};
 	struct typec_retimer_state retimer = {};
 	struct typec_mux_state mux = {};
 	int ret;
 
-	if (dp) {
-		dp_data.status = dp_status;
+	if (s->mode_dp && !s->data_off) {
+		dp_data.status = s->mode_dp_status;
 		dp_data.conf = DP_CONF_SET_PIN_ASSIGN(BIT(s->dp_pin));
 		mux.alt = &s->dp_alt;
 		mux.data = &dp_data;
@@ -417,11 +467,21 @@ static void s2mm005_set_mode(struct s2mm005 *s, unsigned long mode,
 		dev_err(s->dev, "cannot set the mux's mode: %d\n", ret);
 }
 
+/* The SuperSpeed lines: USB, DisplayPort with a pin assignment, or safe */
+static void s2mm005_set_mode(struct s2mm005 *s, unsigned long mode,
+			     bool dp, u32 dp_status)
+{
+	s->mode = mode;
+	s->mode_dp = dp;
+	s->mode_dp_status = dp_status;
+	s2mm005_apply_mode(s);
+}
+
 static void s2mm005_notify_hpd(struct s2mm005 *s, bool hpd)
 {
 	s->hpd = hpd;
 
-	if (s->hpd_bridge)
+	if (s->hpd_bridge && !s->data_off)
 		drm_aux_hpd_bridge_notify(&s->hpd_bridge->dev,
 					  hpd ? connector_status_connected :
 						connector_status_disconnected);
@@ -479,12 +539,32 @@ static void s2mm005_set_pwr_role(struct s2mm005 *s, enum typec_role role)
 	power_supply_changed(s->psy);
 }
 
+/* The states between two contracts, or with one: PD goes on in them */
+static bool s2mm005_keeps_pd(u8 pd_state)
+{
+	switch (pd_state) {
+	case S2MM005_PD_SRC_SEND_CAP ... S2MM005_PD_SRC_TRANSITION:
+	case S2MM005_PD_SRC_CAP_RESPONSE:
+	case S2MM005_PD_SRC_GIVE_CAP:
+	case S2MM005_PD_SRC_GET_SINK_CAP:
+	case S2MM005_PD_SNK_EVALUATE_CAP ... S2MM005_PD_SNK_TRANSITION:
+	case S2MM005_PD_SNK_GIVE_SINK_CAP:
+	case S2MM005_PD_SNK_GET_SRC_CAP:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static enum typec_pwr_opmode s2mm005_opmode(struct s2mm005 *s)
 {
 	u8 pd_state = FIELD_GET(S2MM005_FUNC_PD_STATE, s->func_state);
 
 	if (pd_state == S2MM005_PD_SNK_READY ||
 	    pd_state == S2MM005_PD_SRC_READY)
+		return TYPEC_PWR_MODE_PD;
+
+	if (s->opmode == TYPEC_PWR_MODE_PD && s2mm005_keeps_pd(pd_state))
 		return TYPEC_PWR_MODE_PD;
 
 	switch (FIELD_GET(S2MM005_FUNC_RP_LEVEL, s->func_state)) {
@@ -495,6 +575,16 @@ static enum typec_pwr_opmode s2mm005_opmode(struct s2mm005 *s)
 	default:
 		return TYPEC_PWR_MODE_USB;
 	}
+}
+
+/* The source's next capabilities are to be chosen from afresh */
+static void s2mm005_drop_contract(struct s2mm005 *s)
+{
+	WRITE_ONCE(s->pd_mv, 0);
+	WRITE_ONCE(s->pd_ma, 0);
+	s->renegotiating = false;
+	s->pdo_asked = false;
+	s->pdo_pending = false;
 }
 
 /* The power a fixed PDO gives, up to what the tablet takes; 0 for others */
@@ -523,6 +613,8 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 	u32 rdo;
 	int ret;
 
+	s->pdo_pending = false;
+
 	if (s2mm005_read_msg(s, S2MM005_REG_TX_REQUEST, req) ||
 	    s2mm005_read_msg(s, S2MM005_REG_RX_SRC_CAPS, caps)) {
 		dev_err(s->dev, "cannot read the contract\n");
@@ -546,6 +638,10 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 	if (s->pdo_asked)
 		return;
 
+	/* Not over a cable that has VBUS where it doesn't belong */
+	if (s->health == POWER_SUPPLY_HEALTH_UNSPEC_FAILURE)
+		return;
+
 	best = pos;
 	for (i = 1; i <= n; i++) {
 		if (s2mm005_pdo_mw(caps[i]) > s2mm005_pdo_mw(caps[best]))
@@ -566,12 +662,55 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 				     best }, 3) ?:
 	      s2mm005_cmd(s, S2MM005_CMD_MODE, S2MM005_MODE_PD_STATE,
 			  S2MM005_PD_SNK_SELECT_CAP);
-	if (ret)
+	if (ret) {
 		dev_err(s->dev, "cannot ask for PDO %u: %d\n", best, ret);
-	else
-		dev_info(s->dev, "asking for %u mV, %u mA\n",
-			 pdo_fixed_voltage(caps[best]),
-			 pdo_max_current(caps[best]));
+		WRITE_ONCE(s->pd_mv, s->pd_prev_mv);
+		WRITE_ONCE(s->pd_ma, s->pd_prev_ma);
+		return;
+	}
+
+	s->pdo_pending = true;
+	dev_info(s->dev, "asking for %u mV, %u mA\n",
+		 pdo_fixed_voltage(caps[best]), pdo_max_current(caps[best]));
+}
+
+/*
+ * As a sink: a new contract, or new capabilities to choose from; or the
+ * source refused the PDO asked for, and the contract stays. While a contract
+ * is negotiated again, on the source's initiative too, the port supplies
+ * little, as VBUS may be on its way to another voltage.
+ */
+static void s2mm005_update_sink(struct s2mm005 *s, u8 pd_state, u32 msg_irq)
+{
+	if (pd_state == S2MM005_PD_SNK_SELECT_CAP ||
+	    pd_state == S2MM005_PD_SNK_TRANSITION) {
+		if (s->pd_mv && !s->renegotiating) {
+			s->renegotiating = true;
+			WRITE_ONCE(s->pd_ma, min(s->pd_ma,
+						 S2MM005_SINK_CHANGE_MA));
+			power_supply_changed(s->psy);
+		}
+		return;
+	}
+
+	if (pd_state != S2MM005_PD_SNK_READY)
+		return;
+
+	if (msg_irq & S2MM005_MSG_IRQ_SRC_CAP)
+		s->pdo_asked = false;
+
+	if (s->pdo_pending && msg_irq & S2MM005_MSG_IRQ_REJECT) {
+		dev_info(s->dev, "the source refused the PDO\n");
+		s->pdo_pending = false;
+		WRITE_ONCE(s->pd_mv, s->pd_prev_mv);
+		WRITE_ONCE(s->pd_ma, s->pd_prev_ma);
+		power_supply_changed(s->psy);
+	} else if (!s->pd_mv || s->renegotiating ||
+		   msg_irq & (S2MM005_MSG_IRQ_PS_RDY | S2MM005_MSG_IRQ_SRC_CAP)) {
+		s2mm005_update_contract(s);
+		power_supply_changed(s->psy);
+	}
+	s->renegotiating = false;
 }
 
 static void s2mm005_attach(struct s2mm005 *s, enum typec_role pwr_role)
@@ -657,9 +796,7 @@ static void s2mm005_detach(struct s2mm005 *s)
 	s->pwr_role = TYPEC_SINK;
 	s->data_role = TYPEC_DEVICE;
 	s->opmode = TYPEC_PWR_MODE_USB;
-	WRITE_ONCE(s->pd_mv, 0);
-	WRITE_ONCE(s->pd_ma, 0);
-	s->pdo_asked = false;
+	s2mm005_drop_contract(s);
 	typec_set_pwr_role(s->port, TYPEC_SINK);
 	typec_set_data_role(s->port, TYPEC_DEVICE);
 	typec_set_pwr_opmode(s->port, TYPEC_PWR_MODE_USB);
@@ -776,32 +913,13 @@ static void s2mm005_update_port(struct s2mm005 *s, u32 msg_irq)
 	if (opmode != s->opmode) {
 		s->opmode = opmode;
 		typec_set_pwr_opmode(s->port, opmode);
-		if (opmode != TYPEC_PWR_MODE_PD) {
-			WRITE_ONCE(s->pd_mv, 0);
-			WRITE_ONCE(s->pd_ma, 0);
-		}
+		if (opmode != TYPEC_PWR_MODE_PD)
+			s2mm005_drop_contract(s);
 		power_supply_changed(s->psy);
 	}
 
-	/*
-	 * As a sink: a new contract, or new capabilities to choose from; or
-	 * the source refused the PDO asked for, and the contract stays
-	 */
-	if (s->pwr_role == TYPEC_SINK && pd_state == S2MM005_PD_SNK_READY) {
-		if (msg_irq & S2MM005_MSG_IRQ_SRC_CAP)
-			s->pdo_asked = false;
-
-		if (!s->pd_mv ||
-		    msg_irq & (S2MM005_MSG_IRQ_PS_RDY | S2MM005_MSG_IRQ_SRC_CAP)) {
-			s2mm005_update_contract(s);
-			power_supply_changed(s->psy);
-		} else if (s->pdo_asked && msg_irq & S2MM005_MSG_IRQ_REJECT) {
-			dev_info(s->dev, "the source refused the PDO\n");
-			WRITE_ONCE(s->pd_mv, s->pd_prev_mv);
-			WRITE_ONCE(s->pd_ma, s->pd_prev_ma);
-			power_supply_changed(s->psy);
-		}
-	}
+	if (s->pwr_role == TYPEC_SINK)
+		s2mm005_update_sink(s, pd_state, msg_irq);
 
 	/* A swap asked for is done once a role changed, or the partner refused */
 	if (s->swap_pending && (s->pwr_role != s->swap_pwr_role ||
@@ -1011,13 +1129,79 @@ static void s2mm005_handle_vdm(struct s2mm005 *s, u32 vdm_irq)
 		s2mm005_exit_mode(s);
 }
 
+static void s2mm005_clear_irq(struct s2mm005 *s)
+{
+	int ret;
+
+	ret = s2mm005_cmd(s, S2MM005_CMD_INT_CLEAR);
+	if (ret)
+		dev_err(s->dev, "cannot clear the interrupt: %d\n", ret);
+}
+
+/*
+ * The chip looks for moisture while nothing is attached, and interrupts as it
+ * comes and goes. Until the connector has dried, nothing is attached, as
+ * stock has it, and the chip measures in low power mode.
+ */
+static void s2mm005_update_moisture(struct s2mm005 *s, u32 lp_state)
+{
+	bool wet = lp_state & S2MM005_LP_WATER || !(lp_state & S2MM005_LP_DRY);
+
+	if (wet == s->wet)
+		return;
+
+	dev_info(s->dev, "%s (low power state %#010x)\n",
+		 wet ? "moisture in the connector" : "the connector is dry",
+		 lp_state);
+	WRITE_ONCE(s->wet, wet);
+	/* Userspace reads it again on the uevent */
+	power_supply_changed(s->psy);
+}
+
+/*
+ * Whether the cable takes more than 5 V. Unknown until the chip has checked
+ * it for shorts, and for one that lacks its Rp, as stock has it.
+ */
+static void s2mm005_update_health(struct s2mm005 *s, u32 lp_state)
+{
+	int health;
+
+	if (s->wet || s->func_state & (S2MM005_FUNC_VBUS_CC_SHORT |
+				       S2MM005_FUNC_VBUS_SBU_SHORT))
+		health = POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+	else if (lp_state & S2MM005_LP_SBU_CHECKED &&
+		 FIELD_GET(S2MM005_FUNC_RP_LEVEL, s->func_state))
+		health = POWER_SUPPLY_HEALTH_GOOD;
+	else
+		health = POWER_SUPPLY_HEALTH_UNKNOWN;
+
+	if (health == s->health)
+		return;
+
+	if (health == POWER_SUPPLY_HEALTH_UNSPEC_FAILURE && !s->wet)
+		dev_warn(s->dev, "the cable shorts VBUS to %s\n",
+			 s->func_state & S2MM005_FUNC_VBUS_CC_SHORT ?
+			 "CC" : "SBU");
+	WRITE_ONCE(s->health, health);
+	power_supply_changed(s->psy);
+}
+
 static void s2mm005_update(struct s2mm005 *s)
 {
 	u32 status[S2MM005_STATUS_WORDS] = {};
 	__le32 raw[S2MM005_STATUS_WORDS];
 	bool have_status;
-	__le32 func;
+	__le32 func, lp;
+	u32 lp_state;
+	u8 pd_state;
 	int ret, i;
+
+	ret = s2mm005_read(s, S2MM005_REG_LP_STATE, &lp, sizeof(lp));
+	if (ret) {
+		dev_err(s->dev, "cannot read the low power state: %d\n", ret);
+		return;
+	}
+	lp_state = le32_to_cpu(lp);
 
 	ret = s2mm005_read(s, S2MM005_REG_FUNC_STATE, &func, sizeof(func));
 	if (ret) {
@@ -1025,6 +1209,18 @@ static void s2mm005_update(struct s2mm005 *s)
 		return;
 	}
 	s->func_state = le32_to_cpu(func);
+	pd_state = FIELD_GET(S2MM005_FUNC_PD_STATE, s->func_state);
+
+	s2mm005_update_moisture(s, lp_state);
+	s2mm005_update_health(s, lp_state);
+	if (s->wet) {
+		if (s->attached && pd_state == S2MM005_PD_DETACHED)
+			s2mm005_detach(s);
+		s2mm005_clear_irq(s);
+		if (lp_state & S2MM005_LP_WATER)
+			s2mm005_set_lpm(s, S2MM005_LPM_WATER);
+		return;
+	}
 
 	ret = s2mm005_read(s, S2MM005_REG_STATUS, raw, sizeof(raw));
 	have_status = !ret;
@@ -1035,21 +1231,25 @@ static void s2mm005_update(struct s2mm005 *s)
 		dev_err(s->dev, "cannot read the status: %d\n", ret);
 	}
 
-	ret = s2mm005_cmd(s, S2MM005_CMD_INT_CLEAR);
-	if (ret)
-		dev_err(s->dev, "cannot clear the interrupt: %d\n", ret);
+	s2mm005_clear_irq(s);
 
-	dev_dbg(s->dev, "function state %#010x, interrupts %#010x %#010x, requests %#010x\n",
-		s->func_state, status[S2MM005_STATUS_MSG_IRQ],
+	dev_dbg(s->dev, "function state %#010x, low power state %#010x, interrupts %#010x %#010x, requests %#010x\n",
+		s->func_state, lp_state, status[S2MM005_STATUS_MSG_IRQ],
 		status[S2MM005_STATUS_VDM_IRQ], status[S2MM005_STATUS_AP_REQ]);
 
 	/* The chip restarted: back to automatic low power mode, as stock */
 	if (s->func_state & S2MM005_FUNC_RESET) {
 		dev_dbg(s->dev, "the controller restarted\n");
-		ret = s2mm005_cmd(s, S2MM005_CMD_LPM, S2MM005_LPM_AUTO);
-		if (ret)
-			dev_err(s->dev, "cannot set low power mode: %d\n", ret);
+		if (!(lp_state & S2MM005_LP_AUTO))
+			s2mm005_set_lpm(s, S2MM005_LPM_AUTO);
 		s2mm005_start_alt_mode(s);
+	}
+
+	/* A cable with nothing at its other end: the chip can sleep, as stock */
+	if (pd_state == S2MM005_PD_SRC_WAIT_NEW_CAP &&
+	    lp_state & S2MM005_LP_CABLE_ONLY) {
+		s2mm005_set_lpm(s, S2MM005_LPM_CABLE_ONLY);
+		return;
 	}
 
 	s2mm005_update_port(s, status[S2MM005_STATUS_MSG_IRQ]);
@@ -1079,28 +1279,39 @@ static irqreturn_t s2mm005_irq(int irq, void *data)
 static int s2mm005_swap(struct s2mm005 *s, u8 mode)
 {
 	const u8 cmd[] = { S2MM005_CMD_MODE, mode };
+	bool swapped;
 	int ret;
 
 	scoped_guard(mutex, &s->lock) {
 		if (!s->attached || s->swap_pending)
 			return -EBUSY;
+		/* Only USB PD has the messages */
+		if (s->opmode != TYPEC_PWR_MODE_PD)
+			return -EOPNOTSUPP;
 
 		reinit_completion(&s->swap_done);
 		s->swap_pending = true;
 		s->swap_pwr_role = s->pwr_role;
 		s->swap_data_role = s->data_role;
 		/* The roles are the chip's from now */
+		swapped = s->swapped;
 		s->swapped = true;
 		ret = s2mm005_write(s, S2MM005_REG_CMD, cmd, sizeof(cmd));
 		if (ret) {
 			s->swap_pending = false;
+			s->swapped = swapped;
 			return ret;
 		}
 	}
 
-	if (!wait_for_completion_timeout(&s->swap_done,
-					 msecs_to_jiffies(S2MM005_SWAP_TIMEOUT_MS))) {
-		guard(mutex)(&s->lock);
+	wait_for_completion_timeout(&s->swap_done,
+				    msecs_to_jiffies(S2MM005_SWAP_TIMEOUT_MS));
+
+	guard(mutex)(&s->lock);
+	/* No swap after all, or a detach, which forgot the ones before */
+	if (s->pwr_role == s->swap_pwr_role && s->data_role == s->swap_data_role)
+		s->swapped = s->swapped && swapped;
+	if (s->swap_pending) {
 		s->swap_pending = false;
 		return -ETIMEDOUT;
 	}
@@ -1176,7 +1387,8 @@ static const struct typec_operations s2mm005_typec_ops = {
 
 /*
  * The port as a power supply: online while a sink, at the source's Rp
- * current, or the contract's voltage and current
+ * current, or the contract's voltage and current; good if the cable takes
+ * more than 5 V
  */
 static int s2mm005_psy_get_property(struct power_supply *psy,
 				    enum power_supply_property psp,
@@ -1221,6 +1433,9 @@ static int s2mm005_psy_get_property(struct power_supply *psy,
 		else
 			val->intval = 5000000;
 		break;
+	case POWER_SUPPLY_PROP_HEALTH:
+		val->intval = READ_ONCE(s->health);
+		break;
 	default:
 		return -EINVAL;
 	}
@@ -1233,7 +1448,72 @@ static const enum power_supply_property s2mm005_psy_props[] = {
 	POWER_SUPPLY_PROP_USB_TYPE,
 	POWER_SUPPLY_PROP_CURRENT_MAX,
 	POWER_SUPPLY_PROP_VOLTAGE_MAX,
+	POWER_SUPPLY_PROP_HEALTH,
 };
+
+static ssize_t moisture_detected_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct s2mm005 *s = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", READ_ONCE(s->wet));
+}
+static DEVICE_ATTR_RO(moisture_detected);
+
+static ssize_t usb_data_enabled_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct s2mm005 *s = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", !READ_ONCE(s->data_off));
+}
+
+/*
+ * Off, the SuperSpeed lines are safe, for USB and for DisplayPort, whatever
+ * is attached; the display is unplugged as on a detach. Charging goes on.
+ */
+static ssize_t usb_data_enabled_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct s2mm005 *s = dev_get_drvdata(dev);
+	bool enable, hpd;
+	int ret;
+
+	ret = kstrtobool(buf, &enable);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&s->lock);
+
+	if (enable == !s->data_off)
+		return count;
+
+	hpd = s->dp_configured && s->hpd;
+	if (enable) {
+		WRITE_ONCE(s->data_off, false);
+		s2mm005_apply_mode(s);
+		if (hpd)
+			s2mm005_notify_hpd(s, true);
+	} else {
+		if (hpd)
+			s2mm005_notify_hpd(s, false);
+		/* The partner's, for when data is back */
+		s->hpd = hpd;
+		WRITE_ONCE(s->data_off, true);
+		s2mm005_apply_mode(s);
+	}
+
+	return count;
+}
+static DEVICE_ATTR_RW(usb_data_enabled);
+
+static struct attribute *s2mm005_attrs[] = {
+	&dev_attr_moisture_detected.attr,
+	&dev_attr_usb_data_enabled.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(s2mm005);
 
 static const struct power_supply_desc s2mm005_psy_desc = {
 	.name = "s2mm005-typec",
@@ -1335,6 +1615,7 @@ static int s2mm005_probe(struct i2c_client *client)
 	s->data_role = TYPEC_DEVICE;
 	s->opmode = TYPEC_PWR_MODE_USB;
 	s->dp_pin = -1;
+	s->mode = TYPEC_STATE_SAFE;
 	s->dp_alt.svid = USB_TYPEC_DP_SID;
 	s->dp_alt.mode = USB_TYPEC_DP_MODE;
 	init_completion(&s->swap_done);
@@ -1428,9 +1709,7 @@ static int s2mm005_probe(struct i2c_client *client)
 	s2mm005_set_sink_caps(s);
 
 	/* As stock: low power mode while detached, and the alternate mode */
-	ret = s2mm005_cmd(s, S2MM005_CMD_LPM, S2MM005_LPM_AUTO);
-	if (ret)
-		dev_err(dev, "cannot set low power mode: %d\n", ret);
+	s2mm005_set_lpm(s, S2MM005_LPM_AUTO);
 	s2mm005_start_alt_mode(s);
 
 	ret = devm_request_threaded_irq(dev, client->irq, NULL, s2mm005_irq,
@@ -1460,7 +1739,7 @@ static void s2mm005_shutdown(struct i2c_client *client)
 	s2mm005_set_vbus(s, false);
 	s2mm005_wake(s);
 	if (FIELD_GET(S2MM005_FUNC_PD_STATE, s->func_state)) {
-		s2mm005_cmd(s, S2MM005_CMD_LPM, S2MM005_LPM_OFF_ATTACHED);
+		s2mm005_set_lpm(s, S2MM005_LPM_OFF_ATTACHED);
 		msleep(110);
 		s2mm005_wake(s);
 	}
@@ -1509,6 +1788,7 @@ static struct i2c_driver s2mm005_driver = {
 	.driver = {
 		.name = "s2mm005",
 		.of_match_table = s2mm005_of_match,
+		.dev_groups = s2mm005_groups,
 		.pm = pm_sleep_ptr(&s2mm005_pm_ops),
 	},
 	.probe = s2mm005_probe,

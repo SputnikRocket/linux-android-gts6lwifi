@@ -84,3 +84,6 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-27 `21ecdbe28` **ANDROID: gts6lwifi: Only load signed modules**
   A module without a signature by the key of the kernel's own build was noted,
   and loaded anyway. Not seen on the tablet yet.
+
+- 2026-12-27 `62df5baea` **arm64: dts: qcom: sm8150: Drop properties the SPI controllers don't have**
+  dtbs_check complained about the two controllers in use. No driver reads them.

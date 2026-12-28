@@ -109,3 +109,49 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   The rotations were stock's, relative to portrait. Relative to the panel's
   own landscape orientation, which is Android's natural one here, all three
   sensors are upright. Not tested on the tablet yet.
+
+- 2026-12-27 `e4af16114` **media: i2c: s5k4ha: Wait out long frames when stopping**
+  A frame can take most of a second in the dark, but the driver only waited
+  200 ms for the sensor to finish it. Builds; not run on the tablet yet.
+
+- 2026-12-27 `47a52e88c` **media: i2c: s5k4ha: Refuse to change the format while streaming**
+
+- 2026-12-27 `fc218058f` **media: i2c: s5k4ha: Use stock's exposure margin for the S5K4HA**
+
+- 2026-12-27 `0e770cded` **media: i2c: s5k3m5: Keep the exposure 28 lines below the frame length**
+
+- 2026-12-27 `64d51fb72` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the cameras' EEPROMs**
+  With each module's factory calibration. The README has what stock's camera
+  data says is in them. Builds; not read on the tablet yet.
+
+- 2026-12-27 `4e38c950b` **ANDROID: gts6lwifi: config: Enable the AT24 EEPROM driver**
+
+- 2026-12-27 `e8811e073` **media: i2c: s5k3m5: Run the sensor from stock's 19.2 MHz clock**
+  With mainline's settings, for 24 MHz, the camera gave no picture at all on
+  the tablet. Builds; not run on the tablet yet, as the four below.
+
+- 2026-12-27 `5b979a868` **media: i2c: s5k3m5: Power the sensor up in stock's order**
+
+- 2026-12-27 `dd42cba1c` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Use stock's clocks for the cameras**
+
+- 2026-12-27 `e25f3b997` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Wait for the cameras' I/O supply**
+  Each EEPROM's first read timed out.
+
+- 2026-12-27 `fb759c871` **media: i2c: s5k3m5: Log the sensor's frame count when stopping**
+  To see it: `echo 'module s5k3m5 +p' > /proc/dynamic_debug/control`.
+
+- 2026-12-27 `20b75c2be` **media: qcom: camss: csiphy: Use the vendor's settle count on SM8150**
+  14, as stock's lane settings, instead of 20 or 21. Together with the three
+  below, this is meant to get the rear camera's first picture: its sensor runs,
+  but nothing arrives. Builds; not run on the tablet yet, as the four below.
+
+- 2026-12-27 `b359ce3ef` **media: qcom: camss: Log what the CSI2 receiver got when streaming stops**
+  To see it: `echo 'module qcom_camss +p' > /proc/dynamic_debug/control`.
+
+- 2026-12-27 `0afbda369` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the rear camera's second link rate**
+
+- 2026-12-27 `3b56eb8ff` **media: i2c: s5k3m5: Leave the D-PHY timing to the sensor**
+  Stock doesn't set it either.
+
+- 2026-12-27 `0ac1fb3e8` **media: i2c: s5k3m5: Give the binned mode a lower link rate again**
+  787.2 Mbit/s per lane, against the full mode's 1382.4.

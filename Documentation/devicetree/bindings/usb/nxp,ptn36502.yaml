@@ -20,6 +20,32 @@ properties:
   vdd18-supply:
     description: Power supply for VDD18 pin
 
+  nxp,usb-upstream-tuning:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description:
+      The USB lines' tuning on the side of the USB controller, for the board's traces, in the
+      chip's own steps. The chip's defaults apply without it.
+    items:
+      - description: Receive equalizer gain
+        maximum: 15
+      - description: Output swing
+        maximum: 3
+      - description: Output de-emphasis
+        maximum: 3
+
+  nxp,usb-downstream-tuning:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description:
+      The USB lines' tuning on the side of the connector, for the board's traces, in the
+      chip's own steps. The chip's defaults apply without it.
+    items:
+      - description: Receive equalizer gain
+        maximum: 15
+      - description: Output swing
+        maximum: 3
+      - description: Output de-emphasis
+        maximum: 3
+
   orientation-switch: true
   retimer-switch: true
 
@@ -61,6 +87,9 @@ examples:
             reg = <0x1a>;
 
             vdd18-supply = <&usb_redrive_1v8>;
+
+            nxp,usb-upstream-tuning = <0 2 0>;
+            nxp,usb-downstream-tuning = <3 1 1>;
 
             retimer-switch;
             orientation-switch;

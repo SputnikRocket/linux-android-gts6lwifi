@@ -6,6 +6,7 @@
  *
  * Copyright (C) 2020 Linaro Ltd.
  */
+#include <linux/bitfield.h>
 #include <linux/completion.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
@@ -66,6 +67,16 @@
 #define		CSI2_RX_CFG1_CGC_MODE				7
 #define			CGC_MODE_DYNAMIC_GATING		0
 #define			CGC_MODE_ALWAYS_ON		1
+
+/* The header of the last long packet that no path takes */
+#define CSID_CSI2_RX_CAP_UNMAP_LONG_PKT_HDR_0	0x120
+#define		UNMAP_LONG_PKT_HDR_0_WC		GENMASK(15, 0)
+#define		UNMAP_LONG_PKT_HDR_0_DT		GENMASK(21, 16)
+#define		UNMAP_LONG_PKT_HDR_0_VC		GENMASK(31, 22)
+
+#define CSID_CSI2_RX_TOTAL_PKTS_RCVD	0x160
+#define CSID_CSI2_RX_STATS_ECC		0x164
+#define CSID_CSI2_RX_TOTAL_CRC_ERR	0x168
 
 #define CSID_RDI_CFG0(rdi)			((csid_is_lite(csid) ? 0x200 : 0x300) \
 						 + 0x100 * (rdi))
@@ -416,6 +427,28 @@ static int csid_reset(struct csid_device *csid)
 	return 0;
 }
 
+/*
+ * csid_log_rx - Log what the CSI2 receiver got since the last reset
+ * @csid: CSID device
+ */
+static void csid_log_rx(struct csid_device *csid)
+{
+	u32 unmapped = readl_relaxed(csid->base + CSID_CSI2_RX_CAP_UNMAP_LONG_PKT_HDR_0);
+
+	dev_dbg(csid->camss->dev,
+		"CSID%u: CSIPHY%u: %u packets, ECC 0x%x, %u CRC errors, IRQ status 0x%x\n",
+		csid->id, csid->phy.csiphy_id,
+		readl_relaxed(csid->base + CSID_CSI2_RX_TOTAL_PKTS_RCVD),
+		readl_relaxed(csid->base + CSID_CSI2_RX_STATS_ECC),
+		readl_relaxed(csid->base + CSID_CSI2_RX_TOTAL_CRC_ERR),
+		readl_relaxed(csid->base + CSID_CSI2_RX_IRQ_STATUS));
+	dev_dbg(csid->camss->dev,
+		"CSID%u: last unmapped packet: VC %lu, DT 0x%02lx, %lu bytes\n",
+		csid->id, FIELD_GET(UNMAP_LONG_PKT_HDR_0_VC, unmapped),
+		FIELD_GET(UNMAP_LONG_PKT_HDR_0_DT, unmapped),
+		FIELD_GET(UNMAP_LONG_PKT_HDR_0_WC, unmapped));
+}
+
 static void csid_subdev_init(struct csid_device *csid)
 {
 	csid->testgen.modes = csid_testgen_modes;
@@ -427,6 +460,7 @@ const struct csid_hw_ops csid_ops_gen2 = {
 	.configure_testgen_pattern = csid_configure_testgen_pattern,
 	.hw_version = csid_hw_version,
 	.isr = csid_isr,
+	.log_rx = csid_log_rx,
 	.reset = csid_reset,
 	.src_pad_code = csid_src_pad_code,
 	.subdev_init = csid_subdev_init,

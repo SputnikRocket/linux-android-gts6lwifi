@@ -81,12 +81,14 @@
 	/*
 	 * Stock's charging: to 4.35 V at up to 3 A (with a fast charger; the
 	 * charger takes 2.1 A from a plain one), none outside 0 to 50 degrees,
-	 * 1.2 A below 15 degrees, and 1.8 A to 4.15 V above 41 degrees
+	 * 1.2 A below 15 degrees, to 4.15 V below 5 degrees, and 1.8 A to
+	 * 4.15 V above 41 degrees; done at 300 mA
 	 */
 	battery: battery {
 		compatible = "simple-battery";
 		device-chemistry = "lithium-ion";
 		charge-full-design-microamp-hours = <7040000>;
+		charge-term-current-microamp = <300000>;
 		constant-charge-current-max-microamp = <3000000>;
 		constant-charge-voltage-max-microvolt = <4350000>;
 		operating-range-celsius = <0 50>;
@@ -156,6 +158,21 @@
 		pinctrl-names = "default";
 	};
 
+	/*
+	 * The rear camera's EEPROM is on the analogue supply, and its bus is
+	 * pulled up to the I/O supply: it needs both.
+	 */
+	cam_rear_eeprom_vcc: cam-rear-eeprom-vcc-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "cam_rear_eeprom_vcc";
+		startup-delay-us = <1000>;
+
+		gpio = <&tlmm 22 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+
+		vin-supply = <&cam_vio>;
+	};
+
 	cam_uw_avdd: cam-uw-avdd-regulator {
 		compatible = "regulator-fixed";
 		regulator-name = "cam_uw_avdd";
@@ -170,6 +187,7 @@
 	cam_vio: cam-vio-regulator {
 		compatible = "regulator-fixed";
 		regulator-name = "cam_vio";
+		startup-delay-us = <1000>;
 
 		gpio = <&tlmm 54 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
@@ -276,7 +294,7 @@
 		};
 	};
 
-	i2c-grip-wifi {
+	i2c-gripwifi {
 		compatible = "i2c-gpio";
 		sda-gpios = <&tlmm 104 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 		scl-gpios = <&tlmm 102 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
@@ -442,8 +460,14 @@
 			no-map;
 		};
 
+		/*
+		 * The bootloader's splash buffer, which the display may still
+		 * fetch from once its IOMMU domain is attached: mapped one to
+		 * one there, as stock maps it
+		 */
 		cont_splash_mem: memory@9c400000 {
 			reg = <0x0 0x9c400000 0x0 0x2000000>;
+			iommu-addresses = <&mdss 0x0 0x9c400000 0x0 0x2000000>;
 			no-map;
 		};
 
@@ -639,12 +663,16 @@
 
 	/*
 	 * The board's thermistors that Samsung's thermal management reads,
-	 * besides the battery's (the fuel gauge's temperature): near the AP,
-	 * near the charger and near the Wi-Fi power amplifier. Samsung turns
-	 * their ADC voltages into temperatures with tables of its own. These
-	 * are those tables, in 5 degree steps, for the ADC's reading as a
-	 * standard 100 kOhm NTC: taken as it is, it would be 3 to 4 degrees
-	 * high for the AP's thermistor below 80 degrees, and more above.
+	 * besides the battery's (the fuel gauge's temperature): near the AP
+	 * and near the charger. Samsung turns their ADC voltages into
+	 * temperatures with tables of its own. These are those tables, in 5
+	 * degree steps, for the ADC's reading as a standard 100 kOhm NTC:
+	 * taken as it is, it would be 3 to 4 degrees high for the AP's
+	 * thermistor below 80 degrees, and more above.
+	 *
+	 * Samsung's device tree has a third one, near the power amplifier, on
+	 * PM8150L's AMUX_THM2. Its input always reads below the table's -20
+	 * degrees, as if nothing were connected.
 	 */
 	ap_therm_sensor: thermal-sensor-ap {
 		compatible = "generic-adc-thermal";
@@ -710,38 +738,6 @@
 		>;
 	};
 
-	pa_therm_sensor: thermal-sensor-pa {
-		compatible = "generic-adc-thermal";
-		#thermal-sensor-cells = <0>;
-		io-channels = <&pm8150l_adc ADC5_AMUX_THM2_100K_PU>;
-		io-channel-names = "sensor-channel";
-		temperature-lookup-table = <
-			90000 104642
-			85000 91666
-			80000 82884
-			75000 75666
-			70000 70263
-			65000 65465
-			60000 61400
-			55000 56355
-			50000 51102
-			45000 46103
-			40000 40930
-			35000 36145
-			30000 31078
-			25000 26376
-			20000 21160
-			15000 16126
-			10000 11111
-			5000 6078
-			0 1182
-			(-5000) (-3903)
-			(-10000) (-8874)
-			(-15000) (-14153)
-			(-20000) (-19167)
-		>;
-	};
-
 	thermal-zones {
 		/* Read on demand, by Android's thermal HAL */
 		ap-thermal {
@@ -750,10 +746,6 @@
 
 		charger-thermal {
 			thermal-sensors = <&charger_therm_sensor>;
-		};
-
-		pa-thermal {
-			thermal-sensors = <&pa_therm_sensor>;
 		};
 	};
 
@@ -1076,6 +1068,9 @@
  * landscape orientation, all three are upright.
  */
 &cci0_i2c0 {
+	/* Stock's rate for both of this controller's sensors */
+	clock-frequency = <400000>;
+
 	/* Rear wide camera, 13 MP */
 	camera@2d {
 		compatible = "samsung,s5k3m5";
@@ -1083,7 +1078,7 @@
 
 		clocks = <&camcc CAM_CC_MCLK0_CLK>;
 		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
-		assigned-clock-rates = <24000000>;
+		assigned-clock-rates = <19200000>;
 
 		reset-gpios = <&tlmm 92 GPIO_ACTIVE_LOW>;
 
@@ -1101,7 +1096,7 @@
 		port {
 			cam_rear_ep: endpoint {
 				data-lanes = <1 2 3 4>;
-				link-frequencies = /bits/ 64 <602500000>;
+				link-frequencies = /bits/ 64 <691200000 393600000>;
 				remote-endpoint = <&camss_csiphy0_ep>;
 			};
 		};
@@ -1109,6 +1104,8 @@
 };
 
 &cci0_i2c1 {
+	clock-frequency = <400000>;
+
 	/* Front camera, 8 MP */
 	camera@2d {
 		compatible = "samsung,s5k4ha";
@@ -1197,6 +1194,26 @@
 		dongwoon,aac-timing = <0x1f>;
 		dongwoon,clock-presc = <1>;
 	};
+
+	/* The ultra wide camera module's calibration */
+	eeprom@50 {
+		compatible = "atmel,24c64";
+		reg = <0x50>;
+		label = "cam-uw";
+		read-only;
+
+		vcc-supply = <&cam_vio>;
+	};
+
+	/* The rear wide camera module's calibration */
+	eeprom@58 {
+		compatible = "atmel,24c64";
+		reg = <0x58>;
+		label = "cam-rear";
+		read-only;
+
+		vcc-supply = <&cam_rear_eeprom_vcc>;
+	};
 };
 
 &gmu {
@@ -1232,7 +1249,7 @@
  * of a 1 uH inductor and less than 20 uF. Their DSPs' firmware is named after
  * the tablet (the subsystem ID): stock's speaker protection, with one tuning
  * for all four, as cirrus/cs35l41-dsp1-spk-prot-samsung-gts6lwifi.wmfw and
- * .bin.
+ * .bin. It is given the Class H level on its sixth input, as by stock's driver.
  */
 &i2c1 {
 	clock-frequency = <1000000>;
@@ -1260,6 +1277,7 @@
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
 		cirrus,subsystem-id = "samsung-gts6lwifi";
+		cirrus,dsp-classh-input;
 	};
 
 	speaker_amp_rl: amplifier@41 {
@@ -1281,6 +1299,7 @@
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
 		cirrus,subsystem-id = "samsung-gts6lwifi";
+		cirrus,dsp-classh-input;
 	};
 
 	speaker_amp_fr: amplifier@42 {
@@ -1302,6 +1321,7 @@
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
 		cirrus,subsystem-id = "samsung-gts6lwifi";
+		cirrus,dsp-classh-input;
 	};
 
 	speaker_amp_fl: amplifier@43 {
@@ -1323,6 +1343,7 @@
 		cirrus,gpio2-src-select = <4>;
 		cirrus,gpio2-output-enable;
 		cirrus,subsystem-id = "samsung-gts6lwifi";
+		cirrus,dsp-classh-input;
 	};
 };
 
@@ -1382,6 +1403,7 @@
 		power-supplies = <&muic>;
 
 		monitored-battery = <&battery>;
+		siliconmitus,fuel-gauge = <&fuel_gauge>;
 
 		/* USB OTG: the charger's boost powers the port */
 		otg_vbus: usb-otg-vbus {
@@ -1421,6 +1443,22 @@
 };
 
 /* The USB-C redriver, on the SuperSpeed and DisplayPort AUX lines */
+&i2c9 {
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	/* The front camera module's calibration */
+	eeprom@51 {
+		compatible = "atmel,24c64";
+		reg = <0x51>;
+		label = "cam-front";
+		read-only;
+
+		vcc-supply = <&cam_vio>;
+	};
+};
+
 &i2c10 {
 	clock-frequency = <400000>;
 
@@ -1431,6 +1469,9 @@
 		reg = <0x1a>;
 
 		vdd18-supply = <&redriver_vdd>;
+
+		nxp,usb-upstream-tuning = <0 2 0>;
+		nxp,usb-downstream-tuning = <3 1 1>;
 
 		orientation-switch;
 		retimer-switch;
@@ -1464,11 +1505,11 @@
 
 	status = "okay";
 
-	fuel-gauge@71 {
+	fuel_gauge: fuel-gauge@71 {
 		compatible = "siliconmitus,sm5705-fuel-gauge";
 		reg = <0x71>;
 
-		interrupts-extended = <&tlmm 37 IRQ_TYPE_LEVEL_LOW>;
+		interrupts-extended = <&tlmm 37 IRQ_TYPE_EDGE_FALLING>;
 		pinctrl-0 = <&fuel_int_n>;
 		pinctrl-names = "default";
 
@@ -1483,6 +1524,20 @@
 		power-supplies = <&muic>;
 
 		monitored-battery = <&battery>;
+
+		/* Samsung's model of the new battery (battery_params) */
+		siliconmitus,battery-model =
+			/bits/ 16
+			<0x1400 0x1bc2 0x1cfe 0x1d7a 0x1d8c 0x1de9 0x1e0c 0x1e41
+			 0x1e88 0x1ef0 0x1f6a 0x1ff8 0x207f 0x20e0 0x2235 0x2400
+			 0x0000 0x0077 0x01b9 0x031c 0x05e2 0x0a0b 0x0cd1 0x10fa
+			 0x17e9 0x1d75 0x203b 0x25c7 0x288d 0x2b53 0x32d0 0x32dd
+			 0x04e1 0x03e6 0x01d7 0x0001
+			 0x0051 0x3506
+			 0x047a 0x3800 0x00a4
+			 0x0503 0x0004
+			 0x8000 0x0000 0x0099 0x00b6
+			 0x0060 0x0003>;
 	};
 };
 
@@ -1588,6 +1643,9 @@
 		avdd-supply = <&vreg_l17a_3p3>;
 		vdd-supply = <&vreg_l14a_1p8>;
 
+		/* Whether a charger, and its noise, is on the USB port */
+		power-supplies = <&muic>;
+
 		/* Off with the panel, or watching for a double tap to wake */
 		panel = <&panel>;
 		wakeup-source;
@@ -1604,6 +1662,8 @@
 };
 
 &mdss {
+	memory-region = <&cont_splash_mem>;
+
 	status = "okay";
 };
 
@@ -1731,14 +1791,6 @@
 		qcom,hw-settle-time = <200>;
 		qcom,pre-scaling = <1 1>;
 		label = "batt_therm";
-	};
-
-	channel@4e {
-		reg = <ADC5_AMUX_THM2_100K_PU>;
-		qcom,ratiometric;
-		qcom,hw-settle-time = <200>;
-		qcom,pre-scaling = <1 1>;
-		label = "pa_therm";
 	};
 
 	channel@4f {

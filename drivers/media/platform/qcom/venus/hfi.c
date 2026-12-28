@@ -138,13 +138,21 @@ int hfi_core_trigger_ssr(struct venus_core *core, u32 type)
 	return core->ops->core_trigger_ssr(core, type);
 }
 
+/*
+ * Firmware that doesn't answer won't do so again, for any session: restart it,
+ * as after an error that it reports itself.
+ */
 static int wait_session_msg(struct venus_inst *inst)
 {
+	struct venus_core *core = inst->core;
 	int ret;
 
 	ret = wait_for_completion_timeout(&inst->done, TIMEOUT);
-	if (!ret)
+	if (!ret) {
+		dev_err(core->dev, "no answer from the firmware\n");
+		core->core_ops->event_notify(core, EVT_SYS_WATCHDOG_TIMEOUT);
 		return -ETIMEDOUT;
+	}
 
 	if (inst->error != HFI_ERR_NONE)
 		return -EIO;

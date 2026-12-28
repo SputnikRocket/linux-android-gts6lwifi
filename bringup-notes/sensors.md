@@ -81,3 +81,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-27 `c4461205f` **arm64: configs: gts6lwifi: Enable the SMP2P sleep state**
   The tablet's sensors run on the SLPI. Let it hold back the events that
   aren't meant to wake the tablet.
+
+- 2026-12-27 `8d9b0ca5a` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Rename the second grip sensor's bus**
+  `i2c-gripwifi`, as the binding takes one word after "i2c-". Its path in sysfs
+  changes with it.

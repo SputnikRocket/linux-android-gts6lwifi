@@ -21,14 +21,14 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 |---|---|---|
 | CPU, RPMh, clocks, pinctrl, interconnects, SMMU, PMICs (PM8150, PM8150L) | Works | [platform](bringup-notes/platform.md), [power and thermal](bringup-notes/power-and-thermal.md) |
 | Storage: UFS, microSD | Works, with the UFS controller's inline crypto engine (ICE) for Android's file encryption | [storage](bringup-notes/storage.md) |
-| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). No white bars at boot. The handover still shows SMMU faults and coloured stripes | [display](bringup-notes/display.md) |
-| Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again | [touchscreen](bringup-notes/touchscreen.md) |
+| Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). White corrected for each panel, and the current of bright pictures limited, as stock. No white bars at boot. The SMMU faults and coloured stripes of the handover are fixed, to be tested | [display](bringup-notes/display.md) |
+| Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again. Its charger mode, palms told from fingers, and starting it again after an error are to be tested | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), without hangs or page faults | [GPU](bringup-notes/gpu.md) |
-| Video encoder and decoder: Venus (IRIS1) | H.264, HEVC, VP8 and VP9 play, with seeking, and screen recording works | [video codecs](bringup-notes/video-codecs.md) |
-| Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; the AOSP tree's camera HAL uses them, not tested on the tablet yet | [cameras](bringup-notes/cameras.md) |
+| Video encoder and decoder: Venus (IRIS1) | H.264, HEVC, VP8 and VP9 play, with seeking, and screen recording works. Recording with the Camera app hangs the encoder. To be tested: 10-bit HEVC and VP9, and the restart of firmware that hangs | [video codecs](bringup-notes/video-codecs.md) |
+| Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; the front and ultra wide cameras give pictures; the rear one didn't, and its new settings are not tested yet | [cameras](bringup-notes/cameras.md) |
 | Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from three of the ADSP's streams (fast, deep buffer and multichannel). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
-| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. USB with a PC works after a display was unplugged, and with the screen off. While the tablet powers another phone or tablet, its boost cut out twice a second (fixed, to be tested). A 5120x1440 display drops the connection after some seconds, likely because of its adapter. The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
+| USB-C: S2MM005, SM5705 MUIC, PTN36502 | Device and host (OTG), USB 3 both ways, charging. DisplayPort out works with the plug both ways. Four DisplayPort lanes where the adapter carries no USB 3. USB with a PC works after a display was unplugged, and with the screen off. While the tablet powers another phone or tablet, its boost cut out twice a second (fixed, to be tested). A 5120x1440 display drops the connection after some seconds, likely because of its adapter. The PD contract, with the fixed PDO up to 9 V and 15 W asked for, and Samsung AFC and Quick Charge 2.0 at 9 V (untested). Moisture detection, a cable check before 9 V, and turning USB data off (untested) | [USB-C and DisplayPort](bringup-notes/usb-c-and-displayport.md) |
 | Battery: SM5705 fuel gauge and charger | Works: level, voltage, current, charge left, stock's charge currents and temperature limits. Untested: fast charging to 15 W (3 A of charge), the charger as a cooling device, and userspace holding the charging off (`charge_behaviour`) or lowering the float voltage, for the AOSP tree's charge limit and ageing compensation | [battery and charging](bringup-notes/battery-and-charging.md) |
 | Wi-Fi: WCN3998 (ath10k) | Station, hotspot (2.4 and 5 GHz), Wi-Fi Direct. The firmware crashed on leaving one particular access point (fixed, to be tested) | [Wi-Fi](bringup-notes/wifi.md) |
 | Bluetooth: WCN3998 (hci_qca) | Works, A2DP included | [Bluetooth](bringup-notes/bluetooth.md) |
@@ -82,7 +82,7 @@ board's configuration, documentation and boot diagnostics.
 | `arch/arm64/include/uapi/asm/setup.h` | `COMMAND_LINE_SIZE` 4096 (see [Boot](#boot)) |
 | `drivers/misc/gts6lwifi-diag.c`, `drivers/usb/gadget/` | Boot diagnostics, and fixes for a USB serial console, for diagnostic builds only (see [Debugging](#debugging)) |
 | `Documentation/devicetree/bindings/` | Bindings for the panel, touchscreen, keyboard cover, the iCE40 FPGA's supply, MUIC, fuel gauge, charger, S2MM005, SM8150's Venus, CAMSS and CCI, the S5K4HA and S5K5E9, the battery's alert-temperature charging, the board's compatible, the DSI property and the SM8150 sound card |
-| `.github/` | The CI build |
+| `.github/` | The CI build, which also checks the device trees against their bindings |
 | `bringup-notes/` | Each feature's state and history |
 
 The new drivers, bindings and device trees pass `checkpatch.pl --strict`,
@@ -322,8 +322,21 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
   contract it had.
 * The sink capabilities, as stock rewrites them at boot: the chip's own,
   but for the last, with the third a variable supply of 5 to 9 V at 2 A.
-* Not done: the chip's moisture detection, Samsung's accessories (VR,
-  DeX) and the analog audio accessory mode.
+* Moisture: the chip measures the connector while nothing is attached. Until
+  it is dry, nothing is attached, as on stock, and `moisture_detected` in the
+  driver's sysfs directory reads 1. A charger still charges, at 500 mA.
+* Cables: the chip checks for a short from VBUS to CC or SBU. Only once it
+  has, and found none, may a charger go to 9 V over D+/D-, as stock has it,
+  and over a bad cable the driver asks a PD source for no more than 5 V. The
+  `s2mm005-typec` supply's health tells.
+* USB data can be turned off as charging goes on, for the USB HAL:
+  `usb_data_enabled` in the sysfs directories of `s2mm005` (the SuperSpeed
+  lines, DisplayPort too) and `sm5705-muic` (D+/D-).
+* The redriver is reset at probe, with stock's tuning of the USB 3 lines
+  (`nxp,usb-upstream-tuning`, `nxp,usb-downstream-tuning`).
+* Not done: Samsung's accessories (VR, DeX) and the analog audio accessory
+  mode. Stock also drives GPIO 135 high through a power role swap and while
+  wet, to "keep the USB path"; what it switches isn't known.
 
 ### Display
 
@@ -352,9 +365,11 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
     framebuffer's last frame reach the panel, stops autorefresh on every
     interface (disconnecting the panel's TE first), and unstages the
     bootloader's pipes from every mixer;
-  * a fetch that still comes later faults in the display's IOMMU, which
-    doesn't map the framebuffer (stock maps it one to one until its first
-    frame): the faults and coloured stripes that remain;
+  * the framebuffer is a direct region of the display's IOMMU
+    (`iommu-addresses`), which the MSM driver maps one to one, as stock
+    does, for a fetch that still comes later. It can only do so right after
+    attaching its address space: an arm-smmu domain has no page tables
+    before that;
   * the panel driver's first prepare goes from the bootloader's panel
     straight into the power sequence, supplies on, after Display Off: held
     in reset while lit, the panel shows white bars.
@@ -378,8 +393,15 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
   sRGB mode at boot, or the one the `screen_mode` module parameter names.
   The panel device's `screen_mode` attribute switches it at run time
   (`srgb`, Samsung's `auto`, `natural`, `standard`, `dynamic`, `movie`,
-  `natural_cool`, or `off`), for Android's colour modes. ACL and Samsung's
-  per-panel white point correction aren't implemented.
+  `natural_cool`, or `off`), for Android's colour modes. White is
+  corrected for each panel, as stock: with one of nine corrections, from the
+  white point measured in the factory, which is read with the calibration.
+* **Current limit** (Samsung's ACL), as stock: with the last 32 frames'
+  average above 60% of a white screen, the DDI dims the panel gradually, by
+  up to 15%, or 8% in the high brightness mode.
+* **Errors**: when the DDI raises its error flag while the panel is on, after
+  a static discharge for one, the driver restarts the display, as stock does,
+  at most three times a minute.
 * **Sunlight boost**: with the panel device's `sunlight_boost` attribute
   at 1, the top of the normal range (where Android stays outside bright
   light) goes on to the high brightness mode's top, 500 nits, as a manual
@@ -399,8 +421,11 @@ the panel off, it is off, or, while it may wake the tablet
 (`power/wakeup`), in its low power mode watching for Samsung's double tap
 (the low power operating mode, the wakeup gesture, and bit 5 of its gesture
 library's mode). A double tap comes as a gesture event, reported as
-`KEY_WAKEUP`. When the controller resets itself or reports an error, the
-driver starts it again, as stock does; it powers it off at shutdown. When
+`KEY_WAKEUP`. When the controller resets itself, reports an error or no longer
+answers, the driver starts it again, as stock does; it powers it off at
+shutdown. While the USB-C port has a charger (`power-supplies`), the
+controller is in its charger mode, against the noise. Contacts that it takes
+for a palm are reported as `MT_TOOL_PALM`, which Android cancels. When
 the panel goes off and on while the controller scans, the driver starts the
 controller again.
 
@@ -463,12 +488,26 @@ frozen until the next power-on.
   WMI command failed until Wi-Fi was turned off and on. Leaving out the
   commands sent around a disconnect, one by one, didn't help. Waiting for
   the deauthentication frame before the key and the peer go should.
-* **To be tested**: while the tablet sleeps with Wi-Fi connected, the
-  firmware answers ARP requests and IPv6 neighbour solicitations for its
-  addresses, and takes the access point's new group keys (not with
-  management frame protection), without waking it, if it says it can. With
+* While the tablet sleeps with Wi-Fi connected, the firmware answers ARP
+  requests and IPv6 neighbour solicitations for its addresses, without
+  waking it. **To be tested**: it also takes the access point's new group
+  keys (not with management frame protection), if it says it can. With
   `ath10k_core`'s `debug_mask` at `0x2` (WMI), the log then has "wmi tlv
-  arp ns offload" and "wmi tlv gtk offload" lines at each suspend.
+  gtk offload" lines at each suspend.
+* **To be tested**: now and then, the firmware hands over the frame that
+  woke the tablet without the end of its A-MSDU. ath10k restarted the
+  firmware for that, and Android didn't learn that the connection was gone.
+  Now only the frame is dropped ("dropping a partial amsdu"), and after a
+  restart during a wakeup Wi-Fi connects again. Why the firmware does that
+  isn't known.
+* Also in sleep, and **to be tested**: the firmware sends a frame after 30
+  idle seconds, so that the access point doesn't drop the tablet, and
+  listens to every third DTIM beacon, at least once a second, as stock has
+  it (unless it says that it chooses the interval itself).
+* The factory's MAC address is in a file on stock's `efs` partition. The
+  AOSP build gives it to ath10k (`ath10k_core`'s `mac_address` parameter)
+  before it starts the modem. Without it, ath10k takes the firmware's, or a
+  random one at each boot.
 * ath10k's debug messages are built in, off until `ath10k_core`'s
   `debug_mask` is set (e.g. `0x300030` for boot, MAC, SNOC and QMI).
 
@@ -484,6 +523,10 @@ frozen until the next power-on.
   behind pinctrl's back, after which the controller seemed not to answer:
   the serial driver now gives RX back to the UART. While the port is closed,
   only RX is on GPIO, pulled up.
+* The controller answers a baudrate change with a vendor event, which
+  hci_qca has to wait for and drop, as it does for WCN3990: otherwise it can
+  be taken for the answer to the first piece of firmware ("QCA TLV response
+  size mismatch").
 * The firmware (`qca/crbtfw21.tlv`) and NVM (`qca/crnv21.bin`) are
   Samsung's, from the stock vendor partition, so hci_uart is a module.
 * The controller has no address of its own: the AOSP build sets one at
@@ -496,16 +539,18 @@ its fuel gauge at an address of its own on another bus (0x71 on QUP SE11,
 alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
 
 * The fuel gauge computes the state of charge from a model of the battery,
-  which it keeps while the battery powers it; stock loads it. The driver
-  only reads, so with no model loaded (bit 4 of register 0x10 clear) the
-  state of charge is unknown. Voltage, open-circuit voltage and current
-  come from registers 0x07, 0x06 and 0x08 (fixed point with 11 fractional
+  which it keeps while the battery powers it. When it is missing (bit 4
+  of register 0x10 clear), after the battery was disconnected or cut off by
+  its protection, the driver loads Samsung's from the device tree. Voltage,
+  open-circuit voltage and current come from registers 0x07, 0x06 and 0x08 (fixed point with 11 fractional
   bits), the state of charge from 0x05 (8.8 percent). The charge left is
   the state of charge of the design capacity. The charging state comes
   from the USB port's supply: charging while plugged in, as stock reports
   it, even on a PC's port that gives less than the tablet draws; full once
-  charged full while plugged in, until unplugged or below stock's 98%
-  recharge level.
+  charged full while plugged in, until unplugged or below 98%.
+* The gauge's alert wakes the system when the battery falls to 3.0 V, as
+  stock. Below -10 degrees, the battery then counts as empty, so that
+  Android shuts down before the voltage collapses.
 * The battery's temperature is a thermistor on the PMIC's ADC (stock's
   `temp_table_adc`). Against the battery's `operating-range-celsius`
   (stock's 0 and 50 degrees) and `alert-celsius` (15 and 41 degrees), it
@@ -520,10 +565,14 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
   `constant-charge-current-max-microamp`, with input voltage regulation
   (AICL at 4.5 V) on, as stock. It follows the battery's temperature as
   stock's battery driver does: no charging outside 0 to 50 degrees (the
-  charge enable pin, GPIO 143, active low); 1200 mA below 15 degrees;
-  1800 mA to 4.15 V above 41 degrees; otherwise 2100 mA to 4.35 V, with
-  stock's hysteresis. It checks every 30 seconds while plugged in, with an
+  charge enable pin, GPIO 143, active low); 1200 mA below 15 degrees,
+  to 4.15 V only below 5 degrees; 1800 mA to 4.15 V above 41 degrees;
+  otherwise 2100 mA to 4.35 V, with stock's hysteresis. It checks every 30 seconds while plugged in, with an
   alarm that wakes the system from suspend for it.
+* Once the current has fallen to stock's 300 mA, the charger goes on for
+  stock's 45 minutes, then stops. It charges again once the battery is 70 mV below the float
+  voltage (150 mV where the temperature limits it), as stock, which goes by
+  the voltage and not by the 98% that its device tree also has.
 * Fast charging: the MUIC runs Samsung's Adaptive Fast Charging and Quick
   Charge 2.0 handshakes with a wall charger that offers them (with the
   Type-C controller's default Rp, as stock), for 9 V at 1.65 A, and the
@@ -539,8 +588,11 @@ alert on GPIO 37). The battery is 7040 mAh, lithium-ion.
 * Userspace can hold the charging off while the port powers the system
   (`charge_behaviour` `inhibit-charge`), for a charge limit, and lower the
   float voltage (`constant_charge_voltage`), for an ageing battery.
-* Still to do: an SM5705 MFD driver with its haptics; loading the battery
-  model when it is missing.
+* Not as stock: the driver doesn't do Samsung's running corrections of the
+  gauge (for the temperature, a low voltage and the cell's age), or its
+  charge timer (the charger's own runs), and doesn't handle a charging dock
+  on the pogo pins (stock: 1500 mA).
+* Still to do: an SM5705 MFD driver with its haptics.
 
 ### Speakers and microphones
 
@@ -670,6 +722,10 @@ which the firmware takes for a picture. A flag tells it better for H.264. For
 HEVC, the driver keeps the parameter sets, and sends them in front of the
 next picture.
 
+As stock's, the driver restarts the firmware when it doesn't answer a command,
+when its watchdog bites, and when it is still busy at the time to suspend.
+Whoever plays or records then gets an error, and can start again.
+
 While devices still wait for a driver, the clock and power domain
 controllers keep the bootloader's state (`sync_state() pending`), and the
 interconnect providers keep every path at full bandwidth. The video and
@@ -690,15 +746,14 @@ have.
 
 | Camera | Sensor | CSI port | Control bus | MCLK | Reset | Analogue supply |
 |---|---|---|---|---|---|---|
-| Rear wide, 13 MP | S5K3M5 | CSIPHY0, 4 lanes, 602.5 MHz | CCI0 bus 0, 0x2d | MCLK0, 24 MHz | GPIO 92 | GPIO 22, also the autofocus actuator's |
+| Rear wide, 13 MP | S5K3M5 | CSIPHY0, 4 lanes, 691.2 MHz (binned: 393.6 MHz) | CCI0 bus 0, 0x2d | MCLK0, 19.2 MHz | GPIO 92 | GPIO 22, also the autofocus actuator's |
 | Front, 8 MP | S5K4HA | CSIPHY1, 4 lanes, 396 MHz | CCI0 bus 1, 0x2d | MCLK2, 19.2 MHz | GPIO 82 | GPIO 29 |
 | Rear ultra wide, 5 MP | S5K5E9 | CSIPHY2, 2 lanes, 448.8 MHz | CCI1 bus 0, 0x10 | MCLK1, 19.2 MHz | GPIO 21 | GPIO 16 |
 
 The wiring is stock's. GPIO 54 turns on the I/O supply of all three
 sensors, and the table's GPIOs each sensor's analogue supply. The CSI PHYs
-take L3C (1.2 V) and L5A (0.88 V). Stock runs all three sensors from a
-19.2 MHz MCLK; mainline's S5K3M5 driver only has settings for 24 MHz, so the
-rear wide camera's MCLK runs at 24 MHz.
+take L3C (1.2 V) and L5A (0.88 V). All three sensors run from a
+19.2 MHz MCLK, as in stock.
 
 Relative to the panel, which is mounted in landscape, all three sensors are
 upright. Stock's angles (90 degrees for the rear cameras, 270 for the front
@@ -706,18 +761,26 @@ one) are from portrait.
 
 The camera subsystem (CAMSS) is Titan 175: SDM845's Titan 170 blocks (CSID
 gen2, VFE 170), with a second lite CSID and IFE, and a CSIPHY v1.1, whose
-lane settings differ from SDM845's in one value. Its clocks run at the
+lane settings differ from SDM845's in one value, and whose settle count is
+stock's for all link rates. Its clocks run at the
 camera clock controller's low SVS levels (from stock's device tree). That
 is enough for raw capture (the IFEs' RDI paths), which is all libcamera's
 software ISP needs: the AOSP tree has stock's tuning for it (`camera/`).
 The IFEs' own image pipeline, and the offline ISP (IPE and BPS), have no
 mainline driver.
 
-The S5K3M5 has mainline's driver. The S5K4HA and S5K5E9 share a register
-map, and `s5k4ha.c`: the S5K4HA's initial settings are Samsung's setfile
-from the GPL MediaTek camera sources (revision 37); its PLL and MIPI
-settings, and all of the S5K5E9's, are the ones this tablet's camera
-modules use at 19.2 MHz.
+The S5K3M5 has mainline's driver, whose PLL settings were for 24 MHz: they
+are now stock's, and so is the order of its power-up. With these the sensor
+runs on the tablet, but CAMSS gets no frame from it. Since then the settle
+count, the sensor's D-PHY timing and the binned mode's link rate have
+changed, which is not tested yet. To see what arrives, log CAMSS's debug
+messages (`echo 'module qcom_camss +p' > /proc/dynamic_debug/control`): when
+a camera stops, they have the number of packets received, their errors, and
+the last packet with an unexpected virtual channel or data type. The S5K4HA
+and S5K5E9 share a register map, and `s5k4ha.c`: the S5K4HA's initial
+settings are Samsung's setfile from the GPL MediaTek camera sources
+(revision 37); its PLL and MIPI settings, and all of the S5K5E9's, are the
+ones this tablet's camera modules use at 19.2 MHz.
 
 The rear wide camera's autofocus actuator is a Dongwoon DW9808 (CCI1 bus 1,
 0x0c), which mainline's DW9768 driver runs, with stock's settings. Stock's
@@ -727,7 +790,22 @@ linked to the sensor's: its `focus_absolute` control sets the lens position,
 from 0 (at rest) to 1023, and it powers down 1 s after its last user closes
 it. The AOSP tree's libcamera focuses with it.
 
-Not yet: the camera modules' EEPROMs.
+Each camera module has an EEPROM with its factory calibration, which the AT24
+driver exposes read-only, to root, in `/sys/bus/nvmem/devices/`: `cam-rear`
+(0x58 on CCI1 bus 1; it needs GPIOs 22 and 54 for its supplies), `cam-uw`
+(0x50 on the same bus) and `cam-front` (0x51 on the I2C bus of QUPv3 SE9).
+Nothing uses them yet. Stock's camera data (`com.samsung.sensormodule.*.bin`)
+describes what is in them, in little endian. One tablet's EEPROMs have the
+lens positions and the shading where it says, but not the white balance,
+whose place here is a guess from the contents. Shading is 4095 at its brightest:
+
+| Calibration | Rear wide | Rear ultra wide | Front |
+|---|---|---|---|
+| Size read by stock | 0x1e00 | 0xb00 | 0xa00 |
+| Lens positions, far and near (171 and 259 on that tablet) | 0x104, 0x110 | - | - |
+| White balance, probably: two sets of three 16-bit values | 0x220 | 0x110 | 0x110 |
+| Lens shading, 17x13 (R, Gr, Gb, B) | 0x30c, 0x4c6, 0x680, 0x83a | 0x20c, 0x3c6, 0x580, 0x73a | 0x20c, 0x3c6, 0x580, 0x73a |
+| Phase detection | 0xb00 | - | - |
 
 There is no flash LED: the tablet has none. The PM8150L and the SM5705 can
 both drive one, but nothing in stock's device tree uses either for a camera

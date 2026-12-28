@@ -1217,8 +1217,8 @@ static int qca_recv_event(struct hci_dev *hdev, struct sk_buff *skb)
 	if (test_bit(QCA_DROP_VENDOR_EVENT, &qca->flags)) {
 		struct hci_event_hdr *hdr = (void *)skb->data;
 
-		/* For the WCN3990 the vendor command for a baudrate change
-		 * isn't sent as synchronous HCI command, because the
+		/* For the WCN3990 and the WCN3998 the vendor command for a
+		 * baudrate change isn't sent as synchronous HCI command, because the
 		 * controller sends the corresponding vendor event with the
 		 * new baudrate. The event is received and properly decoded
 		 * after changing the baudrate of the host port. It needs to
@@ -1522,6 +1522,7 @@ static int qca_set_speed(struct hci_uart *hu, enum qca_speed_type speed_type)
 
 		switch (soc_type) {
 		case QCA_WCN3990:
+		case QCA_WCN3998:
 			reinit_completion(&qca->drop_ev_comp);
 			set_bit(QCA_DROP_VENDOR_EVENT, &qca->flags);
 			break;
@@ -1557,6 +1558,7 @@ error:
 
 		switch (soc_type) {
 		case QCA_WCN3990:
+		case QCA_WCN3998:
 			/* Wait for the controller to send the vendor event
 			 * for the baudrate change command.
 			 */
@@ -2256,8 +2258,16 @@ static void qca_power_off(struct hci_uart *hu)
 		 * the port if HCI_QUIRK_NON_PERSISTENT_SETUP is set.
 		 */
 		if (test_bit(HCI_UART_PROTO_READY, &hu->flags)) {
+			/* A command may still be on its way: don't change the
+			 * baudrate under it.
+			 */
+			serdev_device_write_flush(hu->serdev);
 			host_set_baudrate(hu, 2400);
 			qca_send_power_pulse(hu, false);
+			/* What wasn't sent by now never will be. Closing the
+			 * port would wait for it.
+			 */
+			serdev_device_write_flush(hu->serdev);
 		}
 		break;
 	default:

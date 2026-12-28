@@ -48,6 +48,17 @@ The DisplayPort controller powers down once the display is unplugged, and a
 display that drops its hot plug signal for a moment gets its link trained
 again.
 
+The review of December 2026 compared the drivers with stock's again, and brought
+what was missing: moisture detection, the check of the cable before 9 V, the
+redriver's setup and tuning, and a fix for a PD contract that was forgotten
+while it was negotiated again. New is that USB data can be turned off as
+charging goes on. None of it has run on the tablet yet. If nothing attaches any
+more, look for "moisture in the connector" in the kernel log.
+
+Left for later: the USB controller and its PHYs stay powered while the tablet is
+awake with nothing plugged in. The newer flattened binding for the controller
+could let them sleep, but it changes how every attach works.
+
 See also: the AOSP tree's bringup-notes/usb-c-and-displayport.md, for the other tree's side, where it has one.
 
 ## Changelog
@@ -448,3 +459,40 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   After pulling the plug, the sound took four and a half seconds to go on from
   the speakers, three of them this wait. Without a plug pulled, closing the
   stream stops the port, as above.
+
+- 2026-12-27 `e1f824f52` **usb: typec: s2mm005: Keep the PD contract while it is renegotiated**
+  An interrupt while the 9 V were negotiated made the supply fall back to up to
+  3 A at 5 V, and a refused role swap later on made a 9 V contract read as 5 V.
+
+- 2026-12-27 `b5e31c6c2` **usb: typec: s2mm005: Only swap roles with a USB PD partner**
+  Swapping the data role with a PC took five seconds to fail.
+
+- 2026-12-27 `caf89e7a9` **usb: typec: s2mm005: Follow the chip's moisture detection**
+  As stock: nothing attaches until the connector is dry. The chip also sleeps
+  with a cable that has nothing at its other end.
+
+- 2026-12-27 `1aadd9a51` **usb: typec: s2mm005: Report whether the cable takes more than 5 V**
+  The chip's check for shorts to CC and SBU, as the supply's health.
+
+- 2026-12-27 `23589c1fa` **extcon: sm5705: Check the cable before fast charging to 9 V**
+  As stock: 9 V over D+/D- only after that check, and never over a bad cable or
+  one without its Rp, which the driver took for a good one.
+
+- 2026-12-27 `051a37953` **extcon: sm5705: Let userspace turn USB data off**
+  For the USB HAL: D+/D- stay open, and the port still charges.
+
+- 2026-12-27 `60ba8380b` **usb: typec: s2mm005: Let userspace turn the SuperSpeed lines off**
+  The same for the SuperSpeed lines, with DisplayPort.
+
+- 2026-12-27 `fb7db7802` **usb: typec: ptn36502: Set the driver data that remove uses**
+  Unbinding the redriver's driver crashed.
+
+- 2026-12-27 `b92a00d5d` **dt-bindings: usb: nxp,ptn36502: Add the USB lines' tuning**
+  Properties for the USB 3 lines' equalizer, swing and de-emphasis.
+
+- 2026-12-27 `069730420` **usb: typec: ptn36502: Set the chip up at probe**
+  As stock: a reset, the tuning, and its power saving state, rather than what
+  the bootloader left.
+
+- 2026-12-27 `03faef82a` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Tune the USB redriver**
+  Stock's values for this tablet.

@@ -35,8 +35,8 @@ properties:
 
   monitored-battery:
     description:
-      The battery it charges, whose charge current, charge voltage and
-      temperature limits the charging follows
+      The battery it charges, whose charge current, charge voltage, charge
+      termination current and temperature limits the charging follows
 
   io-channels:
     maxItems: 1
@@ -48,6 +48,12 @@ properties:
   charge-enable-gpios:
     maxItems: 1
     description: The charger's charge enable input (nCHGEN)
+
+  siliconmitus,fuel-gauge:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The battery's fuel gauge, whose voltage tells when to charge a charged
+      battery again. The charger doesn't by itself.
 
   usb-otg-vbus:
     type: object
@@ -81,6 +87,7 @@ examples:
             io-channels = <&adc 0x4d>;
             io-channel-names = "temp";
             charge-enable-gpios = <&tlmm 143 GPIO_ACTIVE_LOW>;
+            siliconmitus,fuel-gauge = <&fuel_gauge>;
 
             otg_vbus: usb-otg-vbus {
                 regulator-name = "usb_otg_vbus";

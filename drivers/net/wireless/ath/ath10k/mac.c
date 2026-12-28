@@ -2014,7 +2014,7 @@ static int ath10k_mac_vif_setup_ps(struct ath10k_vif *arvif)
 	return 0;
 }
 
-static int ath10k_mac_vif_disable_keepalive(struct ath10k_vif *arvif)
+int ath10k_mac_vif_set_keepalive(struct ath10k_vif *arvif, u32 interval)
 {
 	struct ath10k *ar = arvif->ar;
 	struct wmi_sta_keepalive_arg arg = {};
@@ -2034,7 +2034,7 @@ static int ath10k_mac_vif_disable_keepalive(struct ath10k_vif *arvif)
 	arg.vdev_id = arvif->vdev_id;
 	arg.enabled = 1;
 	arg.method = WMI_STA_KEEPALIVE_METHOD_NULL_FRAME;
-	arg.interval = WMI_STA_KEEPALIVE_INTERVAL_DISABLE;
+	arg.interval = interval;
 
 	ret = ath10k_wmi_sta_keepalive(ar, &arg);
 	if (ret) {
@@ -5462,6 +5462,7 @@ err_power_down:
 
 err_off:
 	ar->state = ATH10K_STATE_OFF;
+	ar->wow.resume_restart = false;
 
 	/* The recovery failed and is over: count it, and let the next
 	 * firmware crash start a new one. Otherwise, the next crash would
@@ -5831,9 +5832,10 @@ static int ath10k_add_interface(struct ieee80211_hw *hw,
 	spin_unlock_bh(&ar->data_lock);
 
 	/* It makes no sense to have firmware do keepalives. mac80211 already
-	 * takes care of this with idle connection polling.
+	 * takes care of this with idle connection polling, except in WoWLAN.
 	 */
-	ret = ath10k_mac_vif_disable_keepalive(arvif);
+	ret = ath10k_mac_vif_set_keepalive(arvif,
+					   WMI_STA_KEEPALIVE_INTERVAL_DISABLE);
 	if (ret) {
 		ath10k_warn(ar, "failed to disable keepalive on vdev %i: %d\n",
 			    arvif->vdev_id, ret);
@@ -8298,10 +8300,18 @@ static void ath10k_reconfig_complete(struct ieee80211_hw *hw,
 
 		if (ar->hw_params.hw_restart_disconnect) {
 			list_for_each_entry(arvif, &ar->arvifs, list) {
-				if (arvif->is_up && arvif->vdev_type == WMI_VDEV_TYPE_STA)
+				if (!arvif->is_up || arvif->vdev_type != WMI_VDEV_TYPE_STA)
+					continue;
+
+				/* mac80211 only takes the one that fits */
+				if (ar->wow.resume_restart)
+					ieee80211_resume_disconnect(arvif->vif);
+				else
 					ieee80211_hw_restart_disconnect(arvif->vif);
-				}
+			}
 		}
+
+		ar->wow.resume_restart = false;
 	}
 
 	mutex_unlock(&ar->conf_mutex);

@@ -1964,6 +1964,14 @@
 	dai@5 {
 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA6>;
 	};
+
+	dai@6 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA7>;
+	};
+
+	dai@7 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA8>;
+	};
 };
 
 &qupv3_id_0 {

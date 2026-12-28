@@ -283,3 +283,10 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   (lowi-server), as no kernel source has it. Needs `WMI_SERVICE_RTT`. To be
   tested; `debug_mask` 0x2 (WMI) logs what the firmware can do ("ftm
   capability") and each request.
+
+- 2026-12-28 `9acbd0985` **wifi: ath10k: pass on the messages of WCN3990's NAN**
+  Wi-Fi Aware: finding devices nearby and exchanging messages with them,
+  without a network. The device tree's Wi-Fi HAL writes the messages. Data
+  connections between the devices aren't there yet. Needs `WMI_SERVICE_NAN`.
+  To be tested; `debug_mask` 0x2 (WMI) logs each message ("nan request", "nan
+  event").

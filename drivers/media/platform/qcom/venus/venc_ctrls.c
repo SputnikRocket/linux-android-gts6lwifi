@@ -28,10 +28,16 @@ static int venc_calc_bpframes(u32 gop_size, u32 conseq_b, u32 *bf, u32 *pf)
 	u32 b, p, ratio;
 	bool found = false;
 
-	if (!gop_size)
-		return -EINVAL;
-
 	*bf = *pf = 0;
+
+	/* No I-frames other than the first one, and those that are asked for */
+	if (!gop_size) {
+		if (conseq_b)
+			return -EINVAL;
+
+		*pf = S32_MAX;
+		return 0;
+	}
 
 	if (!conseq_b) {
 		*pf = gop_size -  1;
@@ -131,6 +137,9 @@ static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_MPEG_VIDEO_HEVC_LEVEL:
 		ctr->level.hevc = ctrl->val;
+		break;
+	case V4L2_CID_MPEG_VIDEO_HEVC_TIER:
+		ctr->hevc_tier = ctrl->val;
 		break;
 	case V4L2_CID_MPEG_VIDEO_H264_I_FRAME_QP:
 		ctr->h264_i_qp = ctrl->val;
@@ -436,7 +445,7 @@ int venc_ctrl_init(struct venus_inst *inst)
 	};
 	struct v4l2_ctrl_hdr10_cll_info p_hdr10_cll = { 1000, 400 };
 
-	ret = v4l2_ctrl_handler_init(&inst->ctrl_handler, 59);
+	ret = v4l2_ctrl_handler_init(&inst->ctrl_handler, 60);
 	if (ret)
 		return ret;
 
@@ -479,6 +488,11 @@ int venc_ctrl_init(struct venus_inst *inst)
 		0, V4L2_MPEG_VIDEO_HEVC_LEVEL_1);
 
 	v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &venc_ctrl_ops,
+		V4L2_CID_MPEG_VIDEO_HEVC_TIER,
+		V4L2_MPEG_VIDEO_HEVC_TIER_HIGH,
+		0, V4L2_MPEG_VIDEO_HEVC_TIER_MAIN);
+
+	v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &venc_ctrl_ops,
 		V4L2_CID_MPEG_VIDEO_H264_PROFILE,
 		V4L2_MPEG_VIDEO_H264_PROFILE_MULTIVIEW_HIGH,
 		~((1 << V4L2_MPEG_VIDEO_H264_PROFILE_BASELINE) |
@@ -491,7 +505,7 @@ int venc_ctrl_init(struct venus_inst *inst)
 
 	v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &venc_ctrl_ops,
 		V4L2_CID_MPEG_VIDEO_H264_LEVEL,
-		V4L2_MPEG_VIDEO_H264_LEVEL_5_1,
+		V4L2_MPEG_VIDEO_H264_LEVEL_5_2,
 		0, V4L2_MPEG_VIDEO_H264_LEVEL_1_0);
 
 	v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &venc_ctrl_ops,

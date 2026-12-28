@@ -146,7 +146,7 @@ int vdec_ctrl_init(struct venus_inst *inst)
 
 	ctrl = v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &vdec_ctrl_ops,
 				      V4L2_CID_MPEG_VIDEO_H264_LEVEL,
-				      V4L2_MPEG_VIDEO_H264_LEVEL_5_1,
+				      V4L2_MPEG_VIDEO_H264_LEVEL_5_2,
 				      0, V4L2_MPEG_VIDEO_H264_LEVEL_1_0);
 	if (ctrl)
 		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;

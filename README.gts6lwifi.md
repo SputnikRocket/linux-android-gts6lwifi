@@ -24,7 +24,7 @@ commit, is in [bringup-notes](bringup-notes/README.md).
 | Display: AMSA05RB06 AMOLED, 2560x1600, dual DSI, command mode | Works: Samsung's 256 brightness levels with smart dimming, the high brightness mode to 500 nits (also at full brightness, with the panel's `sunlight_boost`), the stock calibration's sRGB colour or Samsung's other colour modes, switched at run time (`screen_mode`). White corrected for each panel, and the current of bright pictures limited, as stock. No white bars at boot. The SMMU faults and coloured stripes of the handover are fixed, to be tested | [display](bringup-notes/display.md) |
 | Touchscreen: STM FTS1BA90A | Works, 10 fingers, double tap to wake, Samsung's game mode (`game_mode`). After most boots it sensed nothing until the screen had been off and on: fixed by sending the panel's setting for it again. Its charger mode, palms told from fingers, and starting it again after an error are to be tested | [touchscreen](bringup-notes/touchscreen.md) |
 | GPU: Adreno 640 | Works (Mesa in userspace), without hangs or page faults | [GPU](bringup-notes/gpu.md) |
-| Video encoder and decoder: Venus (IRIS1) | H.264, HEVC, VP8 and VP9 play, with seeking, and screen recording works. Recording with the Camera app hangs the encoder. To be tested: 10-bit HEVC and VP9, and the restart of firmware that hangs | [video codecs](bringup-notes/video-codecs.md) |
+| Video encoder and decoder: Venus (IRIS1) | H.264, HEVC, VP8 and VP9 play, with seeking, and screen recording works. Recording with the Camera app hangs the encoder. To be tested: 10-bit HEVC and VP9, encoding HEVC (with 10 bits as well), and the restart of firmware that hangs | [video codecs](bringup-notes/video-codecs.md) |
 | Cameras: S5K3M5, S5K5E9, S5K4HA on CAMSS | All three sensors probe; the front and ultra wide cameras give pictures; the rear one didn't, and its new settings are not tested yet | [cameras](bringup-notes/cameras.md) |
 | Speakers: four CS35L41 | Work, with stock's speaker protection and brownout protection, from three of the ADSP's streams (fast, deep buffer and multichannel). A display's speakers over DisplayPort, as a jack while the display has audio, with compressed playback for music the DSP decodes (untested) | [audio](bringup-notes/audio.md) |
 | Microphones: two, on a CS48L33 | Work | [audio](bringup-notes/audio.md) |
@@ -732,6 +732,12 @@ Android's players send a stream's parameter sets in a buffer of their own,
 which the firmware takes for a picture. A flag tells it better for H.264. For
 HEVC, the driver keeps the parameter sets, and sends them in front of the
 next picture.
+
+The encoder takes NV12, or P010 for HEVC Main 10, with rows of a multiple of
+256 bytes. At a constant bitrate it works as stock's does then, with the
+firmware's low latency mode and both of its stages on one core. A constant
+quality is only for HEVC with nothing but key frames, which is all that the
+firmware takes it for.
 
 As stock's, the driver restarts the firmware when it doesn't answer a command,
 when its watchdog bites, and when it is still busy at the time to suspend.

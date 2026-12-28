@@ -651,6 +651,9 @@ Four speakers, two at each end, each with a Cirrus Logic CS35L41 amplifier
   data line (GPIOs 149 to 152), the SoC being the I2S master at 48 kHz; its
   SYSCLK (98.304 MHz) runs from its FLL, locked to the bit clock, which the
   SM8250 machine driver sets up.
+* The CS48L33's DSP can listen for a hotword on its own, which the AOSP tree's
+  sound trigger HAL sets up: its FLL then runs from the 32 kHz sleep clock,
+  so that it goes on in suspend, and its interrupt wakes the tablet.
 
 ### Sensors
 

@@ -100,3 +100,17 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   Which vote was missing isn't known yet. Until it is, the memory and the
   buses run at their highest speed again, and the SoC doesn't enter its sleep
   states.
+
+- 2026-12-28 `e1af4c857` **soc: qcom: stats: Add the sleep statistics to sysfs**
+  They were in debugfs only, which Android unmounts after boot and vendor
+  services may not use. For the power statistics HAL. Not run on the tablet
+  yet.
+
+- 2026-12-28 `a1e4cbf9e` **arm64: dts: qcom: sm8150: Tell cpufreq when the CPUs limit themselves**
+  The scheduler then knows of the hardware's own limit for heat and current,
+  and gives a slowed cluster less to do. Not run on the tablet yet.
+
+- 2026-12-28 `049877fe9` **arm64: dts: qcom: sm8150: Vote for the crypto engine while firmware loads**
+  As stock. It matters once the boot votes are gone. The secure world's
+  driver, and with it the SMMU's users, now waits for the interconnect's: if
+  the start gets slower or hangs, look here first. Not run on the tablet yet.

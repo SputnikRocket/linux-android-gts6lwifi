@@ -1,0 +1,17 @@
+What:		/sys/bus/platform/drivers/qcom_stats/.../<state>/count
+What:		/sys/bus/platform/drivers/qcom_stats/.../<state>/time_us
+What:		/sys/bus/platform/drivers/qcom_stats/.../<state>/last_entry_us
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	linux-arm-msm@vger.kernel.org
+Description:
+		(RO) How often the state was entered, for how long in total,
+		and when it was last entered, in boot time. Times are in
+		microseconds. A last entry of 0 means before the kernel
+		started, or never.
+
+		<state> is one of the SoC's sleep states ("aosd", "cxsd" and
+		"ddr" on SoCs with an RPMh, "vmin" and "vlow" with an RPM), or
+		a subsystem that sleeps on its own ("adsp", "cdsp", "slpi",
+		"modem" and others). Reading fails with ENODATA for a
+		subsystem that the SoC doesn't have, or that hasn't run yet.

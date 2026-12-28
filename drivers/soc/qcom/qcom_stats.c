@@ -12,6 +12,8 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/seq_file.h>
+#include <linux/suspend.h>
+#include <linux/sysfs.h>
 
 #include <linux/soc/qcom/qcom_aoss.h>
 #include <linux/soc/qcom/smem.h>
@@ -30,6 +32,8 @@
 #define DDR_STATS_LPM_NAME(data)	FIELD_GET(GENMASK(7, 0), data)
 #define DDR_STATS_TYPE(data)		FIELD_GET(GENMASK(15, 8), data)
 #define DDR_STATS_FREQ(data)		FIELD_GET(GENMASK(31, 16), data)
+
+#define STATS_NAME_LEN			(sizeof(u32) + 1)
 
 static struct qmp *qcom_stats_qmp;
 
@@ -75,6 +79,7 @@ struct ddr_stats_entry {
 struct stats_data {
 	bool appended_stats_avail;
 	void __iomem *base;
+	char name[STATS_NAME_LEN];
 };
 
 struct sleep_stats {
@@ -90,20 +95,52 @@ struct appended_stats {
 	u32 reserved[3];
 };
 
-static void qcom_print_stats(struct seq_file *s, const struct sleep_stats *stat)
+/**
+ * struct stats_dir - a sleep state's or a subsystem's directory in sysfs
+ * @count: how often the state was entered
+ * @time_us: how long it was in the state
+ * @last_entry_us: when it last entered the state, in boot time
+ * @attrs: the attributes above
+ * @group: the directory
+ * @soc: the SoC's sleep state, or NULL for a subsystem
+ * @subsystem: the subsystem, or NULL for a sleep state of the SoC
+ */
+struct stats_dir {
+	struct device_attribute count;
+	struct device_attribute time_us;
+	struct device_attribute last_entry_us;
+	struct attribute *attrs[4];
+	struct attribute_group group;
+	const struct stats_data *soc;
+	const struct subsystem_data *subsystem;
+};
+
+struct qcom_stats {
+	struct dentry *root;
+	const struct stats_data *aosd;
+	u64 aosd_before_suspend;
+};
+
+/*
+ * If a subsystem is in sleep when reading the sleep stats adjust
+ * the accumulated sleep duration to show actual sleep time.
+ */
+static u64 qcom_stats_accumulated(const struct sleep_stats *stat)
 {
 	u64 accumulated = stat->accumulated;
-	/*
-	 * If a subsystem is in sleep when reading the sleep stats adjust
-	 * the accumulated sleep duration to show actual sleep time.
-	 */
+
 	if (stat->last_entered_at > stat->last_exited_at)
 		accumulated += arch_timer_read_counter() - stat->last_entered_at;
 
+	return accumulated;
+}
+
+static void qcom_print_stats(struct seq_file *s, const struct sleep_stats *stat)
+{
 	seq_printf(s, "Count: %u\n", stat->count);
 	seq_printf(s, "Last Entered At: %llu\n", stat->last_entered_at);
 	seq_printf(s, "Last Exited At: %llu\n", stat->last_exited_at);
-	seq_printf(s, "Accumulated Duration: %llu\n", accumulated);
+	seq_printf(s, "Accumulated Duration: %llu\n", qcom_stats_accumulated(stat));
 }
 
 static int qcom_subsystem_sleep_stats_show(struct seq_file *s, void *unused)
@@ -217,6 +254,138 @@ static int qcom_ddr_stats_show(struct seq_file *s, void *d)
 	return 0;
 }
 
+static u64 qcom_stats_ticks_to_us(u64 ticks)
+{
+	return mul_u64_u32_div(ticks, USEC_PER_SEC, arch_timer_get_cntfrq());
+}
+
+static int qcom_stats_dir_read(const struct stats_dir *dir, struct sleep_stats *stat)
+{
+	const struct sleep_stats *smem;
+
+	if (dir->soc) {
+		memcpy_fromio(stat, dir->soc->base, sizeof(*stat));
+		return 0;
+	}
+
+	/* Allocated by the subsystem's firmware, once it runs */
+	smem = qcom_smem_get(dir->subsystem->pid, dir->subsystem->smem_item, NULL);
+	if (IS_ERR(smem))
+		return -ENODATA;
+
+	*stat = *smem;
+
+	return 0;
+}
+
+static ssize_t count_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	const struct stats_dir *dir = container_of(attr, struct stats_dir, count);
+	struct sleep_stats stat;
+	int ret;
+
+	ret = qcom_stats_dir_read(dir, &stat);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "%u\n", stat.count);
+}
+
+static ssize_t time_us_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	const struct stats_dir *dir = container_of(attr, struct stats_dir, time_us);
+	struct sleep_stats stat;
+	int ret;
+
+	ret = qcom_stats_dir_read(dir, &stat);
+	if (ret)
+		return ret;
+
+	return sysfs_emit(buf, "%llu\n",
+			  qcom_stats_ticks_to_us(qcom_stats_accumulated(&stat)));
+}
+
+static ssize_t last_entry_us_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	const struct stats_dir *dir = container_of(attr, struct stats_dir, last_entry_us);
+	struct sleep_stats stat;
+	u64 now, ago;
+	int ret;
+
+	ret = qcom_stats_dir_read(dir, &stat);
+	if (ret)
+		return ret;
+
+	if (!stat.last_entered_at)
+		return sysfs_emit(buf, "0\n");
+
+	/* The counter runs since before the kernel's start, also in suspend */
+	now = ktime_to_us(ktime_get_boottime());
+	ago = qcom_stats_ticks_to_us(arch_timer_read_counter() - stat.last_entered_at);
+
+	return sysfs_emit(buf, "%llu\n", now > ago ? now - ago : 0);
+}
+
+static void qcom_stats_init_attr(struct device_attribute *attr, const char *name,
+				 ssize_t (*show)(struct device *, struct device_attribute *,
+						 char *))
+{
+	sysfs_attr_init(&attr->attr);
+	attr->attr.name = name;
+	attr->attr.mode = 0444;
+	attr->show = show;
+}
+
+static int qcom_stats_add_dir(struct device *dev, const char *name, const struct stats_data *soc,
+			      const struct subsystem_data *subsystem)
+{
+	struct stats_dir *dir;
+
+	dir = devm_kzalloc(dev, sizeof(*dir), GFP_KERNEL);
+	if (!dir)
+		return -ENOMEM;
+
+	dir->soc = soc;
+	dir->subsystem = subsystem;
+
+	qcom_stats_init_attr(&dir->count, "count", count_show);
+	qcom_stats_init_attr(&dir->time_us, "time_us", time_us_show);
+	qcom_stats_init_attr(&dir->last_entry_us, "last_entry_us", last_entry_us_show);
+	dir->attrs[0] = &dir->count.attr;
+	dir->attrs[1] = &dir->time_us.attr;
+	dir->attrs[2] = &dir->last_entry_us.attr;
+	dir->group.name = name;
+	dir->group.attrs = dir->attrs;
+
+	return devm_device_add_group(dev, &dir->group);
+}
+
+static int qcom_stats_add_dirs(struct device *dev, const struct stats_data *d,
+			       const struct stats_config *config)
+{
+	int i, ret;
+
+	for (i = 0; i < config->num_records; i++) {
+		if (!d[i].name[0])
+			continue;
+
+		ret = qcom_stats_add_dir(dev, d[i].name, &d[i], NULL);
+		if (ret)
+			return ret;
+	}
+
+	if (!config->subsystem_stats_in_smem)
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(subsystems); i++) {
+		ret = qcom_stats_add_dir(dev, subsystems[i].name, NULL, &subsystems[i]);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
 DEFINE_SHOW_ATTRIBUTE(qcom_soc_sleep_stats);
 DEFINE_SHOW_ATTRIBUTE(qcom_subsystem_sleep_stats);
 DEFINE_SHOW_ATTRIBUTE(qcom_ddr_stats);
@@ -240,7 +409,6 @@ static void qcom_create_soc_sleep_stat_files(struct dentry *root, void __iomem *
 					     struct stats_data *d,
 					     const struct stats_config *config)
 {
-	char stat_type[sizeof(u32) + 1] = {0};
 	size_t stats_offset = config->stats_offset;
 	u32 offset = 0, type;
 	int i, j;
@@ -269,11 +437,11 @@ static void qcom_create_soc_sleep_stat_files(struct dentry *root, void __iomem *
 		 */
 		type = readl(d[i].base);
 		for (j = 0; j < sizeof(u32); j++) {
-			stat_type[j] = type & 0xff;
+			d[i].name[j] = type & 0xff;
 			type = type >> 8;
 		}
-		strim(stat_type);
-		debugfs_create_file(stat_type, 0400, root, &d[i],
+		strim(d[i].name);
+		debugfs_create_file(d[i].name, 0400, root, &d[i],
 				    &qcom_soc_sleep_stats_fops);
 
 		offset += sizeof(struct sleep_stats);
@@ -298,10 +466,10 @@ static void qcom_create_subsystem_stat_files(struct dentry *root,
 static int qcom_stats_probe(struct platform_device *pdev)
 {
 	void __iomem *reg;
-	struct dentry *root;
 	const struct stats_config *config;
+	struct qcom_stats *stats;
 	struct stats_data *d;
-	int i;
+	int i, ret;
 
 	config = device_get_match_data(&pdev->dev);
 	if (!config)
@@ -309,6 +477,10 @@ static int qcom_stats_probe(struct platform_device *pdev)
 
 	reg = devm_platform_get_and_ioremap_resource(pdev, 0, NULL);
 	if (IS_ERR(reg))
+		return -ENOMEM;
+
+	stats = devm_kzalloc(&pdev->dev, sizeof(*stats), GFP_KERNEL);
+	if (!stats)
 		return -ENOMEM;
 
 	d = devm_kcalloc(&pdev->dev, config->num_records,
@@ -334,25 +506,68 @@ static int qcom_stats_probe(struct platform_device *pdev)
 			return PTR_ERR(qcom_stats_qmp);
 	}
 
-	root = debugfs_create_dir("qcom_stats", NULL);
+	stats->root = debugfs_create_dir("qcom_stats", NULL);
 
-	qcom_create_subsystem_stat_files(root, config);
-	qcom_create_soc_sleep_stat_files(root, reg, d, config);
-	qcom_create_ddr_stat_files(root, reg, config);
+	qcom_create_subsystem_stat_files(stats->root, config);
+	qcom_create_soc_sleep_stat_files(stats->root, reg, d, config);
+	qcom_create_ddr_stat_files(stats->root, reg, config);
 
-	platform_set_drvdata(pdev, root);
+	ret = qcom_stats_add_dirs(&pdev->dev, d, config);
+	if (ret) {
+		debugfs_remove_recursive(stats->root);
+		return dev_err_probe(&pdev->dev, ret, "failed to add the sysfs files\n");
+	}
 
-	device_set_pm_not_required(&pdev->dev);
+	for (i = 0; i < config->num_records; i++)
+		if (!strcmp(d[i].name, "aosd"))
+			stats->aosd = &d[i];
+
+	platform_set_drvdata(pdev, stats);
 
 	return 0;
 }
 
 static void qcom_stats_remove(struct platform_device *pdev)
 {
-	struct dentry *root = platform_get_drvdata(pdev);
+	struct qcom_stats *stats = platform_get_drvdata(pdev);
 
-	debugfs_remove_recursive(root);
+	debugfs_remove_recursive(stats->root);
 }
+
+static u64 qcom_stats_aosd_time(const struct qcom_stats *stats)
+{
+	struct sleep_stats stat;
+
+	memcpy_fromio(&stat, stats->aosd->base, sizeof(stat));
+
+	return stat.accumulated;
+}
+
+static int qcom_stats_suspend_noirq(struct device *dev)
+{
+	struct qcom_stats *stats = dev_get_drvdata(dev);
+
+	if (stats->aosd)
+		stats->aosd_before_suspend = qcom_stats_aosd_time(stats);
+
+	return 0;
+}
+
+/* Tell the PM core how much of the suspend the whole SoC slept */
+static int qcom_stats_resume_noirq(struct device *dev)
+{
+	struct qcom_stats *stats = dev_get_drvdata(dev);
+
+	if (stats->aosd)
+		pm_report_hw_sleep_time(qcom_stats_ticks_to_us(qcom_stats_aosd_time(stats) -
+							       stats->aosd_before_suspend));
+
+	return 0;
+}
+
+static const struct dev_pm_ops qcom_stats_pm_ops = {
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(qcom_stats_suspend_noirq, qcom_stats_resume_noirq)
+};
 
 static const struct stats_config rpm_data = {
 	.stats_offset = 0,
@@ -406,6 +621,7 @@ static struct platform_driver qcom_stats = {
 	.driver = {
 		.name = "qcom_stats",
 		.of_match_table = qcom_stats_table,
+		.pm = pm_sleep_ptr(&qcom_stats_pm_ops),
 	},
 };
 

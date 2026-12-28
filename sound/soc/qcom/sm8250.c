@@ -30,7 +30,7 @@
 
 /*
  * TDM: 8 slots of 32 bits, one slot for each codec of the link, in the
- * order the link lists them, each with a 16-bit sample at its start. The
+ * order the link lists them, each with a 24-bit sample at its start. The
  * DSP maps channels to slots by their byte offset in the frame.
  */
 #define TDM_SLOTS		8
@@ -114,11 +114,14 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 
 	rate->min = rate->max = 48000;
 
-	/* TDM: a channel for each codec, in its 32-bit slot */
+	/*
+	 * TDM: a channel for each codec, in its 32-bit slot, which has room
+	 * for 24 bits whatever the streams' samples have
+	 */
 	if (sm8250_tdm_ibit_clk(cpu_dai->id)) {
 		channels->min = channels->max = rtd->dai_link->num_codecs;
 		snd_mask_none(fmt);
-		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S24_LE);
 		return 0;
 	}
 

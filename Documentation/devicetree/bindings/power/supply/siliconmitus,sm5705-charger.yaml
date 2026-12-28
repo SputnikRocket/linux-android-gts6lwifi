@@ -29,6 +29,12 @@ properties:
   reg:
     maxItems: 1
 
+  interrupts:
+    maxItems: 1
+    description:
+      Changes of the charger's inputs and its state, active low until they
+      are read
+
   power-supplies:
     maxItems: 1
     description: The USB port, as the PMIC's MUIC reports it
@@ -55,6 +61,13 @@ properties:
       The battery's fuel gauge, whose voltage tells when to charge a charged
       battery again. The charger doesn't by itself.
 
+  dock:
+    type: object
+    description:
+      The charger's second input (WPCIN), where a charging dock's 5 V come in
+      on it. The battery's fuel gauge can have it as a supply.
+    additionalProperties: false
+
   usb-otg-vbus:
     type: object
     $ref: /schemas/regulator/regulator.yaml#
@@ -74,6 +87,7 @@ unevaluatedProperties: false
 examples:
   - |
     #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
 
     i2c {
         #address-cells = <1>;
@@ -82,12 +96,16 @@ examples:
         charger@49 {
             compatible = "siliconmitus,sm5705-charger";
             reg = <0x49>;
+            interrupts-extended = <&tlmm 41 IRQ_TYPE_LEVEL_LOW>;
             power-supplies = <&muic>;
             monitored-battery = <&battery>;
             io-channels = <&adc 0x4d>;
             io-channel-names = "temp";
             charge-enable-gpios = <&tlmm 143 GPIO_ACTIVE_LOW>;
             siliconmitus,fuel-gauge = <&fuel_gauge>;
+
+            dock {
+            };
 
             otg_vbus: usb-otg-vbus {
                 regulator-name = "usb_otg_vbus";

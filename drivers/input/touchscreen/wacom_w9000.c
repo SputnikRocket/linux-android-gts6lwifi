@@ -812,7 +812,10 @@ static irqreturn_t wacom_w9000_pen_inserted_interrupt(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-/* Whether the charger says that it charges the pen in the slot */
+/*
+ * Whether the charger says that it charges the pen in the slot, or -ENODATA:
+ * the power supply core drops an event whose properties fail to read otherwise
+ */
 static int wacom_w9000_query_charge(struct wacom_w9000_data *wacom_data)
 {
 	/* By the state: off, start, transit, reset, after start, after reset, ... */
@@ -820,12 +823,12 @@ static int wacom_w9000_query_charge(struct wacom_w9000_data *wacom_data)
 				    BIT(6) | BIT(8) | BIT(10);
 	const u8 command = CMD_CHARGE_QUERY;
 	u8 data[MSG_CHARGE_NUM];
-	int ret = -EIO;
+	int ret = -ENODATA;
 
 	guard(mutex)(&wacom_data->input_dev->mutex);
 
 	if (wacom_data->suspended || wacom_data->mode == WACOM_W9000_OFF)
-		return -EAGAIN;
+		return -ENODATA;
 
 	wacom_w9000_wait_survey(wacom_data);
 

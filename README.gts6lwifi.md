@@ -299,7 +299,8 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
   1.8 V LDO on GPIO 97) and to the QMP USB 3 and DisplayPort PHY.
 * DisplayPort: the chip discovers and enters the mode itself; the driver
   picks the pin assignment as stock does (D, B, F for a partner that
-  prefers USB as well; else C, E, A, D, B, F), sets the redriver and the
+  prefers USB as well; else, or if it has none of those, C, E, A, D, B,
+  F), sets the redriver and the
   PHY once configured, and reports the hot plug to the display driver.
   The DisplayPort controller has four lanes; the QMP PHY tells it when the
   pin assignment routes two (D, alongside USB 3), so it trains only those.

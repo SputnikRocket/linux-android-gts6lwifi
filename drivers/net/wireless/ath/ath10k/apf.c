@@ -321,7 +321,7 @@ unlock:
 	return ret;
 }
 
-static const struct wiphy_vendor_command ath10k_apf_vendor_cmd = {
+const struct wiphy_vendor_command ath10k_apf_vendor_cmd = {
 	.info = {
 		.vendor_id = ATH10K_VENDOR_ID_QCA,
 		.subcmd = ATH10K_VENDOR_SUBCMD_PACKET_FILTER,
@@ -332,15 +332,6 @@ static const struct wiphy_vendor_command ath10k_apf_vendor_cmd = {
 	.policy = ath10k_apf_policy,
 	.maxattr = ATH10K_PACKET_FILTER_ATTR_MAX,
 };
-
-void ath10k_apf_register(struct ath10k *ar)
-{
-	if (!ar->apf.version)
-		return;
-
-	ar->hw->wiphy->vendor_commands = &ath10k_apf_vendor_cmd;
-	ar->hw->wiphy->n_vendor_commands = 1;
-}
 
 /* As Qualcomm's own driver does: while the host is awake, the filter always
  * runs on broadcast and multicast frames, and on unicast frames unless the

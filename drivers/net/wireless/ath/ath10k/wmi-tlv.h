@@ -1271,6 +1271,8 @@ enum wmi_tlv_tag {
 	WMI_TLV_TAG_STRUCT_BPF_GET_VDEV_WORK_MEMORY_CMD,
 	WMI_TLV_TAG_STRUCT_BPF_GET_VDEV_WORK_MEMORY_RESP_EVT,
 
+	WMI_TLV_TAG_STRUCT_NAN_HOST_CONFIG = 753,
+
 	WMI_TLV_TAG_MAX
 };
 
@@ -2553,6 +2555,24 @@ void ath10k_wmi_tlv_attach(struct ath10k *ar);
 
 int ath10k_wmi_tlv_start_link_stats(struct ath10k *ar);
 int ath10k_wmi_tlv_request_radio_stats(struct ath10k *ar);
+/* The data is a message of nan.c, which follows in a TLV of its own */
+struct wmi_tlv_nan_cmd {
+	__le32 data_len;
+} __packed;
+
+struct wmi_tlv_nan_ev {
+	__le32 data_len;
+} __packed;
+
+#define WMI_TLV_NAN_FLAG_RANGING_INITIATOR	BIT(0)
+#define WMI_TLV_NAN_FLAG_RANGING_RESPONDER	BIT(1)
+
+struct wmi_tlv_nan_host_config {
+	__le32 disable_bands;	/* BIT(0): 2.4 GHz, BIT(1): 5 GHz */
+	__le32 flags;		/* WMI_TLV_NAN_FLAG_ */
+} __packed;
+
+int ath10k_wmi_tlv_nan_req(struct ath10k *ar, const void *data, u32 len);
 int ath10k_wmi_tlv_oem_req(struct ath10k *ar, const void *data, u32 len);
 int ath10k_wmi_tlv_bpf_get_capability(struct ath10k *ar);
 int ath10k_wmi_tlv_bpf_set_instructions(struct ath10k *ar, u32 vdev_id,

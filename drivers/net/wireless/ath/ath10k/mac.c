@@ -4888,6 +4888,7 @@ void ath10k_halt(struct ath10k *ar)
 	ath10k_stop_radar_confirmation(ar);
 	ath10k_core_stop(ar);
 	ath10k_hif_power_down(ar);
+	ath10k_nan_stop(ar);
 
 	spin_lock_bh(&ar->data_lock);
 	list_for_each_entry(arvif, &ar->arvifs, list)
@@ -10266,6 +10267,19 @@ static int ath10k_mac_init_rd(struct ath10k *ar)
 	return 0;
 }
 
+static void ath10k_mac_init_vendor_cmds(struct ath10k *ar)
+{
+	int n = 0;
+
+	if (ar->apf.version)
+		ar->vendor_cmds[n++] = ath10k_apf_vendor_cmd;
+	if (ath10k_nan_supported(ar))
+		ar->vendor_cmds[n++] = ath10k_nan_vendor_cmd;
+
+	ar->hw->wiphy->vendor_commands = ar->vendor_cmds;
+	ar->hw->wiphy->n_vendor_commands = n;
+}
+
 int ath10k_mac_register(struct ath10k *ar)
 {
 	static const u32 cipher_suites[] = {
@@ -10468,7 +10482,7 @@ int ath10k_mac_register(struct ath10k *ar)
 
 	ar->hw->wiphy->max_ap_assoc_sta = ar->max_num_stations;
 
-	ath10k_apf_register(ar);
+	ath10k_mac_init_vendor_cmds(ar);
 
 	if (ar->ftm.capa.ftm.supported)
 		ar->hw->wiphy->pmsr_capa = &ar->ftm.capa;
@@ -10641,10 +10655,16 @@ int ath10k_mac_register(struct ath10k *ar)
 
 	ar->hw->weight_multiplier = ATH10K_AIRTIME_WEIGHT_MULTIPLIER;
 
+	ret = ath10k_nan_register(ar);
+	if (ret) {
+		ath10k_err(ar, "failed to register nan: %d\n", ret);
+		goto err_dfs_detector_exit;
+	}
+
 	ret = ieee80211_register_hw(ar->hw);
 	if (ret) {
 		ath10k_err(ar, "failed to register ieee80211: %d\n", ret);
-		goto err_dfs_detector_exit;
+		goto err_nan_unregister;
 	}
 
 	if (test_bit(WMI_SERVICE_PER_PACKET_SW_ENCRYPT, ar->wmi.svc_map)) {
@@ -10665,6 +10685,9 @@ int ath10k_mac_register(struct ath10k *ar)
 err_unregister:
 	ieee80211_unregister_hw(ar->hw);
 
+err_nan_unregister:
+	ath10k_nan_unregister(ar);
+
 err_dfs_detector_exit:
 	if (IS_ENABLED(CONFIG_ATH10K_DFS_CERTIFIED) && ar->dfs_detector)
 		ar->dfs_detector->exit(ar->dfs_detector);
@@ -10679,6 +10702,7 @@ err_free:
 
 void ath10k_mac_unregister(struct ath10k *ar)
 {
+	ath10k_nan_unregister(ar);
 	ieee80211_unregister_hw(ar->hw);
 
 	if (IS_ENABLED(CONFIG_ATH10K_DFS_CERTIFIED) && ar->dfs_detector)

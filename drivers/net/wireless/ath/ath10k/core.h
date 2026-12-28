@@ -31,6 +31,7 @@
 #include "wow.h"
 #include "apf.h"
 #include "ftm.h"
+#include "nan.h"
 #include "swap.h"
 
 #define MS(_v, _f) (((_v) & _f##_MASK) >> _f##_LSB)
@@ -1329,6 +1330,9 @@ struct ath10k {
 	struct ath10k_wow wow;
 	struct ath10k_apf apf;
 	struct ath10k_ftm ftm;
+	struct ath10k_nan nan;
+	/* those that the firmware supports */
+	struct wiphy_vendor_command vendor_cmds[2];
 	struct ath10k_per_peer_tx_stats peer_tx_stats;
 
 	/* NAPI */

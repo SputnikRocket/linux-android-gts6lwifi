@@ -28,10 +28,16 @@ static int venc_calc_bpframes(u32 gop_size, u32 conseq_b, u32 *bf, u32 *pf)
 	u32 b, p, ratio;
 	bool found = false;
 
-	if (!gop_size)
-		return -EINVAL;
-
 	*bf = *pf = 0;
+
+	/* No I-frames other than the first one, and those that are asked for */
+	if (!gop_size) {
+		if (conseq_b)
+			return -EINVAL;
+
+		*pf = S32_MAX;
+		return 0;
+	}
 
 	if (!conseq_b) {
 		*pf = gop_size -  1;

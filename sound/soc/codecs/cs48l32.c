@@ -1368,8 +1368,9 @@ static irqreturn_t cs48l32_irq(int irq, void *data)
 		regmap_write(regmap, eint1_regs[i], reg_vals[i]);
 	}
 
-	if (reg_vals[0] & CS48L32_DSP1_IRQ0_EINT1_MASK)
-		wm_adsp_compr_handle_irq(&cs48l32_codec->dsp);
+	if ((reg_vals[0] & CS48L32_DSP1_IRQ0_EINT1_MASK) &&
+	    wm_adsp_compr_handle_irq(&cs48l32_codec->dsp) == WM_ADSP_COMPR_VOICE_TRIGGER)
+		pm_wakeup_event(cs48l32_codec->core.dev, CS48L32_TRIGGER_WAKE_MS);
 
 	if (reg_vals[2] & CS48L32_DSP1_MPU_ERR_EINT1_MASK) {
 		dev_warn(cs48l32_codec->core.dev, "MPU err IRQ\n");
@@ -3735,6 +3736,9 @@ static int cs48l32_request_interrupt(struct cs48l32_codec *cs48l32_codec)
 	if (ret)
 		return dev_err_probe(cs48l32_codec->core.dev, ret, "Failed to get IRQ\n");
 
+	device_init_wakeup(cs48l32_codec->core.dev,
+			   device_property_read_bool(cs48l32_codec->core.dev, "wakeup-source"));
+
 	return 0;
 }
 
@@ -3908,12 +3912,81 @@ static int cs48l32_runtime_suspend(struct device *dev)
 	return 0;
 }
 
+/* Whether a voice trigger is to wake the system: its stream is open and running */
+static bool cs48l32_listens(struct cs48l32_codec *cs48l32_codec)
+{
+	struct wm_adsp *dsp = &cs48l32_codec->dsp;
+
+	if (cs48l32_codec->core.irq < 1 || !device_may_wakeup(cs48l32_codec->core.dev))
+		return false;
+
+	guard(mutex)(&dsp->cs_dsp.pwr_lock);
+
+	return dsp->cs_dsp.running && !list_empty(&dsp->compr_list);
+}
+
 /*
  * Without callbacks for the system's sleep, the PM core would take the codec
- * for active after it, with vdd-d still off
+ * for active after it, with vdd-d still off. While the DSP listens for a voice
+ * trigger, the codec stays on, and its interrupt wakes the system. The handler
+ * needs the SPI bus, so it doesn't run from here until cs48l32_resume().
  */
+static int cs48l32_suspend(struct device *dev)
+{
+	struct cs48l32_codec *cs48l32_codec = dev_get_drvdata(dev);
+	int ret;
+
+	cs48l32_codec->listens = cs48l32_listens(cs48l32_codec);
+	if (!cs48l32_codec->listens)
+		return pm_runtime_force_suspend(dev);
+
+	ret = enable_irq_wake(cs48l32_codec->core.irq);
+	if (ret) {
+		dev_err(dev, "Failed to let the voice trigger wake the system: %d\n", ret);
+		return ret;
+	}
+
+	disable_irq(cs48l32_codec->core.irq);
+
+	return 0;
+}
+
+static int cs48l32_suspend_noirq(struct device *dev)
+{
+	struct cs48l32_codec *cs48l32_codec = dev_get_drvdata(dev);
+
+	if (cs48l32_codec->listens)
+		enable_irq(cs48l32_codec->core.irq);
+
+	return 0;
+}
+
+static int cs48l32_resume_noirq(struct device *dev)
+{
+	struct cs48l32_codec *cs48l32_codec = dev_get_drvdata(dev);
+
+	if (cs48l32_codec->listens)
+		disable_irq_nosync(cs48l32_codec->core.irq);
+
+	return 0;
+}
+
+static int cs48l32_resume(struct device *dev)
+{
+	struct cs48l32_codec *cs48l32_codec = dev_get_drvdata(dev);
+
+	if (!cs48l32_codec->listens)
+		return pm_runtime_force_resume(dev);
+
+	enable_irq(cs48l32_codec->core.irq);
+	disable_irq_wake(cs48l32_codec->core.irq);
+
+	return 0;
+}
+
 static const struct dev_pm_ops cs48l32_pm_ops = {
-	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
+	SYSTEM_SLEEP_PM_OPS(cs48l32_suspend, cs48l32_resume)
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(cs48l32_suspend_noirq, cs48l32_resume_noirq)
 	RUNTIME_PM_OPS(cs48l32_runtime_suspend, cs48l32_runtime_resume, NULL)
 };
 
@@ -4112,8 +4185,10 @@ static void cs48l32_spi_remove(struct spi_device *spi)
 	struct cs48l32 *cs48l32 = &cs48l32_codec->core;
 
 	/* Remove IRQ handler before destroying anything else */
-	if (cs48l32->irq >= 1)
+	if (cs48l32->irq >= 1) {
+		device_init_wakeup(cs48l32->dev, false);
 		free_irq(cs48l32->irq, cs48l32_codec);
+	}
 
 	pm_runtime_disable(cs48l32->dev);
 	regulator_disable(cs48l32->vdd_d);

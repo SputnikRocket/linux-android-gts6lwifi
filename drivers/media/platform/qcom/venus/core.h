@@ -483,7 +483,7 @@ enum venus_inst_modes {
  * @drain_active:	Drain sequence is in progress
  * @flags:	bitmask flags describing current instance mode
  * @dpb_ids:	DPB buffer ID's
- * @param_sets:	HEVC parameter sets held for the next picture
+ * @param_sets:	HEVC parameter sets, or MPEG-2 headers, held for the next picture
  * @param_sets_len: length of the parameter sets held
  */
 struct venus_inst {

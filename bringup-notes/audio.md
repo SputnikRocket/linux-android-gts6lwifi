@@ -233,3 +233,12 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-27 `774cbf993` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Give the amplifiers' DSPs stock's input**
   Found by comparing with stock's driver, for clicks at volume steps 14 and 15.
   Whether it is their cause is to be tested.
+
+- 2026-12-28 `aa5954448` **ASoC: wm_adsp: Give a card that is bound again its firmware controls**
+  After the ADSP restarts, the sound card is a new one, and the amplifiers'
+  speaker protection had no controls on it. The HAL's side is in the AOSP tree.
+  To be tested: sound a few seconds after the ADSP is made to restart.
+
+- 2026-12-28 `25f9c9e19` **ASoC: qcom: sm8250: Play 24 bits on TDM ports**
+  Stock plays 16. To be tested: the speakers are as loud as before. Far too
+  quiet would mean that the ADSP takes the samples from the upper 24 bits.

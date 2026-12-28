@@ -513,13 +513,15 @@ static int sm5705_muic_get_supplied(struct sm5705_muic *muic, int *supplied)
  * What the port may supply: while AFC asks for 9 V, little; at 9 V, the
  * charger's current. Else what a Type-C source advertises (its Rp, or a
  * Power Delivery contract), where that is more than what USB Battery
- * Charging 1.2 allows the port's type. Over a bad cable, only what any USB
- * port does.
+ * Charging 1.2 allows the port's type. A bad cable's Rp can't be told from
+ * the short, so that counts only for a contract; with moisture in the
+ * connector, only what any USB port gives.
  */
 static int sm5705_muic_get_supply(struct sm5705_muic *muic, int *ua, int *uv)
 {
 	struct sm5705_muic_typec typec;
 	int supplied, type, ret;
+	bool sink, bad;
 
 	*uv = SM5705_USB_UV;
 
@@ -556,15 +558,18 @@ static int sm5705_muic_get_supply(struct sm5705_muic *muic, int *ua, int *uv)
 		break;
 	}
 
-	if (sm5705_muic_get_typec(muic, &typec) &&
+	sink = sm5705_muic_get_typec(muic, &typec);
+	bad = typec.health == POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+
+	if (sink && (!bad || typec.usb_type == POWER_SUPPLY_USB_TYPE_PD) &&
 	    (typec.ua > *ua || typec.uv > *uv)) {
 		*ua = typec.ua;
 		if (typec.uv > 0)
 			*uv = typec.uv;
 	}
 
-	/* A bad cable, or moisture in the connector: no more than a USB port */
-	if (typec.health == POWER_SUPPLY_HEALTH_UNSPEC_FAILURE)
+	/* Moisture: nothing is attached for the port controller, but VBUS is up */
+	if (bad && !sink)
 		*ua = min(*ua, SM5705_USB_UA);
 	return 0;
 }

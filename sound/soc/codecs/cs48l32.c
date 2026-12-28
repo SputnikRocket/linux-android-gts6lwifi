@@ -3082,6 +3082,7 @@ static const struct snd_soc_dapm_route cs48l32_dapm_routes[] = {
 
 	{ "Audio Trace DSP", NULL, "DSP1" },
 	{ "Voice Ctrl DSP", NULL, "DSP1" },
+	{ "Voice Ctrl 2 DSP", NULL, "DSP1" },
 
 	{ "VOUT_MIC_REGULATED", NULL, "VOUT_MIC" },
 	{ "MICBIAS1", NULL, "VOUT_MIC_REGULATED" },
@@ -3281,7 +3282,8 @@ static int cs48l32_compr_open(struct snd_soc_component *component,
 	struct cs48l32_codec *cs48l32_codec = snd_soc_component_get_drvdata(component);
 
 	if (strcmp(snd_soc_rtd_to_codec(rtd, 0)->name, "cs48l32-dsp-trace") &&
-	    strcmp(snd_soc_rtd_to_codec(rtd, 0)->name, "cs48l32-dsp-voicectrl")) {
+	    strcmp(snd_soc_rtd_to_codec(rtd, 0)->name, "cs48l32-dsp-voicectrl") &&
+	    strcmp(snd_soc_rtd_to_codec(rtd, 0)->name, "cs48l32-dsp-voicectrl2")) {
 		dev_err(cs48l32_codec->core.dev, "No suitable compressed stream for DAI '%s'\n",
 			snd_soc_rtd_to_codec(rtd, 0)->name);
 		return -EINVAL;
@@ -3389,6 +3391,29 @@ static struct snd_soc_dai_driver cs48l32_dai[] = {
 		.id = 6,
 		.capture = {
 			.stream_name = "Voice Ctrl DSP",
+			.channels_min = 1,
+			.channels_max = 8,
+			.rates = CS48L32_RATES,
+			.formats = CS48L32_FORMATS,
+		},
+	},
+	{
+		.name = "cs48l32-cpu-voicectrl2",
+		.id = 7,
+		.capture = {
+			.stream_name = "Voice Ctrl 2 CPU",
+			.channels_min = 1,
+			.channels_max = 8,
+			.rates = CS48L32_RATES,
+			.formats = CS48L32_FORMATS,
+		},
+		.ops = &cs48l32_compress_dai_ops,
+	},
+	{
+		.name = "cs48l32-dsp-voicectrl2",
+		.id = 8,
+		.capture = {
+			.stream_name = "Voice Ctrl 2 DSP",
 			.channels_min = 1,
 			.channels_max = 8,
 			.rates = CS48L32_RATES,

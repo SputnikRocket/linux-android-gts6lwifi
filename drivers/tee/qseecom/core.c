@@ -803,11 +803,12 @@ static int qseecom_tee_check_patch(struct tee_param *voff,
  *
  * @patch holds the address patches, @num_patch parameters of them, all checked
  * by qseecom_tee_check_patch(). @req_inout has the request copied back as the
- * application left it.
+ * application left it, and @rsp_inout has the application find what user space
+ * put in the response.
  */
 static int qseecom_tee_send(struct qseecom_tee *qtee, u32 app_id,
 			    void *req, size_t req_size, bool req_inout,
-			    void *rsp, size_t rsp_size,
+			    void *rsp, size_t rsp_size, bool rsp_inout,
 			    struct tee_param *patch, unsigned int num_patch)
 {
 	size_t need, off, staging_size;
@@ -843,6 +844,8 @@ static int qseecom_tee_send(struct qseecom_tee *qtee, u32 app_id,
 
 	memset(buf, 0, staging_size);
 	memcpy(buf, req, req_size);
+	if (rsp_inout)
+		memcpy(buf + req_size, rsp, rsp_size);
 
 	/* Copy each patched buffer in and point the request at the copy. */
 	for (i = 0; i < num_patch; i += 2) {
@@ -916,7 +919,7 @@ static int qseecom_tee_invoke_func(struct tee_context *ctx,
 	struct qseecom_tee_session *sess;
 	size_t req_size, rsp_size;
 	void *req, *rsp;
-	bool req_inout;
+	bool req_inout, rsp_inout;
 	unsigned int i;
 	int ret;
 
@@ -965,6 +968,9 @@ static int qseecom_tee_invoke_func(struct tee_context *ctx,
 	if (ret)
 		return ret;
 
+	rsp_inout = (param[1].attr & TEE_IOCTL_PARAM_ATTR_TYPE_MASK) ==
+		    TEE_IOCTL_PARAM_ATTR_TYPE_MEMREF_INOUT;
+
 	for (i = 2; i < arg->num_params; i += 2) {
 		ret = qseecom_tee_check_patch(&param[i], &param[i + 1],
 					      req_size);
@@ -973,7 +979,8 @@ static int qseecom_tee_invoke_func(struct tee_context *ctx,
 	}
 
 	ret = qseecom_tee_send(ctxdata->qtee, sess->app_id, req, req_size,
-			       req_inout, rsp, rsp_size, &param[2], arg->num_params - 2);
+			       req_inout, rsp, rsp_size, rsp_inout,
+			       &param[2], arg->num_params - 2);
 	if (ret)
 		return ret;
 

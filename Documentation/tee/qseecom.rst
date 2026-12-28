@@ -124,6 +124,10 @@ request passed as MEMREF_INOUT is copied back as the application left it. That
 is refused along with address patches, whose physical addresses it would
 reveal.
 
+Others look in the response buffer before they answer, for how much of it they
+may use. A response passed as MEMREF_INOUT reaches the application as user
+space left it, and one passed as MEMREF_OUTPUT is zeroed first.
+
 The size of a MEMREF_OUTPUT is **not** updated on return. QSEECOM reports no
 response length, so there is nothing to report one from; the size a caller
 passes in is the size of the buffer it offered, and how much of it is

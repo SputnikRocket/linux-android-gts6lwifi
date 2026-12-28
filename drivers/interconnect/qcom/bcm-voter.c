@@ -19,6 +19,29 @@
 static LIST_HEAD(bcm_voters);
 static DEFINE_MUTEX(bcm_voter_lock);
 
+/*
+ * TRIAL ONLY, not for merging: a floor under each BCM's vote, "max" from
+ * boot, to be lowered one BCM at a time at run time:
+ *
+ *   echo CO0:real > /sys/module/icc_bcm_voter/parameters/floor
+ */
+enum { FLOOR_MAX, FLOOR_ON, FLOOR_AWAKE, FLOOR_REAL, FLOOR_OFF };
+
+static const char * const floor_names[] = {
+	[FLOOR_MAX] = "max",		/* everything the BCM has, always */
+	[FLOOR_ON] = "on",		/* at least the minimum, always */
+	[FLOOR_AWAKE] = "awake",	/* at least the minimum while awake */
+	[FLOOR_REAL] = "real",		/* what the driver votes */
+	[FLOOR_OFF] = "off",		/* the same without its keepalive */
+};
+
+static LIST_HEAD(trial_bcms);
+/* Protects trial_bcms. Taken inside icc_bw_lock and a voter's lock */
+static DEFINE_MUTEX(trial_lock);
+
+/* From the interconnect core: the nodes' sums only hold still under it */
+extern struct mutex icc_bw_lock;
+
 /**
  * struct bcm_voter - Bus Clock Manager voter
  * @dev: reference to the device that communicates with the BCM
@@ -38,6 +61,28 @@ struct bcm_voter {
 	struct list_head voter_node;
 	u32 tcs_wait;
 };
+
+static void bcm_apply_floor(struct qcom_icc_bcm *bcm)
+{
+	u64 most = bcm->enable_mask ?: BCM_TCS_CMD_VOTE_MASK;
+	u64 least = bcm->enable_mask ?: 1;
+	int bucket;
+
+	if (bcm->trial_floor >= FLOOR_REAL)
+		return;
+
+	for (bucket = 0; bucket < QCOM_ICC_NUM_BUCKETS; bucket++) {
+		if (bcm->trial_floor == FLOOR_MAX) {
+			bcm->vote_x[bucket] = bcm->enable_mask ? 0 : most;
+			bcm->vote_y[bucket] = most;
+		} else if (!bcm->vote_x[bucket] && !bcm->vote_y[bucket] &&
+			   (bcm->trial_floor == FLOOR_ON ||
+			    bucket != QCOM_ICC_BUCKET_SLEEP)) {
+			bcm->vote_x[bucket] = bcm->enable_mask ? 0 : least;
+			bcm->vote_y[bucket] = least;
+		}
+	}
+}
 
 static int cmp_vcd(void *priv, const struct list_head *a, const struct list_head *b)
 {
@@ -240,6 +285,13 @@ void qcom_icc_bcm_voter_add(struct bcm_voter *voter, struct qcom_icc_bcm *bcm)
 		return;
 
 	mutex_lock(&voter->lock);
+	mutex_lock(&trial_lock);
+	if (!bcm->trial_voter) {
+		bcm->trial_voter = voter;
+		list_add_tail(&bcm->trial_list, &trial_bcms);
+	}
+	mutex_unlock(&trial_lock);
+
 	if (list_empty(&bcm->list))
 		list_add_tail(&bcm->list, &voter->commit_list);
 
@@ -279,6 +331,8 @@ int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
 			bcm_aggregate_mask(bcm);
 		else
 			bcm_aggregate(bcm);
+
+		bcm_apply_floor(bcm);
 	}
 
 	/*
@@ -355,6 +409,78 @@ out:
 	return ret;
 }
 EXPORT_SYMBOL_GPL(qcom_icc_bcm_voter_commit);
+
+static struct qcom_icc_bcm *trial_find(const char *name)
+{
+	struct qcom_icc_bcm *bcm;
+
+	guard(mutex)(&trial_lock);
+	list_for_each_entry(bcm, &trial_bcms, trial_list)
+		if (!strcmp(bcm->name, name))
+			return bcm;
+
+	return NULL;
+}
+
+static int trial_floor_set(const char *val, const struct kernel_param *kp)
+{
+	struct qcom_icc_bcm *bcm;
+	char name[8], mode[8];
+	int floor, ret;
+
+	if (sscanf(val, "%7[^:]:%7s", name, mode) != 2)
+		return -EINVAL;
+
+	floor = match_string(floor_names, ARRAY_SIZE(floor_names), mode);
+	if (floor < 0)
+		return floor;
+
+	bcm = trial_find(name);
+	if (!bcm)
+		return -ENOENT;
+
+	guard(mutex)(&icc_bw_lock);
+	pr_info("trial: %s %s -> %s\n", bcm->name,
+		floor_names[bcm->trial_floor], floor_names[floor]);
+
+	bcm->trial_floor = floor;
+	if (floor == FLOOR_OFF)
+		bcm->keepalive = false;
+
+	qcom_icc_bcm_voter_add(bcm->trial_voter, bcm);
+	ret = qcom_icc_bcm_voter_commit(bcm->trial_voter);
+	pr_info("trial: %s done (%d): awake %llu/%llu asleep %llu/%llu\n",
+		bcm->name, ret,
+		bcm->vote_x[QCOM_ICC_BUCKET_AMC],
+		bcm->vote_y[QCOM_ICC_BUCKET_AMC],
+		bcm->vote_x[QCOM_ICC_BUCKET_SLEEP],
+		bcm->vote_y[QCOM_ICC_BUCKET_SLEEP]);
+
+	return ret;
+}
+
+static int trial_floor_get(char *buf, const struct kernel_param *kp)
+{
+	struct qcom_icc_bcm *bcm;
+	int len = 0;
+
+	guard(mutex)(&trial_lock);
+	list_for_each_entry(bcm, &trial_bcms, trial_list)
+		len += sysfs_emit_at(buf, len, "%s %s %llu/%llu %llu/%llu\n",
+				     bcm->name, floor_names[bcm->trial_floor],
+				     bcm->vote_x[QCOM_ICC_BUCKET_AMC],
+				     bcm->vote_y[QCOM_ICC_BUCKET_AMC],
+				     bcm->vote_x[QCOM_ICC_BUCKET_SLEEP],
+				     bcm->vote_y[QCOM_ICC_BUCKET_SLEEP]);
+
+	return len;
+}
+
+static const struct kernel_param_ops trial_floor_ops = {
+	.set = trial_floor_set,
+	.get = trial_floor_get,
+};
+module_param_cb(floor, &trial_floor_ops, NULL, 0600);
 
 static int qcom_icc_bcm_voter_probe(struct platform_device *pdev)
 {

@@ -138,6 +138,9 @@ struct qcom_icc_bcm {
 	struct bcm_db aux_data;
 	struct list_head list;
 	struct list_head ws_list;
+	struct list_head trial_list;
+	struct bcm_voter *trial_voter;
+	unsigned int trial_floor;
 	size_t num_nodes;
 	struct qcom_icc_node *nodes[];
 };

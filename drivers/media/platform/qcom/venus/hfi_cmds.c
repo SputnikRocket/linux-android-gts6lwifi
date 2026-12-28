@@ -1289,6 +1289,13 @@ pkt_session_set_property_4xx(struct hfi_session_set_property_pkt *pkt,
 		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*range);
 		break;
 	}
+	case HFI_PROPERTY_CONFIG_HEIC_FRAME_QUALITY: {
+		struct hfi_heic_frame_quality *in = pdata, *cq = prop_data;
+
+		cq->frame_quality = in->frame_quality;
+		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*cq);
+		break;
+	}
 	case HFI_PROPERTY_PARAM_VENC_VIDEO_SIGNAL_INFO: {
 		struct hfi_video_signal_info *in = pdata, *info = prop_data;
 
@@ -1339,13 +1346,6 @@ pkt_session_set_property_6xx(struct hfi_session_set_property_pkt *pkt,
 			info->plane_format[1] = in->plane_format[1];
 
 		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*info);
-		break;
-	}
-	case HFI_PROPERTY_CONFIG_HEIC_FRAME_QUALITY: {
-		struct hfi_heic_frame_quality *in = pdata, *cq = prop_data;
-
-		cq->frame_quality = in->frame_quality;
-		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*cq);
 		break;
 	}
 	default:

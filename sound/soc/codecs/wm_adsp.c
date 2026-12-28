@@ -1843,6 +1843,7 @@ int wm_adsp_compr_handle_irq(struct wm_adsp *dsp)
 {
 	struct wm_adsp_compr_buf *buf;
 	struct wm_adsp_compr *compr;
+	bool triggered = false;
 	int ret = 0;
 
 	mutex_lock(&dsp->cs_dsp.pwr_lock);
@@ -1875,12 +1876,16 @@ int wm_adsp_compr_handle_irq(struct wm_adsp *dsp)
 		}
 
 		if (wm_adsp_fw[dsp->fw].voice_trigger && buf->irq_count == 2)
-			ret = WM_ADSP_COMPR_VOICE_TRIGGER;
+			triggered = true;
 
 out_notify:
 		if (compr && compr->stream)
 			snd_compr_fragment_elapsed(compr->stream);
 	}
+
+	/* Whichever buffer it was: a later one doesn't hide it */
+	if (triggered)
+		ret = WM_ADSP_COMPR_VOICE_TRIGGER;
 
 out:
 	mutex_unlock(&dsp->cs_dsp.pwr_lock);

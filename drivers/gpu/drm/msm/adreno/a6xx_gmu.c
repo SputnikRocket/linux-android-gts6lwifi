@@ -2287,6 +2287,20 @@ err_clk:
 	return ret;
 }
 
+static bool a6xx_gmu_use_ifpc(struct adreno_gpu *adreno_gpu)
+{
+	extern int enable_ifpc;
+
+	/* The CP can't restore the GX registers without a list of them */
+	if (!adreno_gpu->info->a6xx->ifpc_reglist)
+		return false;
+
+	if (enable_ifpc != -1)
+		return enable_ifpc;
+
+	return adreno_gpu->info->quirks & ADRENO_QUIRK_IFPC;
+}
+
 int a6xx_gmu_init(struct a6xx_gpu *a6xx_gpu, struct device_node *node)
 {
 	struct platform_device *pdev = of_find_device_by_node(node);
@@ -2308,7 +2322,7 @@ int a6xx_gmu_init(struct a6xx_gpu *a6xx_gpu, struct device_node *node)
 		return ret;
 
 	/* Set GMU idle level */
-	gmu->idle_level = (adreno_gpu->info->quirks & ADRENO_QUIRK_IFPC) ?
+	gmu->idle_level = a6xx_gmu_use_ifpc(adreno_gpu) ?
 		GMU_IDLE_STATE_IFPC : GMU_IDLE_STATE_ACTIVE;
 
 	pm_runtime_enable(gmu->dev);

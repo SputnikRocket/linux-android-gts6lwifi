@@ -50,6 +50,10 @@
  * dock's 5 V instead, from pogo pins. The driver registers it as a power
  * supply of its own. From the dock, the charger can charge the battery while
  * it powers the USB port.
+ *
+ * With its interrupt, the charger tells at once of power coming or going, of
+ * the end of a charge, and of an overloaded USB port, which the driver then
+ * turns off, as Samsung's does.
  */
 
 #include <linux/alarmtimer.h>
@@ -60,11 +64,13 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/iio/consumer.h>
+#include <linux/interrupt.h>
 #include <linux/limits.h>
 #include <linux/minmax.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/pm_wakeirq.h>
 #include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
@@ -74,11 +80,15 @@
 #include <linux/thermal.h>
 #include <linux/workqueue.h>
 
+#define SM5705_REG_INT1			0x00	/* 4, cleared by reading them */
+#define SM5705_REG_INTMSK1		0x04	/* 4, with the bits of STATUS */
+#define SM5705_NUM_INT_REGS		4
 #define SM5705_REG_STATUS1		0x08
 #define SM5705_STATUS1_VBUSPOK		BIT(0)
 #define SM5705_STATUS1_VBUSUVLO		BIT(1)
 #define SM5705_STATUS1_VBUSOVP		BIT(2)
 #define SM5705_STATUS1_WPCINPOK		BIT(4)
+#define SM5705_STATUS1_WPCINUVLO	BIT(5)
 #define SM5705_REG_STATUS2		0x09
 #define SM5705_STATUS2_BATOVP		BIT(1)
 #define SM5705_STATUS2_CHGON		BIT(3)
@@ -86,6 +96,7 @@
 #define SM5705_STATUS2_DONE		BIT(6)
 #define SM5705_REG_STATUS3		0x0a
 #define SM5705_STATUS3_THEMSHDN		BIT(1)
+#define SM5705_STATUS3_OTGFAIL		BIT(2)
 #define SM5705_REG_STATUS4		0x0b
 #define SM5705_REG_CNTL			0x0c
 #define SM5705_CNTL_OPMODE		GENMASK(2, 0)
@@ -236,11 +247,20 @@ static const char * const sm5705_chg_zone_names[] = {
 	[SM5705_ZONE_HOT] = "hot",
 };
 
+/* What the interrupt is for: see sm5705_chg_irq() */
+static const u8 sm5705_chg_events[SM5705_NUM_INT_REGS] = {
+	SM5705_STATUS1_VBUSPOK | SM5705_STATUS1_VBUSOVP |
+	SM5705_STATUS1_WPCINPOK | SM5705_STATUS1_WPCINUVLO,
+	SM5705_STATUS2_DONE,
+	SM5705_STATUS3_THEMSHDN | SM5705_STATUS3_OTGFAIL,
+};
+
 struct sm5705_chg {
 	struct device *dev;
 	struct regmap *regmap;
 	struct power_supply *psy;
 	struct power_supply *dock_psy;	/* WPCIN's, if there is a dock */
+	struct regulator_dev *otg_rdev;
 	struct power_supply_battery_info *info;	/* NULL with no battery */
 	struct iio_channel *temp;	/* the battery's thermistor, if any */
 	struct gpio_desc *enable;	/* the charge enable pin, if any */
@@ -256,6 +276,7 @@ struct sm5705_chg {
 	bool charging_set;	/* the charging was set for the port and zone */
 	bool done;		/* charged, as of the last check */
 	bool inhibit;		/* charge_behaviour is inhibit-charge */
+	int health;		/* as of the last check */
 	int float_max_uv;	/* userspace's float voltage, 0 for none */
 	unsigned int charge_max_ma;	/* and fast charge current */
 	unsigned long cooling;	/* the cooling device's level */
@@ -856,7 +877,7 @@ static bool sm5705_chg_update(struct sm5705_chg *chg)
 {
 	struct sm5705_chg_input in;
 	bool plugged, changed = false;
-	int usb_type, ret;
+	int usb_type, health, ret;
 
 	guard(mutex)(&chg->lock);
 
@@ -918,6 +939,15 @@ static bool sm5705_chg_update(struct sm5705_chg *chg)
 		if (ret)
 			dev_err(chg->dev, "cannot set the charging: %d\n", ret);
 		chg->charging_set = !ret;
+	}
+
+	if (!sm5705_chg_get_health(chg, &health) && health != chg->health) {
+		if (health != POWER_SUPPLY_HEALTH_GOOD)
+			dev_warn(chg->dev, "charger or its input %s\n",
+				 health == POWER_SUPPLY_HEALTH_OVERHEAT ?
+				 "too hot" : "over voltage");
+		chg->health = health;
+		changed = true;
 	}
 
 	if (changed)
@@ -1311,6 +1341,75 @@ static const struct regulator_desc sm5705_otg_desc = {
 	.n_voltages = 1,
 };
 
+/*
+ * The boost gave up, for what is plugged into the USB port takes too much.
+ * It stays off until the port turns it on again, for the next device.
+ */
+static void sm5705_otg_failed(struct sm5705_chg *chg)
+{
+	int ret;
+
+	scoped_guard(mutex, &chg->opmode_lock) {
+		if (!chg->otg)
+			return;
+		ret = sm5705_otg_turn_off(chg);
+	}
+
+	dev_warn(chg->dev, "USB port overloaded, its power is off (%d)\n", ret);
+	regulator_notifier_call_chain(chg->otg_rdev,
+				      REGULATOR_EVENT_OVER_CURRENT, NULL);
+}
+
+static irqreturn_t sm5705_chg_irq(int irq, void *data)
+{
+	struct sm5705_chg *chg = data;
+	bool failed = false, handled = false;
+	unsigned int status;
+	int i;
+
+	for (i = 0; i < SM5705_NUM_INT_REGS; i++) {
+		if (regmap_read(chg->regmap, SM5705_REG_INT1 + i, &status))
+			continue;
+		status &= sm5705_chg_events[i];
+		handled |= status;
+		failed |= i == 2 && (status & SM5705_STATUS3_OTGFAIL);
+	}
+	if (!handled)
+		return IRQ_NONE;
+
+	if (failed &&
+	    !sm5705_chg_read(chg, SM5705_REG_STATUS3, &status) &&
+	    (status & SM5705_STATUS3_OTGFAIL))
+		sm5705_otg_failed(chg);
+
+	/* The rest goes by the state, whatever came before it */
+	sm5705_chg_queue_update(chg);
+	return IRQ_HANDLED;
+}
+
+static int sm5705_chg_setup_irq(struct sm5705_chg *chg, int irq)
+{
+	unsigned int val;
+	int i, ret;
+
+	for (i = 0; i < SM5705_NUM_INT_REGS; i++) {
+		ret = regmap_write(chg->regmap, SM5705_REG_INTMSK1 + i,
+				   (u8)~sm5705_chg_events[i]);
+		/* What came before doesn't matter: an update follows */
+		if (!ret)
+			ret = regmap_read(chg->regmap, SM5705_REG_INT1 + i, &val);
+		if (ret)
+			return ret;
+	}
+
+	ret = devm_request_threaded_irq(chg->dev, irq, NULL, sm5705_chg_irq,
+					IRQF_ONESHOT, dev_name(chg->dev), chg);
+	if (ret)
+		return ret;
+
+	return devm_pm_set_wake_irq(chg->dev, irq);
+}
+
 /* The dock's input, a supply of its own: the fuel gauge's is one, too */
 static int sm5705_chg_register_dock(struct sm5705_chg *chg)
 {
@@ -1359,7 +1458,6 @@ static int sm5705_chg_probe(struct i2c_client *client)
 	struct regulator_config rcfg = {};
 	struct device *dev = &client->dev;
 	struct thermal_cooling_device *cdev;
-	struct regulator_dev *otg;
 	struct sm5705_chg *chg;
 	u8 regs[SM5705_REG_CHGCNTL8 - SM5705_REG_STATUS1 + 1];
 	unsigned int id, mode;
@@ -1373,6 +1471,7 @@ static int sm5705_chg_probe(struct i2c_client *client)
 	i2c_set_clientdata(client, chg);
 	chg->usb_type = -1;
 	chg->zone = SM5705_ZONE_NORMAL;
+	chg->health = POWER_SUPPLY_HEALTH_GOOD;
 	INIT_WORK(&chg->work, sm5705_chg_work);
 	alarm_init(&chg->alarm, ALARM_BOOTTIME, sm5705_chg_alarm);
 	ret = devm_mutex_init(dev, &chg->lock) ?:
@@ -1497,10 +1596,18 @@ static int sm5705_chg_probe(struct i2c_client *client)
 	rcfg.dev = dev;
 	rcfg.driver_data = chg;
 	rcfg.regmap = chg->regmap;
-	otg = devm_regulator_register(dev, &sm5705_otg_desc, &rcfg);
-	if (IS_ERR(otg))
-		return dev_err_probe(dev, PTR_ERR(otg),
+	chg->otg_rdev = devm_regulator_register(dev, &sm5705_otg_desc, &rcfg);
+	if (IS_ERR(chg->otg_rdev))
+		return dev_err_probe(dev, PTR_ERR(chg->otg_rdev),
 				     "cannot register the USB OTG regulator\n");
+
+	/* Without its interrupt, the charger is checked every 30 seconds */
+	if (client->irq > 0) {
+		ret = sm5705_chg_setup_irq(chg, client->irq);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "cannot set up the interrupt\n");
+	}
 
 	sm5705_chg_queue_update(chg);
 
@@ -1513,6 +1620,8 @@ static int sm5705_chg_probe(struct i2c_client *client)
  */
 static void sm5705_chg_shutdown(struct i2c_client *client)
 {
+	if (client->irq > 0)
+		disable_irq(client->irq);
 	sm5705_chg_stop(i2c_get_clientdata(client));
 }
 

@@ -15,7 +15,8 @@
  * As a sink, the port is a power supply, with the source's Rp current or the
  * Power Delivery contract. The chip asks for the source's first PDO, 5 V;
  * as Samsung's battery driver does, the driver then asks for the fixed PDO
- * up to 9 V that gives the most power, up to 15 W, if that is another.
+ * up to 9 V that gives the most power, up to 15 W, if that is another. The
+ * capabilities of both sides are in the USB Power Delivery class.
  *
  * The chip also tells when there is moisture in the connector.
  *
@@ -205,6 +206,11 @@ struct s2mm005 {
 	struct typec_port *port;
 	struct typec_partner *partner;
 	struct usb_pd_identity partner_ident;
+	/* What the port takes as a sink, and what the partner offers as a source */
+	struct usb_power_delivery *pd;
+	struct usb_power_delivery_capabilities *sink_caps;
+	struct usb_power_delivery *partner_pd;
+	struct usb_power_delivery_capabilities *partner_caps;
 	struct usb_role_switch *role_sw;
 	struct typec_retimer *retimer;
 	struct typec_mux *mux;
@@ -244,6 +250,13 @@ struct s2mm005 {
 	bool pdo_pending;
 	unsigned int pd_prev_mv;
 	unsigned int pd_prev_ma;
+	/*
+	 * The source's capabilities, as last read and as registered, and its
+	 * Power Delivery revision, as the class has it
+	 */
+	u32 src_pdos[PDO_MAX_OBJECTS];
+	u32 partner_pdos[PDO_MAX_OBJECTS];
+	u16 src_pd_rev;
 	/* A swap asked for, and the roles before it */
 	struct completion swap_done;
 	bool swap_pending;
@@ -397,6 +410,89 @@ static void s2mm005_set_sink_caps(struct s2mm005 *s)
 	return;
 err:
 	dev_err(s->dev, "cannot set the sink capabilities: %d\n", ret);
+}
+
+/* The data objects of a capabilities message; returns how many */
+static unsigned int s2mm005_msg_pdos(const u32 msg[S2MM005_MSG_LEN / 4],
+				     u32 pdos[PDO_MAX_OBJECTS])
+{
+	unsigned int n = pd_header_cnt(msg[S2MM005_MSG_HEADER]);
+
+	BUILD_BUG_ON(S2MM005_MSG_LEN / 4 - S2MM005_MSG_OBJ != PDO_MAX_OBJECTS);
+
+	memset(pdos, 0, PDO_MAX_OBJECTS * sizeof(*pdos));
+	memcpy(pdos, &msg[S2MM005_MSG_OBJ], n * sizeof(*pdos));
+	return n;
+}
+
+/* The Power Delivery revision of a message's sender, as the class has it */
+static u16 s2mm005_msg_rev(const u32 msg[S2MM005_MSG_LEN / 4])
+{
+	return pd_header_rev(msg[S2MM005_MSG_HEADER]) >= PD_REV30 ? 0x300 : 0x200;
+}
+
+/* The capabilities, in the Power Delivery class; without them, no @pd either */
+static struct usb_power_delivery_capabilities *
+s2mm005_register_caps(struct usb_power_delivery *pd, enum typec_role role,
+		      const u32 pdos[PDO_MAX_OBJECTS])
+{
+	struct usb_power_delivery_capabilities_desc desc = { .role = role };
+	struct usb_power_delivery_capabilities *caps;
+
+	if (IS_ERR(pd))
+		return ERR_CAST(pd);
+
+	memcpy(desc.pdo, pdos, sizeof(desc.pdo));
+	caps = usb_power_delivery_register_capabilities(pd, &desc);
+	if (IS_ERR(caps))
+		usb_power_delivery_unregister(pd);
+	return caps;
+}
+
+/* The source's capabilities, for the partner, while they are of use */
+static void s2mm005_remove_partner_pd(struct s2mm005 *s)
+{
+	if (!s->partner_pd)
+		return;
+
+	typec_partner_set_usb_power_delivery(s->partner, NULL);
+	usb_power_delivery_unregister_capabilities(s->partner_caps);
+	usb_power_delivery_unregister(s->partner_pd);
+	s->partner_caps = NULL;
+	s->partner_pd = NULL;
+}
+
+static void s2mm005_update_partner_pd(struct s2mm005 *s)
+{
+	bool known = s->partner && s->pwr_role == TYPEC_SINK &&
+		     s->opmode == TYPEC_PWR_MODE_PD && s->src_pdos[0];
+	struct usb_power_delivery_desc desc = { .revision = s->src_pd_rev };
+	struct usb_power_delivery_capabilities *caps;
+	struct usb_power_delivery *pd;
+
+	if (known == !!s->partner_pd &&
+	    (!known || !memcmp(s->src_pdos, s->partner_pdos,
+			       sizeof(s->partner_pdos))))
+		return;
+
+	s2mm005_remove_partner_pd(s);
+	if (known) {
+		pd = typec_partner_usb_power_delivery_register(s->partner, &desc);
+		caps = s2mm005_register_caps(pd, TYPEC_SOURCE, s->src_pdos);
+		if (IS_ERR(caps)) {
+			dev_err(s->dev, "cannot register the source's capabilities: %pe\n",
+				caps);
+			return;
+		}
+		s->partner_pd = pd;
+		s->partner_caps = caps;
+		memcpy(s->partner_pdos, s->src_pdos, sizeof(s->partner_pdos));
+		typec_partner_set_usb_power_delivery(s->partner, pd);
+		typec_partner_set_pd_revision(s->partner, s->src_pd_rev);
+	}
+
+	/* Userspace reads them again on the uevent */
+	power_supply_changed(s->psy);
 }
 
 /* Has the chip do the DisplayPort alternate mode, and the power negotiation */
@@ -582,6 +678,7 @@ static void s2mm005_drop_contract(struct s2mm005 *s)
 {
 	WRITE_ONCE(s->pd_mv, 0);
 	WRITE_ONCE(s->pd_ma, 0);
+	memset(s->src_pdos, 0, sizeof(s->src_pdos));
 	s->renegotiating = false;
 	s->pdo_asked = false;
 	s->pdo_pending = false;
@@ -609,6 +706,7 @@ static unsigned int s2mm005_pdo_mw(u32 pdo)
 static void s2mm005_update_contract(struct s2mm005 *s)
 {
 	u32 req[S2MM005_MSG_LEN / 4], caps[S2MM005_MSG_LEN / 4];
+	const u32 *pdos = s->src_pdos;
 	unsigned int n, i, pos, best;
 	u32 rdo;
 	int ret;
@@ -623,14 +721,14 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 
 	rdo = req[S2MM005_MSG_OBJ];
 	pos = rdo_index(rdo);
-	n = min_t(unsigned int, pd_header_cnt(caps[S2MM005_MSG_HEADER]),
-		  ARRAY_SIZE(caps) - S2MM005_MSG_OBJ);
-	if (!pos || pos > n || pdo_type(caps[pos]) != PDO_TYPE_FIXED) {
+	n = s2mm005_msg_pdos(caps, s->src_pdos);
+	s->src_pd_rev = s2mm005_msg_rev(caps);
+	if (!pos || pos > n || pdo_type(pdos[pos - 1]) != PDO_TYPE_FIXED) {
 		dev_dbg(s->dev, "no fixed contract: request %#010x\n", rdo);
 		return;
 	}
 
-	WRITE_ONCE(s->pd_mv, pdo_fixed_voltage(caps[pos]));
+	WRITE_ONCE(s->pd_mv, pdo_fixed_voltage(pdos[pos - 1]));
 	WRITE_ONCE(s->pd_ma, rdo_op_current(rdo));
 	dev_dbg(s->dev, "contract: PDO %u of %u, %u mV, %u mA\n", pos, n,
 		s->pd_mv, s->pd_ma);
@@ -644,7 +742,7 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 
 	best = pos;
 	for (i = 1; i <= n; i++) {
-		if (s2mm005_pdo_mw(caps[i]) > s2mm005_pdo_mw(caps[best]))
+		if (s2mm005_pdo_mw(pdos[i - 1]) > s2mm005_pdo_mw(pdos[best - 1]))
 			best = i;
 	}
 	if (best == pos)
@@ -653,7 +751,7 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 	s->pdo_asked = true;
 	s->pd_prev_mv = s->pd_mv;
 	s->pd_prev_ma = s->pd_ma;
-	WRITE_ONCE(s->pd_mv, max(s->pd_mv, pdo_fixed_voltage(caps[best])));
+	WRITE_ONCE(s->pd_mv, max(s->pd_mv, pdo_fixed_voltage(pdos[best - 1])));
 	WRITE_ONCE(s->pd_ma, min(s->pd_ma, S2MM005_SINK_CHANGE_MA));
 	power_supply_changed(s->psy);
 
@@ -671,7 +769,8 @@ static void s2mm005_update_contract(struct s2mm005 *s)
 
 	s->pdo_pending = true;
 	dev_info(s->dev, "asking for %u mV, %u mA\n",
-		 pdo_fixed_voltage(caps[best]), pdo_max_current(caps[best]));
+		 pdo_fixed_voltage(pdos[best - 1]),
+		 pdo_max_current(pdos[best - 1]));
 }
 
 /*
@@ -760,6 +859,7 @@ static void s2mm005_attach(struct s2mm005 *s, enum typec_role pwr_role)
 		dev_err(s->dev, "cannot register the partner: %pe\n", partner);
 	else
 		s->partner = partner;
+	s2mm005_update_partner_pd(s);
 }
 
 static void s2mm005_detach(struct s2mm005 *s)
@@ -770,6 +870,7 @@ static void s2mm005_detach(struct s2mm005 *s)
 
 	s2mm005_dp_reset(s);
 
+	s2mm005_remove_partner_pd(s);
 	if (s->partner) {
 		typec_unregister_partner(s->partner);
 		s->partner = NULL;
@@ -920,6 +1021,7 @@ static void s2mm005_update_port(struct s2mm005 *s, u32 msg_irq)
 
 	if (s->pwr_role == TYPEC_SINK)
 		s2mm005_update_sink(s, pd_state, msg_irq);
+	s2mm005_update_partner_pd(s);
 
 	/* A swap asked for is done once a role changed, or the partner refused */
 	if (s->swap_pending && (s->pwr_role != s->swap_pwr_role ||
@@ -940,8 +1042,10 @@ static void s2mm005_discover_identity(struct s2mm005 *s)
 	s->partner_ident.id_header = msg[S2MM005_MSG_VDO];
 	s->partner_ident.cert_stat = msg[S2MM005_MSG_VDO + 1];
 	s->partner_ident.product = msg[S2MM005_MSG_VDO + 2];
-	if (s->partner)
+	if (s->partner) {
+		typec_partner_set_pd_revision(s->partner, s2mm005_msg_rev(msg));
 		typec_partner_set_identity(s->partner);
+	}
 
 	dev_dbg(s->dev, "partner %04x:%04x\n",
 		PD_IDH_VID(s->partner_ident.id_header),
@@ -1550,6 +1654,46 @@ static void s2mm005_unregister_port(void *data)
 	typec_unregister_port(data);
 }
 
+static void s2mm005_remove_sink_pd(void *data)
+{
+	struct s2mm005 *s = data;
+
+	typec_port_set_usb_power_delivery(s->port, NULL);
+	usb_power_delivery_unregister_capabilities(s->sink_caps);
+	usb_power_delivery_unregister(s->pd);
+}
+
+/* The sink capabilities, as the chip has them now, in the class */
+static int s2mm005_add_sink_pd(struct s2mm005 *s)
+{
+	struct usb_power_delivery_desc desc = { .revision = 0x300 };
+	u32 msg[S2MM005_MSG_LEN / 4], pdos[PDO_MAX_OBJECTS];
+	struct usb_power_delivery_capabilities *caps;
+	struct usb_power_delivery *pd;
+	int ret;
+
+	ret = s2mm005_read_msg(s, S2MM005_REG_TX_SINK_CAPS, msg);
+	if (ret)
+		return ret;
+	if (!s2mm005_msg_pdos(msg, pdos))
+		return -ENODATA;
+
+	pd = usb_power_delivery_register(s->dev, &desc);
+	caps = s2mm005_register_caps(pd, TYPEC_SINK, pdos);
+	if (IS_ERR(caps))
+		return PTR_ERR(caps);
+	s->pd = pd;
+	s->sink_caps = caps;
+
+	ret = typec_port_set_usb_power_delivery(s->port, pd);
+	if (ret) {
+		s2mm005_remove_sink_pd(s);
+		return ret;
+	}
+
+	return devm_add_action_or_reset(s->dev, s2mm005_remove_sink_pd, s);
+}
+
 /* Back to the boot state: the port as on a detach, with VBUS off */
 static void s2mm005_stop(void *data)
 {
@@ -1707,6 +1851,9 @@ static int s2mm005_probe(struct i2c_client *client)
 
 	/* Once nothing can defer the probe any more */
 	s2mm005_set_sink_caps(s);
+	ret = s2mm005_add_sink_pd(s);
+	if (ret)
+		dev_warn(dev, "cannot show the sink capabilities: %d\n", ret);
 
 	/* As stock: low power mode while detached, and the alternate mode */
 	s2mm005_set_lpm(s, S2MM005_LPM_AUTO);

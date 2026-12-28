@@ -305,16 +305,20 @@ static int fts1ba90a_set_scan_mode(struct fts1ba90a *ts, u8 mode)
 	return fts1ba90a_command(ts, cmd, sizeof(cmd));
 }
 
+static int fts1ba90a_set_function(struct fts1ba90a *ts, u8 function, bool on)
+{
+	const u8 cmd[] = { FTS_CMD_SET_FUNCTION, function, on };
+
+	return fts1ba90a_write(ts, cmd, sizeof(cmd));
+}
+
 /*
  * Samsung's game mode: quicker touch reports, at more power, which its
  * software turns on while a game is in front
  */
 static int fts1ba90a_set_game_mode(struct fts1ba90a *ts)
 {
-	const u8 cmd[] = { FTS_CMD_SET_FUNCTION, FTS_FUNCTION_GAME_MODE,
-			   ts->game_mode };
-
-	return fts1ba90a_write(ts, cmd, sizeof(cmd));
+	return fts1ba90a_set_function(ts, FTS_FUNCTION_GAME_MODE, ts->game_mode);
 }
 
 /*
@@ -328,7 +332,10 @@ static int fts1ba90a_set_charger_mode(struct fts1ba90a *ts)
 	return fts1ba90a_write(ts, cmd, sizeof(cmd));
 }
 
-/* The modes that a reset clears; the controller also scans without them */
+/*
+ * The modes that a reset clears, or that may have changed in the low power
+ * mode; the controller also scans without them
+ */
 static void fts1ba90a_restore_modes(struct fts1ba90a *ts)
 {
 	int ret;
@@ -337,12 +344,9 @@ static void fts1ba90a_restore_modes(struct fts1ba90a *ts)
 	if (ret)
 		dev_warn(&ts->client->dev, "failed to set charger mode: %d\n", ret);
 
-	if (ts->game_mode) {
-		ret = fts1ba90a_set_game_mode(ts);
-		if (ret)
-			dev_warn(&ts->client->dev,
-				 "failed to set game mode: %d\n", ret);
-	}
+	ret = fts1ba90a_set_game_mode(ts);
+	if (ret)
+		dev_warn(&ts->client->dev, "failed to set game mode: %d\n", ret);
 }
 
 static int fts1ba90a_system_reset(struct fts1ba90a *ts)

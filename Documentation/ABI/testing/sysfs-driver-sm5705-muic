@@ -10,3 +10,16 @@ Description:
 
 		The SuperSpeed lines are the USB Type-C controller's: see
 		sysfs-driver-s2mm005.
+
+What:		/sys/class/power_supply/sm5705-usb/input_current_limit
+Date:		December 2026
+KernelVersion:	7.3
+Contact:	linux-usb@vger.kernel.org
+Description:
+		The most the system draws from the USB port, in microamps, on
+		top of what the port allows. By default, and at most, 3000000.
+		With 0, or less than the 100000 the charger can limit to, the
+		system runs from the battery with whatever is plugged in, and
+		the battery's status is "Not charging". The limit stays until
+		it is written again or the system restarts, also while nothing
+		is plugged in. It doesn't concern power the port gives.

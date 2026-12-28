@@ -296,3 +296,10 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   Stock recorded at 48 kHz only. To be tested: usual recordings as before, and
   `tinycap /data/local/tmp/a.wav -D 0 -d 1 -c 2 -r 96000 -b 24` with the
   microphones' routes on.
+
+- 2026-12-28 `369393139` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: List the new streams' DAIs**
+  Without them, `51b8a25c6` would have left the tablet without a sound card.
+
+- 2026-12-28 `42c3db59a` **ASoC: qdsp6: q6asm: Refuse a session that is in use**
+  High-resolution recording and a display's direct sound share the ADSP's last
+  free session: only one of them runs at a time.

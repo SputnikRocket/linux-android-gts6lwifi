@@ -722,7 +722,7 @@ static int venc_set_properties(struct venus_inst *inst)
 	struct hfi_ltr_mode ltr_mode;
 	struct hfi_intra_refresh intra_refresh = {};
 	u32 ptype, rate_control, bitrate;
-	u32 profile, level;
+	u32 profile, level, tier = 0;
 	int ret;
 
 	ret = venc_set_work_route(inst);
@@ -1020,6 +1020,7 @@ static int venc_set_properties(struct venus_inst *inst)
 	case HFI_VIDEO_CODEC_HEVC:
 		profile = ctr->profile.hevc;
 		level = ctr->level.hevc;
+		tier = ctr->hevc_tier;
 		break;
 	case HFI_VIDEO_CODEC_MPEG2:
 	default:
@@ -1028,7 +1029,7 @@ static int venc_set_properties(struct venus_inst *inst)
 		break;
 	}
 
-	ret = venus_helper_set_profile_level(inst, profile, level);
+	ret = venus_helper_set_profile_level(inst, profile, level, tier);
 	if (ret)
 		return ret;
 

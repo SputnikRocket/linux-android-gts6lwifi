@@ -1056,7 +1056,8 @@ v4l2_id_profile_level(u32 hfi_codec, struct hfi_profile_level *pl, u32 *profile,
 }
 
 static void
-hfi_id_profile_level(u32 hfi_codec, u32 v4l2_pf, u32 v4l2_lvl, struct hfi_profile_level *pl)
+hfi_id_profile_level(u32 hfi_codec, u32 v4l2_pf, u32 v4l2_lvl, u32 v4l2_tier,
+		     struct hfi_profile_level *pl)
 {
 	switch (hfi_codec) {
 	case HFI_VIDEO_CODEC_H264:
@@ -1082,6 +1083,9 @@ hfi_id_profile_level(u32 hfi_codec, u32 v4l2_pf, u32 v4l2_lvl, struct hfi_profil
 	case HFI_VIDEO_CODEC_HEVC:
 		pl->profile = find_hfi_id(v4l2_pf, hevc_profiles, ARRAY_SIZE(hevc_profiles));
 		pl->level = find_hfi_id(v4l2_lvl, hevc_levels, ARRAY_SIZE(hevc_levels));
+		pl->level |= FIELD_PREP(HFI_HEVC_TIER_MASK,
+					v4l2_tier == V4L2_MPEG_VIDEO_HEVC_TIER_HIGH ?
+					HFI_HEVC_TIER_HIGH0 : HFI_HEVC_TIER_MAIN);
 		break;
 	default:
 		break;
@@ -1104,12 +1108,12 @@ int venus_helper_get_profile_level(struct venus_inst *inst, u32 *profile, u32 *l
 }
 EXPORT_SYMBOL_GPL(venus_helper_get_profile_level);
 
-int venus_helper_set_profile_level(struct venus_inst *inst, u32 profile, u32 level)
+int venus_helper_set_profile_level(struct venus_inst *inst, u32 profile, u32 level, u32 tier)
 {
 	const u32 ptype = HFI_PROPERTY_PARAM_PROFILE_LEVEL_CURRENT;
 	struct hfi_profile_level pl;
 
-	hfi_id_profile_level(inst->hfi_codec, profile, level, &pl);
+	hfi_id_profile_level(inst->hfi_codec, profile, level, tier, &pl);
 
 	return hfi_session_set_property(inst, ptype, &pl);
 }

@@ -4881,6 +4881,7 @@ void ath10k_halt(struct ath10k *ar)
 
 	ar->monitor_started = false;
 	ar->tx_paused = 0;
+	ar->wow.sched_scan_arvif = NULL;
 
 	ath10k_scan_finish(ar);
 	ath10k_peer_cleanup_all(ar);
@@ -9743,6 +9744,8 @@ static const struct ieee80211_ops ath10k_ops = {
 	.suspend			= ath10k_wow_op_suspend,
 	.resume				= ath10k_wow_op_resume,
 	.set_wakeup			= ath10k_wow_op_set_wakeup,
+	.sched_scan_start		= ath10k_wow_op_sched_scan_start,
+	.sched_scan_stop		= ath10k_wow_op_sched_scan_stop,
 #endif
 #ifdef CONFIG_MAC80211_DEBUGFS
 	.sta_add_debugfs		= ath10k_sta_add_debugfs,
@@ -10340,6 +10343,14 @@ int ath10k_mac_register(struct ath10k *ar)
 		ar->hw->wiphy->max_sched_scan_plan_iterations =
 			WMI_PNO_MAX_SCHED_SCAN_PLAN_ITRNS;
 		ar->hw->wiphy->features |= NL80211_FEATURE_ND_RANDOM_MAC_ADDR;
+
+		/* scheduled scans are part of the WoWLAN code */
+		if (IS_ENABLED(CONFIG_PM)) {
+			ar->hw->wiphy->max_sched_scan_reqs = 1;
+			ar->hw->wiphy->features |=
+				NL80211_FEATURE_SCHED_SCAN_RANDOM_MAC_ADDR;
+			ieee80211_hw_set(ar->hw, SCHED_SCAN_IN_WOWLAN);
+		}
 	}
 
 	ar->hw->vif_data_size = sizeof(struct ath10k_vif);

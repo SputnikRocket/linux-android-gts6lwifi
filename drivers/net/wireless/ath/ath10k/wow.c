@@ -319,6 +319,8 @@ static int ath10k_vif_wow_set_wakeups(struct ath10k_vif *arvif,
 			}
 
 			kfree(pno);
+		} else if (ar->wow.sched_scan_arvif == arvif) {
+			__set_bit(WOW_NLO_DETECTED_EVENT, &wow_mask);
 		}
 		break;
 	default:
@@ -775,6 +777,81 @@ exit:
 		cancel_work_sync(&ar->restart_work);
 	}
 
+	return ret;
+}
+
+/*
+ * The firmware runs scheduled scans by itself, as it does net detect. It goes
+ * on when the host sleeps, see ath10k_vif_wow_set_wakeups().
+ */
+int ath10k_wow_op_sched_scan_start(struct ieee80211_hw *hw,
+				   struct ieee80211_vif *vif,
+				   struct cfg80211_sched_scan_request *req,
+				   struct ieee80211_scan_ies *ies)
+{
+	struct ath10k_vif *arvif = (void *)vif->drv_priv;
+	struct ath10k *ar = hw->priv;
+	struct wmi_pno_scan_req *pno;
+	int ret;
+
+	if (arvif->vdev_type != WMI_VDEV_TYPE_STA)
+		return -EOPNOTSUPP;
+
+	pno = kzalloc_obj(*pno);
+	if (!pno)
+		return -ENOMEM;
+
+	mutex_lock(&ar->conf_mutex);
+
+	ret = ath10k_wmi_pno_check(ar, arvif->vdev_id, req, pno);
+	if (ret)
+		goto exit;
+
+	ar->wow.nlo_matched = false;
+
+	ret = ath10k_wmi_wow_config_pno(ar, arvif->vdev_id, pno);
+	if (ret) {
+		ath10k_warn(ar, "failed to start scheduled scan on vdev %i: %d\n",
+			    arvif->vdev_id, ret);
+		goto exit;
+	}
+
+	ar->wow.sched_scan_arvif = arvif;
+
+exit:
+	mutex_unlock(&ar->conf_mutex);
+	kfree(pno);
+	return ret;
+}
+
+int ath10k_wow_op_sched_scan_stop(struct ieee80211_hw *hw,
+				  struct ieee80211_vif *vif)
+{
+	struct ath10k_vif *arvif = (void *)vif->drv_priv;
+	struct wmi_pno_scan_req *pno;
+	struct ath10k *ar = hw->priv;
+	int ret = 0;
+
+	pno = kzalloc_obj(*pno);
+	if (!pno)
+		return -ENOMEM;
+
+	mutex_lock(&ar->conf_mutex);
+
+	/* a restart of the device has stopped it already */
+	if (ar->wow.sched_scan_arvif != arvif)
+		goto exit;
+
+	ar->wow.sched_scan_arvif = NULL;
+
+	ret = ath10k_wmi_wow_config_pno(ar, arvif->vdev_id, pno);
+	if (ret)
+		ath10k_warn(ar, "failed to stop scheduled scan on vdev %i: %d\n",
+			    arvif->vdev_id, ret);
+
+exit:
+	mutex_unlock(&ar->conf_mutex);
+	kfree(pno);
 	return ret;
 }
 

@@ -167,6 +167,10 @@ static u16 ath10k_wmi_tlv_len(const void *ptr)
 	return __le16_to_cpu((((const struct wmi_tlv *)ptr) - 1)->len);
 }
 
+/* How long Qualcomm's own driver keeps the system awake */
+#define WMI_TLV_NLO_MATCH_WAKE_MS	5000
+#define WMI_TLV_NLO_COMPLETE_WAKE_MS	2000
+
 /**************/
 /* TLV events */
 /**************/
@@ -548,6 +552,30 @@ static void ath10k_wmi_tlv_event_rfkill_state_change(struct ath10k *ar,
 	wiphy_rfkill_set_hw_state(ar->hw->wiphy, !radio);
 }
 
+static void ath10k_wmi_tlv_event_nlo_match(struct ath10k *ar)
+{
+	ath10k_dbg(ar, ATH10K_DBG_WMI, "wmi tlv nlo match\n");
+
+	/* The scan goes on, and there may be a better network */
+	ar->wow.nlo_matched = true;
+	pm_wakeup_event(ar->dev, WMI_TLV_NLO_MATCH_WAKE_MS);
+}
+
+static void ath10k_wmi_tlv_event_nlo_scan_complete(struct ath10k *ar)
+{
+	ath10k_dbg(ar, ATH10K_DBG_WMI, "wmi tlv nlo scan complete, matched %d\n",
+		   ar->wow.nlo_matched);
+
+	if (!ar->wow.nlo_matched)
+		return;
+
+	ar->wow.nlo_matched = false;
+
+	/* User space needs some time to take the results and connect */
+	pm_wakeup_event(ar->dev, WMI_TLV_NLO_COMPLETE_WAKE_MS);
+	ieee80211_sched_scan_results(ar->hw);
+}
+
 static int ath10k_wmi_tlv_event_temperature(struct ath10k *ar,
 					    struct sk_buff *skb)
 {
@@ -835,6 +863,12 @@ static void ath10k_wmi_tlv_op_rx(struct ath10k *ar, struct sk_buff *skb)
 		break;
 	case WMI_TLV_TDLS_PEER_EVENTID:
 		ath10k_wmi_event_tdls_peer(ar, skb);
+		break;
+	case WMI_TLV_NLO_MATCH_EVENTID:
+		ath10k_wmi_tlv_event_nlo_match(ar);
+		break;
+	case WMI_TLV_NLO_SCAN_COMPLETE_EVENTID:
+		ath10k_wmi_tlv_event_nlo_scan_complete(ar);
 		break;
 	case WMI_TLV_PEER_DELETE_RESP_EVENTID:
 		ath10k_wmi_tlv_event_peer_delete_resp(ar, skb);

@@ -22,8 +22,9 @@ differs from stock, or isn't certain:
 - Samsung's driver makes a click a right one by where the finger is. Here a
   click of the pad is the left button, and Android makes it a right click with
   two fingers.
-- Four keys have codes that Android doesn't map: the one for the on-screen
-  keyboard, DeX (KEY_PROG1), and the touchpad's on and off.
+- The key for the touchpad turns it off and on in the driver, as Android has
+  no use for its codes. It is on again when the cover is attached. The AOSP
+  tree's key layout maps those for DeX (KEY_PROG1) and the on-screen keyboard.
 - The microcontroller's firmware isn't updated, as Samsung's driver can.
 
 See also: the AOSP tree's bringup-notes/keys-and-cover.md, for the other tree's side, where it has one.
@@ -156,3 +157,9 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   with the screen off and suspend again. In Samsung's device tree it
   doesn't, and neither does volume down here: only the power key and the
   cover's hall sensor do.
+
+- 2026-12-28 `d55799eaa` **Input: samsung-ef-dt860 - Turn the touchpad off with its key**
+  The cover has a key that turns the touchpad off and on again, which its
+  MCU reports as one key or the other, but leaves to the tablet. Nothing in
+  Android acts on these keys, so do it here: with the touchpad off, don't
+  report its fingers and its button.

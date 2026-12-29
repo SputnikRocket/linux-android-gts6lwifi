@@ -299,3 +299,8 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   "radio statistics timed out, not asking again" in the log of build 179: it
   waited for a second event that never comes. To be tested: the message is
   gone, and `iw dev wlan0 survey dump` ends with a record without a frequency.
+
+- 2026-12-29 `094dca37a` **wifi: ath10k: accept a longer head of the firmware's FTM events**
+  Build 179 dropped the firmware's answer, so Wi-Fi RTT was missing. To be
+  tested: if "invalid ftm event" is still in the log, the bytes behind it show
+  the format.

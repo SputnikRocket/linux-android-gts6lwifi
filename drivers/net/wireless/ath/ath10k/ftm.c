@@ -341,15 +341,19 @@ void ath10k_ftm_event(struct ath10k *ar, const void *data, u32 len)
 {
 	const struct ath10k_ftm_resp_head *head = data;
 	struct sk_buff *skb;
-	u32 msg;
+	u32 head_len, msg;
 
+	/* The head may have more fields than the known ones */
 	if (len < sizeof(*head) ||
 	    le16_to_cpu(head->tlv.tag) != ATH10K_FTM_TAG_RESP_HEAD ||
-	    le16_to_cpu(head->tlv.len) != sizeof(*head)) {
-		ath10k_warn(ar, "invalid ftm event, len %u\n", len);
+	    le16_to_cpu(head->tlv.len) < sizeof(*head) ||
+	    le16_to_cpu(head->tlv.len) > len) {
+		ath10k_warn(ar, "invalid ftm event, len %u: %*ph\n", len,
+			    min_t(int, len, 64), data);
 		return;
 	}
 
+	head_len = le16_to_cpu(head->tlv.len);
 	msg = le32_to_cpu(head->msg);
 	ath10k_dbg(ar, ATH10K_DBG_WMI, "ftm event %u info 0x%x frag 0x%x len %u\n",
 		   msg, le32_to_cpu(head->info), le32_to_cpu(head->frag), len);
@@ -361,7 +365,7 @@ void ath10k_ftm_event(struct ath10k *ar, const void *data, u32 len)
 		 */
 		if (!test_bit(ATH10K_FLAG_CORE_REGISTERED, &ar->dev_flags) &&
 		    !ar->ftm.capa.ftm.supported)
-			ath10k_ftm_set_capability(ar, data + sizeof(*head),
+			ath10k_ftm_set_capability(ar, data + head_len,
 						  data + len);
 		complete(&ar->ftm.done);
 		break;
@@ -374,7 +378,8 @@ void ath10k_ftm_event(struct ath10k *ar, const void *data, u32 len)
 		if (!skb)
 			break;
 
-		skb_put_data(skb, data, len);
+		skb_put_data(skb, head, sizeof(*head));
+		skb_put_data(skb, data + head_len, len - head_len);
 		skb_queue_tail(&ar->ftm.events, skb);
 		wiphy_work_queue(ar->hw->wiphy, &ar->ftm.event_work);
 		break;

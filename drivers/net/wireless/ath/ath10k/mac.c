@@ -8400,7 +8400,7 @@ static int ath10k_get_survey(struct ieee80211_hw *hw, int idx,
 {
 	struct ath10k *ar = hw->priv;
 	struct ieee80211_supported_band *sband;
-	struct survey_info *ar_survey = &ar->survey[idx];
+	int survey_idx = idx;
 	u32 noise_filled;
 	int ret = 0;
 	s8 noise;
@@ -8437,7 +8437,7 @@ static int ath10k_get_survey(struct ieee80211_hw *hw, int idx,
 	ath10k_mac_update_bss_chan_survey(ar, &sband->channels[idx]);
 
 	spin_lock_bh(&ar->data_lock);
-	memcpy(survey, ar_survey, sizeof(*survey));
+	*survey = ar->survey[survey_idx];
 
 	/* The times of the last scan say little about the channel in use */
 	if (ar->radio_stats.channel.filled &&

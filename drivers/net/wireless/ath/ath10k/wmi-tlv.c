@@ -633,41 +633,30 @@ static int ath10k_wmi_tlv_radio_stats_iter(struct ath10k *ar, u16 tag, u16 len,
 static int ath10k_wmi_tlv_radio_stats_parse(struct ath10k *ar, u16 tag, u16 len,
 					    const void *ptr, void *data)
 {
-	const struct wmi_tlv_radio_link_stats_ev *ev = ptr;
-	bool *more = data;
-
-	switch (tag) {
-	case WMI_TLV_TAG_STRUCT_RADIO_LINK_STATS_EVENT:
-		if (len < sizeof(*ev))
-			return -EPROTO;
-
-		*more = __le32_to_cpu(ev->more_radio_events);
+	if (tag != WMI_TLV_TAG_ARRAY_STRUCT)
 		return 0;
-	case WMI_TLV_TAG_ARRAY_STRUCT:
-		return ath10k_wmi_tlv_iter(ar, ptr, len,
-					   ath10k_wmi_tlv_radio_stats_iter,
-					   NULL);
-	default:
-		return 0;
-	}
+
+	return ath10k_wmi_tlv_iter(ar, ptr, len,
+				   ath10k_wmi_tlv_radio_stats_iter, NULL);
 }
 
 static void ath10k_wmi_tlv_event_radio_stats(struct ath10k *ar,
 					     struct sk_buff *skb)
 {
-	bool more = false;
 	int ret;
 
 	spin_lock_bh(&ar->data_lock);
 	ret = ath10k_wmi_tlv_iter(ar, skb->data, skb->len,
-				  ath10k_wmi_tlv_radio_stats_parse, &more);
+				  ath10k_wmi_tlv_radio_stats_parse, NULL);
 	spin_unlock_bh(&ar->data_lock);
 
 	if (ret)
 		ath10k_warn(ar, "failed to parse radio statistics: %d\n", ret);
 
-	if (ret || !more)
-		complete(&ar->radio_stats.done);
+	/* The only radio's. More to come, if the event says so, is only the
+	 * time at each transmit power, in an event of its own.
+	 */
+	complete(&ar->radio_stats.done);
 }
 
 static void ath10k_wmi_tlv_event_oem_response(struct ath10k *ar,

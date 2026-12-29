@@ -1278,8 +1278,8 @@ pkt_session_set_property_4xx(struct hfi_session_set_property_pkt *pkt,
 		if (min_qp > 0xff || max_qp > 0xff)
 			return -ERANGE;
 
-		range->min_qp.layer_id = 0xFF;
-		range->max_qp.layer_id = 0xFF;
+		range->min_qp.layer_id = HFI_LAYER_ID_ALL;
+		range->max_qp.layer_id = HFI_LAYER_ID_ALL;
 		range->min_qp.qp_packed = (min_qp & 0xFF) | ((min_qp & 0xFF) << 8) |
 			((min_qp & 0xFF) << 16);
 		range->max_qp.qp_packed = (max_qp & 0xFF) | ((max_qp & 0xFF) << 8) |

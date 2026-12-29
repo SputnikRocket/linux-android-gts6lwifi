@@ -579,6 +579,8 @@ struct hfi_buffer_info {
 	u32 extradata_addr;
 };
 
+#define HFI_LAYER_ID_ALL	0xff
+
 struct hfi_bitrate {
 	u32 bitrate;
 	u32 layer_id;

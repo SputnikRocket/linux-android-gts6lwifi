@@ -547,3 +547,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-28 `e7f22c105` **phy: qcom: qmp-combo: Try other AUX settings on SM8150**
   Samsung's three for this tablet, after the default, when a display doesn't
   answer over AUX.
+
+- 2026-12-29 `4fa48721e` **usb: typec: s2mm005: Only believe an SBU short after the chip's check**
+  Build 179 warned of a bad cable on each recorded start, which limits charging
+  to 5 V.

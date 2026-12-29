@@ -15,7 +15,6 @@
 #include <media/v4l2-fwnode.h>
 
 #define S5K3M5_LINK_FREQ_691P2MHZ	(691200ULL * HZ_PER_KHZ)
-#define S5K3M5_LINK_FREQ_393P6MHZ	(393600ULL * HZ_PER_KHZ)
 #define S5K3M5_PIXEL_RATE		(483200ULL * HZ_PER_KHZ)
 #define S5K3M5_MCLK_FREQ_19P2MHZ	(19200 * HZ_PER_KHZ)
 #define S5K3M5_DATA_LANES		4
@@ -66,7 +65,6 @@
 
 static const s64 s5k3m5_link_freq_menu[] = {
 	S5K3M5_LINK_FREQ_691P2MHZ,
-	S5K3M5_LINK_FREQ_393P6MHZ,
 };
 
 /* List of supported formats to cover horizontal and vertical flip controls */
@@ -86,7 +84,6 @@ struct s5k3m5_mode {
 	u32 hts;			/* Horizontal timing size */
 	u32 vts;			/* Default vertical timing size */
 	u32 exposure;			/* Default exposure value */
-	u32 link_freq_index;		/* Index in s5k3m5_link_freq_menu */
 	struct v4l2_rect crop;		/* Analogue crop in the pixel array */
 
 	const struct s5k3m5_reg_list reg_list;	/* Sensor register setting */
@@ -525,62 +522,74 @@ static const struct cci_reg_sequence burst_array_setting[] = {
 };
 
 static const struct cci_reg_sequence init_array_setting[] = {
+	/* For the firmware patch */
 	{ CCI_REG16(0x602a), 0x41d0 },
 	{ CCI_REG16(0x6f12), 0x0100 },
-	{ CCI_REG16(0x602a), 0x1662 },
-	{ CCI_REG16(0x6f12), 0x1e00 },
-	{ CCI_REG16(0x602a), 0x1c9a },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x602a), 0x0ff2 },
-	{ CCI_REG16(0x6f12), 0x0020 },
-	{ CCI_REG16(0x602a), 0x0ef6 },
-	{ CCI_REG16(0x6f12), 0x0100 },
-	{ CCI_REG16(0x602a), 0x23b2 },
-	{ CCI_REG16(0x6f12), 0x0001 },
-	{ CCI_REG16(0x602a), 0x0fe4 },
-	{ CCI_REG16(0x6f12), 0x0107 },
-	{ CCI_REG16(0x6f12), 0x07d0 },
-	{ CCI_REG16(0x602a), 0x12f8 },
-	{ CCI_REG16(0x6f12), 0x3d09 },
-	{ CCI_REG16(0x602a), 0x0e18 },
-	{ CCI_REG16(0x6f12), 0x0040 },
-	{ CCI_REG16(0x602a), 0x1066 },
-	{ CCI_REG16(0x6f12), 0x000c },
-	{ CCI_REG16(0x602a), 0x13de },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x602a), 0x12f2 },
-	{ CCI_REG16(0x6f12), 0x0f0f },
-	{ CCI_REG16(0x602a), 0x13dc },
-	{ CCI_REG16(0x6f12), 0x806f },
-	{ CCI_REG16(0xf46e), 0x00c3 },
-	{ CCI_REG16(0xf46c), 0xbfa0 },
+
+	/* Open the variables of the firmware, in page 0x2000, for writing */
+	{ CCI_REG16(0xfcfc), 0x4000 },
+	{ CCI_REG16(0x6000), 0x0005 },
+	{ CCI_REG16(0xfcfc), 0x2000 },
+	{ CCI_REG16(0x1662), 0x1e00 },
+	{ CCI_REG16(0x1c9a), 0x0000 },
+	{ CCI_REG16(0x1c9c), 0x0000 },
+	{ CCI_REG16(0x1c9e), 0x0000 },
+	{ CCI_REG16(0x1ca0), 0x0000 },
+	{ CCI_REG16(0x1ca2), 0x0000 },
+	{ CCI_REG16(0x1ca4), 0x0000 },
+	{ CCI_REG16(0x1ca6), 0x0000 },
+	{ CCI_REG16(0x1ca8), 0x0000 },
+	{ CCI_REG16(0x1caa), 0x0000 },
+	{ CCI_REG16(0x1cac), 0x0000 },
+	{ CCI_REG16(0x1cae), 0x0000 },
+	{ CCI_REG16(0x1cb0), 0x0000 },
+	{ CCI_REG16(0x1cb2), 0x0000 },
+	{ CCI_REG16(0x1cb4), 0x0000 },
+	{ CCI_REG16(0x1cb6), 0x0000 },
+	{ CCI_REG16(0x1cb8), 0x0000 },
+	{ CCI_REG16(0x0ff2), 0x0020 },
+	{ CCI_REG16(0x0ef6), 0x0100 },
+	{ CCI_REG16(0x23b2), 0x0001 },
+	{ CCI_REG16(0x23b0), 0x0100 },
+	{ CCI_REG16(0x1a40), 0x0100 },
+	{ CCI_REG16(0x0fe4), 0x0100 },
+	{ CCI_REG16(0x0fe6), 0x07d0 },
+	{ CCI_REG16(0x1ff6), 0x0100 },
+	{ CCI_REG16(0x12f6), 0x7008 },
+	{ CCI_REG16(0x12f8), 0x3d09 },
+	{ CCI_REG16(0x0e18), 0x0040 },
+	{ CCI_REG16(0x1066), 0x000c },
+	{ CCI_REG16(0x12f2), 0x0f0f },
+	{ CCI_REG16(0x13dc), 0x806f },
+	{ CCI_REG16(0x13de), 0x0000 },
+
+	{ CCI_REG16(0xfcfc), 0x4000 },
 	{ CCI_REG16(0xf44a), 0x0007 },
 	{ CCI_REG16(0xf456), 0x000a },
-	{ CCI_REG16(0x6028), 0x2000 },
-	{ CCI_REG16(0x602a), 0x12f6 },
-	{ CCI_REG16(0x6f12), 0x7008 },
+	{ CCI_REG16(0xf46c), 0xbfa0 },
+	{ CCI_REG16(0xf46e), 0x00c3 },
 	{ CCI_REG16(0x0bc6), 0x0000 },
+	{ CCI_REG16(0x0b06), 0x0101 },
 	{ CCI_REG16(0x0b36), 0x0001 },
+
+	{ CCI_REG16(0xfcfc), 0x2000 },
+	{ CCI_REG16(0x2bc2), 0x0020 },
+	{ CCI_REG16(0x2bc4), 0x0020 },
+	{ CCI_REG16(0x0e52), 0x0001 },
+	{ CCI_REG16(0x0e54), 0x0123 },
+	{ CCI_REG16(0xfcfc), 0x4000 },
 };
 
 static const struct cci_reg_sequence s5k3m5_4208x3120_30fps_mode[] = {
-	{ CCI_REG16(0x6214), 0x7971 },
-	{ CCI_REG16(0x6218), 0x7150 },
+	/* The MIPI output, set by variables of the firmware */
+	{ CCI_REG16(0xfcfc), 0x4000 },
+	{ CCI_REG16(0x6000), 0x0005 },
+	{ CCI_REG16(0xfcfc), 0x2000 },
+	{ CCI_REG16(0x0e4c), 0x0101 },
+	{ CCI_REG16(0x0e4a), 0x00a6 },
+	{ CCI_REG16(0xfcfc), 0x4000 },
+	{ CCI_REG16(0x6000), 0x0085 },
+
 	{ S5K3M5_REG_X_ADDR_START,  0x0000 },
 	{ S5K3M5_REG_Y_ADDR_START,  0x0008 },
 	{ S5K3M5_REG_X_ADDR_END,    0x1077 },
@@ -602,45 +611,39 @@ static const struct cci_reg_sequence s5k3m5_4208x3120_30fps_mode[] = {
 
 	/* Clock settings, for an MCLK of 19.2 MHz */
 	{ CCI_REG16(0x0136), 0x1333 },
-	{ CCI_REG16(0x013e), 0x0000 },
-	{ CCI_REG16(0x0300), 0x0008 },
-	{ CCI_REG16(0x0302), 0x0001 },
 	{ CCI_REG16(0x0304), 0x0006 },
 	{ CCI_REG16(0x0306), 0x012e },
-	{ CCI_REG16(0x0308), 0x0008 },
-	{ CCI_REG16(0x030a), 0x0001 },
 	{ CCI_REG16(0x030c), 0x0000 },
 	{ CCI_REG16(0x030e), 0x0002 },
 	{ CCI_REG16(0x0310), 0x0048 },
 	{ CCI_REG16(0x0312), 0x0000 },
 
-	{ CCI_REG16(0x0b06), 0x0101 },
-	{ CCI_REG16(0x6028), 0x2000 },
-	{ CCI_REG16(0x602a), 0x1ff6 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x021e), 0x0000 },
+	{ CCI_REG16(0x0114), 0x0301 },
 	{ CCI_REG16(0x0202), 0x0100 },
 	{ CCI_REG16(0x0204), 0x0020 },
-	{ CCI_REG16(0x0d00), 0x0100 },
-	{ CCI_REG16(0x0d02), 0x0001 },
-	{ CCI_REG16(0x0114), 0x0301 },
-	{ CCI_REG16(0x0d06), 0x0208 },
-	{ CCI_REG16(0x0d08), 0x0300 },
-	{ CCI_REG16(0x6028), 0x2000 },
-	{ CCI_REG16(0x602a), 0x0f10 },
-	{ CCI_REG16(0x6f12), 0x0003 },
-	{ CCI_REG16(0x602a), 0x0f12 },
-	{ CCI_REG16(0x6f12), 0x0200 },
-	{ CCI_REG16(0x602a), 0x2bc0 },
-	{ CCI_REG16(0x6f12), 0x0001 },
-	{ CCI_REG16(0x0b30), 0x0000 },
-	{ CCI_REG16(0x0b32), 0x0000 },
-	{ CCI_REG16(0x0b34), 0x0001 },
+	{ CCI_REG16(0x020e), 0x0100 },
+	{ CCI_REG16(0x021e), 0x0000 },
+	{ CCI_REG16(0x0226), 0x0100 },
+	{ CCI_REG16(0x0230), 0x0100 },
+	{ CCI_REG16(0x0d00), 0x0101 },
+	{ CCI_REG16(0x0d02), 0x0101 },
+	{ CCI_REG16(0x0d06), 0x0000 },
+	{ CCI_REG16(0x0d08), 0x0000 },
 };
 
 static const struct cci_reg_sequence s5k3m5_2104x1184_60fps_mode[] = {
-	{ CCI_REG16(0x6214), 0x7971 },
-	{ CCI_REG16(0x6218), 0x7150 },
+	/*
+	 * The MIPI output, as above. 0x0e4a goes by the binning: 0xa6 for none,
+	 * 0x41 for 4x4. This is a value between them.
+	 */
+	{ CCI_REG16(0xfcfc), 0x4000 },
+	{ CCI_REG16(0x6000), 0x0005 },
+	{ CCI_REG16(0xfcfc), 0x2000 },
+	{ CCI_REG16(0x0e4c), 0x0101 },
+	{ CCI_REG16(0x0e4a), 0x0063 },
+	{ CCI_REG16(0xfcfc), 0x4000 },
+	{ CCI_REG16(0x6000), 0x0085 },
+
 	{ S5K3M5_REG_X_ADDR_START,  0x0000 },
 	{ S5K3M5_REG_Y_ADDR_START,  0x0180 },
 	{ S5K3M5_REG_X_ADDR_END,    0x1077 },
@@ -662,40 +665,24 @@ static const struct cci_reg_sequence s5k3m5_2104x1184_60fps_mode[] = {
 
 	/* Clock settings, for an MCLK of 19.2 MHz */
 	{ CCI_REG16(0x0136), 0x1333 },
-	{ CCI_REG16(0x013e), 0x0000 },
-	{ CCI_REG16(0x0300), 0x0008 },
-	{ CCI_REG16(0x0302), 0x0001 },
 	{ CCI_REG16(0x0304), 0x0006 },
 	{ CCI_REG16(0x0306), 0x012e },
-	{ CCI_REG16(0x0308), 0x0008 },
-	{ CCI_REG16(0x030a), 0x0001 },
 	{ CCI_REG16(0x030c), 0x0000 },
 	{ CCI_REG16(0x030e), 0x0002 },
-	{ CCI_REG16(0x0310), 0x0052 },
-	{ CCI_REG16(0x0312), 0x0001 },
+	{ CCI_REG16(0x0310), 0x0048 },
+	{ CCI_REG16(0x0312), 0x0000 },
 
-	{ CCI_REG16(0x0b06), 0x0101 },
-	{ CCI_REG16(0x6028), 0x2000 },
-	{ CCI_REG16(0x602a), 0x1ff6 },
-	{ CCI_REG16(0x6f12), 0x0000 },
-	{ CCI_REG16(0x021e), 0x0000 },
+	{ CCI_REG16(0x0114), 0x0300 },
 	{ CCI_REG16(0x0202), 0x0100 },
 	{ CCI_REG16(0x0204), 0x0020 },
+	{ CCI_REG16(0x020e), 0x0100 },
+	{ CCI_REG16(0x021e), 0x0000 },
+	{ CCI_REG16(0x0226), 0x0100 },
+	{ CCI_REG16(0x0230), 0x0100 },
 	{ CCI_REG16(0x0d00), 0x0101 },
-	{ CCI_REG16(0x0d02), 0x0101 },
-	{ CCI_REG16(0x0114), 0x0301 },
-	{ CCI_REG16(0x0d06), 0x0208 },
-	{ CCI_REG16(0x0d08), 0x0300 },
-	{ CCI_REG16(0x6028), 0x2000 },
-	{ CCI_REG16(0x602a), 0x0f10 },
-	{ CCI_REG16(0x6f12), 0x0003 },
-	{ CCI_REG16(0x602a), 0x0f12 },
-	{ CCI_REG16(0x6f12), 0x0200 },
-	{ CCI_REG16(0x602a), 0x2bc0 },
-	{ CCI_REG16(0x6f12), 0x0001 },
-	{ CCI_REG16(0x0b30), 0x0000 },
-	{ CCI_REG16(0x0b32), 0x0000 },
-	{ CCI_REG16(0x0b34), 0x0001 },
+	{ CCI_REG16(0x0d02), 0x0001 },
+	{ CCI_REG16(0x0d06), 0x0000 },
+	{ CCI_REG16(0x0d08), 0x0000 },
 };
 
 static const struct s5k3m5_mode s5k3m5_supported_modes[] = {
@@ -705,7 +692,6 @@ static const struct s5k3m5_mode s5k3m5_supported_modes[] = {
 		.hts = 4848,
 		.vts = 3322,
 		.exposure = 256,
-		.link_freq_index = 0,
 		.crop = {
 			.left = 0,
 			.top = 0,
@@ -723,7 +709,6 @@ static const struct s5k3m5_mode s5k3m5_supported_modes[] = {
 		.hts = 4928,
 		.vts = 1634,
 		.exposure = 256,
-		.link_freq_index = 1,
 		/* Rows 384 to 2751, binned 2x2: 376 rows below the full mode's */
 		.crop = {
 			.left = 0,
@@ -811,8 +796,7 @@ static int s5k3m5_init_controls(struct s5k3m5 *s5k3m5)
 	s5k3m5->link_freq = v4l2_ctrl_new_int_menu(ctrl_hdlr, &s5k3m5_ctrl_ops,
 					V4L2_CID_LINK_FREQ,
 					ARRAY_SIZE(s5k3m5_link_freq_menu) - 1,
-					mode->link_freq_index,
-					s5k3m5_link_freq_menu);
+					0, s5k3m5_link_freq_menu);
 	if (s5k3m5->link_freq)
 		s5k3m5->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
@@ -999,8 +983,6 @@ static int s5k3m5_set_pad_format(struct v4l2_subdev *sd,
 	/* Format code could be updated with respect to flip controls */
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY || s5k3m5->mode == mode)
 		goto set_format;
-
-	__v4l2_ctrl_s_ctrl(s5k3m5->link_freq, mode->link_freq_index);
 
 	/* Update limits and set FPS and exposure to default values */
 	hblank = mode->hts - mode->width;
@@ -1193,14 +1175,6 @@ static int s5k3m5_check_hwcfg(struct s5k3m5 *s5k3m5)
 				       s5k3m5_link_freq_menu,
 				       ARRAY_SIZE(s5k3m5_link_freq_menu),
 				       &freq_bitmap);
-	if (ret)
-		goto endpoint_free;
-
-	/* Each mode has a link frequency of its own */
-	if (freq_bitmap != GENMASK(ARRAY_SIZE(s5k3m5_link_freq_menu) - 1, 0)) {
-		dev_err(s5k3m5->dev, "Not all link frequencies are supported\n");
-		ret = -EINVAL;
-	}
 
 endpoint_free:
 	v4l2_fwnode_endpoint_free(&bus_cfg);

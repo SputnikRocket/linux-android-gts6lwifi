@@ -155,3 +155,13 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-27 `0ac1fb3e8` **media: i2c: s5k3m5: Give the binned mode a lower link rate again**
   787.2 Mbit/s per lane, against the full mode's 1382.4.
+
+- 2026-12-29 `ac9ee4640` **Revert "media: i2c: s5k3m5: Give the binned mode a lower link rate again"**
+
+- 2026-12-29 `f358a1d4c` **Revert "arm64: dts: qcom: sm8150-samsung-gts6lwifi: Add the rear camera's second link rate"**
+
+- 2026-12-29 `908ea5aa9` **media: i2c: s5k3m5: Use the vendor's settings of the sensor**
+  On build 167 the rear camera's packets arrive at the right rate, but the
+  header of every one is damaged. The receiver is set up as stock's; the
+  settings of the sensor's MIPI output were not. Builds; not run on the tablet
+  yet. The binned mode has one value of our own (0x0e4a): stock has no such mode.

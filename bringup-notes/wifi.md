@@ -294,3 +294,8 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-29 `422153284` **wifi: ath10k: don't index the survey past the channels**
   The kernel crashed about 45 s after each start of build 179 with Wi-Fi on,
   at wpa_supplicant's first survey, since `77a92234b`.
+
+- 2026-12-29 `487de73c0` **wifi: ath10k: take the radio's statistics as whole after their event**
+  "radio statistics timed out, not asking again" in the log of build 179: it
+  waited for a second event that never comes. To be tested: the message is
+  gone, and `iw dev wlan0 survey dump` ends with a record without a frequency.

@@ -290,3 +290,7 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   connections between the devices aren't there yet. Needs `WMI_SERVICE_NAN`.
   To be tested; `debug_mask` 0x2 (WMI) logs each message ("nan request", "nan
   event").
+
+- 2026-12-29 `422153284` **wifi: ath10k: don't index the survey past the channels**
+  The kernel crashed about 45 s after each start of build 179 with Wi-Fi on,
+  at wpa_supplicant's first survey, since `77a92234b`.

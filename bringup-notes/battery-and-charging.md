@@ -430,3 +430,9 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   The interrupt is on GPIO 41, set up as in Samsung's device tree. The dock on
   the pogo pins is the charger's second input, and so another supply for the
   battery.
+
+- 2026-12-29 `a46364c9d` **power: supply: sm5705_charger: Don't hold back the dock's consumers**
+  On build 179 the fuel gauge came only 44 s after the start, too late for
+  Android's health and thermal HALs: it waited for the dock's device to bind
+  to a driver, which it never does. Reproduced and fixed in a small kernel on
+  a PC with stand-ins for both drivers; not run on the tablet yet.

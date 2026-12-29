@@ -1340,17 +1340,18 @@ static void s2mm005_update_moisture(struct s2mm005 *s, u32 lp_state)
 
 /*
  * Whether the cable takes more than 5 V. Unknown until the chip has checked
- * it for shorts, and for one that lacks its Rp, as stock has it.
+ * it for shorts, and for one that lacks its Rp, as stock has it. What the chip
+ * says of SBU means nothing before that check.
  */
 static void s2mm005_update_health(struct s2mm005 *s, u32 lp_state)
 {
+	bool checked = lp_state & S2MM005_LP_SBU_CHECKED;
 	int health;
 
-	if (s->wet || s->func_state & (S2MM005_FUNC_VBUS_CC_SHORT |
-				       S2MM005_FUNC_VBUS_SBU_SHORT))
+	if (s->wet || s->func_state & S2MM005_FUNC_VBUS_CC_SHORT ||
+	    (checked && s->func_state & S2MM005_FUNC_VBUS_SBU_SHORT))
 		health = POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
-	else if (lp_state & S2MM005_LP_SBU_CHECKED &&
-		 FIELD_GET(S2MM005_FUNC_RP_LEVEL, s->func_state))
+	else if (checked && FIELD_GET(S2MM005_FUNC_RP_LEVEL, s->func_state))
 		health = POWER_SUPPLY_HEALTH_GOOD;
 	else
 		health = POWER_SUPPLY_HEALTH_UNKNOWN;
@@ -1359,9 +1360,9 @@ static void s2mm005_update_health(struct s2mm005 *s, u32 lp_state)
 		return;
 
 	if (health == POWER_SUPPLY_HEALTH_UNSPEC_FAILURE && !s->wet)
-		dev_warn(s->dev, "the cable shorts VBUS to %s\n",
+		dev_warn(s->dev, "the cable shorts VBUS to %s (function state %#010x, low power state %#010x)\n",
 			 s->func_state & S2MM005_FUNC_VBUS_CC_SHORT ?
-			 "CC" : "SBU");
+			 "CC" : "SBU", s->func_state, lp_state);
 	WRITE_ONCE(s->health, health);
 	power_supply_changed(s->psy);
 }

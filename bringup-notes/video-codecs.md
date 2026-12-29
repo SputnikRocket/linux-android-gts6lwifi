@@ -26,9 +26,12 @@ quality for still pictures, and hands out each picture sooner at a constant
 bitrate (to be tested; Android's part needs the AOSP tree's patches).
 A client that asks for the decoder's compressed format (UBWC) gets the pictures
 it predicts from, without a second copy (to be tested).
-A recording with the Camera app hangs the encoder with its first frame; the
-cause isn't known yet. No video played or recorded afterwards until a restart
-of the tablet. The driver now restarts the firmware when it doesn't answer or
+A recording with the Camera app hung the encoder with its first frame, because
+of its variable bitrate: the same settings at a constant one encode. The driver
+now sets up the encoder as Qualcomm's does there too, with the bitrate savings
+that one always has on (to be tested; the firmware doesn't say what it hangs
+on). No video played or recorded after a hang until a restart of the tablet.
+The driver now restarts the firmware when it doesn't answer or
 keeps busy, as Qualcomm's does (to be tested).
 Android's V4L2 codecs look for Venus among /dev/video0 to 9, so the camera
 subsystem is a module loaded after Venus.
@@ -263,3 +266,9 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-28 `82531e8ca` **media: venus: vdec: Keep the crop as the client picks another format**
   For compressed pictures, and for 10-bit videos that an app takes with 8 bits.
+
+- 2026-12-29 `f8b8139f4` **media: venus: venc: Turn on bitrate savings on IRIS1**
+  The likely cause of the hang at a variable bitrate: stock never encodes without it.
+
+- 2026-12-29 `e35855cb0` **media: venus: venc: Set IRIS1's bitrate and LTR as Qualcomm's driver does**
+  What was left that differs from stock in how the bitrate is set up.

@@ -534,6 +534,7 @@
 #define HFI_PROPERTY_PARAM_VENC_HIER_B_MAX_NUM_ENH_LAYER	0x200502c
 #define HFI_PROPERTY_PARAM_VENC_HIER_P_HYBRID_MODE		0x200502f
 #define HFI_PROPERTY_PARAM_VENC_HDR10_PQ_SEI			0x2005036
+#define HFI_PROPERTY_PARAM_VENC_BITRATE_SAVINGS			0x2005038
 
 /*
  * HFI_PROPERTY_CONFIG_VENC_COMMON_START
@@ -577,6 +578,8 @@ struct hfi_buffer_info {
 	u32 buffer_addr;
 	u32 extradata_addr;
 };
+
+#define HFI_LAYER_ID_ALL	0xff
 
 struct hfi_bitrate {
 	u32 bitrate;

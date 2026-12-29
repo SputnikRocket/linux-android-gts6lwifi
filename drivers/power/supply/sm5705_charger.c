@@ -1466,6 +1466,13 @@ static int sm5705_chg_register_dock(struct sm5705_chg *chg)
 	if (!cfg.fwnode)
 		return 0;
 
+	/*
+	 * The dock's node gets a device from the power supply, which never
+	 * binds to a driver. Don't have fw_devlink hold the fuel gauge's probe
+	 * back for that.
+	 */
+	fwnode_dev_initialized(cfg.fwnode, true);
+
 	psy = devm_power_supply_register(chg->dev, &sm5705_dock_desc, &cfg);
 	fwnode_handle_put(cfg.fwnode);
 	if (IS_ERR(psy))

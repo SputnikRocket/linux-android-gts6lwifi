@@ -290,3 +290,17 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   connections between the devices aren't there yet. Needs `WMI_SERVICE_NAN`.
   To be tested; `debug_mask` 0x2 (WMI) logs each message ("nan request", "nan
   event").
+
+- 2026-12-29 `422153284` **wifi: ath10k: don't index the survey past the channels**
+  The kernel crashed about 45 s after each start of build 179 with Wi-Fi on,
+  at wpa_supplicant's first survey, since `77a92234b`.
+
+- 2026-12-29 `487de73c0` **wifi: ath10k: take the radio's statistics as whole after their event**
+  "radio statistics timed out, not asking again" in the log of build 179: it
+  waited for a second event that never comes. To be tested: the message is
+  gone, and `iw dev wlan0 survey dump` ends with a record without a frequency.
+
+- 2026-12-29 `094dca37a` **wifi: ath10k: accept a longer head of the firmware's FTM events**
+  Build 179 dropped the firmware's answer, so Wi-Fi RTT was missing. To be
+  tested: if "invalid ftm event" is still in the log, the bytes behind it show
+  the format.

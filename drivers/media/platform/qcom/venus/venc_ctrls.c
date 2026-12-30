@@ -107,8 +107,7 @@ static int venc_op_s_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_MPEG_VIDEO_BITRATE:
 		ctr->bitrate = ctrl->val;
-		ret = dynamic_bitrate_update(inst, ctr->bitrate,
-					     IS_IRIS1(inst->core) ? HFI_LAYER_ID_ALL : 0);
+		ret = dynamic_bitrate_update(inst, ctr->bitrate, 0);
 		if (ret)
 			return ret;
 		break;

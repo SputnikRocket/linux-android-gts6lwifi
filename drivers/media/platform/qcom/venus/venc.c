@@ -686,13 +686,7 @@ static void venc_pm_touch(struct venus_inst *inst)
 }
 
 /* 720p at 30 frames per second, in macroblocks (16x16) */
-#define VENC_IRIS1_CBR_MBS_720P30	(DIV_ROUND_UP(1280, 16) * DIV_ROUND_UP(720, 16) * 30)
-
-static u32 venc_mbs_per_sec(struct venus_inst *inst)
-{
-	return DIV_ROUND_UP(inst->out_width, 16) * DIV_ROUND_UP(inst->out_height, 16) *
-	       inst->fps;
-}
+#define VENC_IRIS1_CBR_MBS_ONE_PIPE	(DIV_ROUND_UP(1280, 16) * DIV_ROUND_UP(720, 16) * 30)
 
 /*
  * The encoder runs on both of IRIS1's pipes, as the decoder does, except
@@ -703,10 +697,13 @@ static u32 venc_mbs_per_sec(struct venus_inst *inst)
 static void venc_decide_work_route(struct venus_inst *inst)
 {
 	struct venc_controls *ctr = &inst->controls.enc;
-	u32 route;
+	u32 mbs, route;
 
 	if (!IS_IRIS1(inst->core))
 		return;
+
+	mbs = DIV_ROUND_UP(inst->out_width, 16) * DIV_ROUND_UP(inst->out_height, 16) *
+	      inst->fps;
 
 	route = inst->core->res->num_vpp_pipes;
 	if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_VP8)
@@ -714,7 +711,7 @@ static void venc_decide_work_route(struct venus_inst *inst)
 	else if (ctr->bitrate_mode != V4L2_MPEG_VIDEO_BITRATE_MODE_CQ &&
 		 (ctr->multi_slice_mode == V4L2_MPEG_VIDEO_MULTI_SLICE_MODE_MAX_BYTES ||
 		  (ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CBR &&
-		   venc_mbs_per_sec(inst) <= VENC_IRIS1_CBR_MBS_720P30)))
+		   mbs <= VENC_IRIS1_CBR_MBS_ONE_PIPE)))
 		route = 1;
 
 	inst->clk_data.work_route = route;
@@ -1011,10 +1008,13 @@ static int venc_set_properties(struct venus_inst *inst)
 
 	if (!ctr->rc_enable)
 		rate_control = HFI_RATE_CONTROL_OFF;
-	else if (ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_VBR)
+	else if (ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_VBR &&
+		 !IS_IRIS1(inst->core))
 		rate_control = ctr->frame_skip_mode ? HFI_RATE_CONTROL_VBR_VFR :
 						      HFI_RATE_CONTROL_VBR_CFR;
-	else if (ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CBR)
+	else if (ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CBR ||
+		 ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_VBR)
+		/* IRIS1's firmware hangs at a variable bitrate, as it is set up here */
 		rate_control = ctr->frame_skip_mode ? HFI_RATE_CONTROL_CBR_VFR :
 						      HFI_RATE_CONTROL_CBR_CFR;
 	else if (ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CQ)
@@ -1024,30 +1024,6 @@ static int venc_set_properties(struct venus_inst *inst)
 	ret = hfi_session_set_property(inst, ptype, &rate_control);
 	if (ret)
 		return ret;
-
-	if (IS_IRIS1(inst->core)) {
-		/* Qualcomm's driver has it on in every rate control mode */
-		ptype = HFI_PROPERTY_PARAM_VENC_BITRATE_SAVINGS;
-		en.enable = 1;
-		ret = hfi_session_set_property(inst, ptype, &en);
-		if (ret)
-			return ret;
-	}
-
-	if (IS_IRIS1(inst->core) && inst->fmt_cap->pixfmt != V4L2_PIX_FMT_VP8 &&
-	    (rate_control == HFI_RATE_CONTROL_CBR_VFR ||
-	     rate_control == HFI_RATE_CONTROL_CBR_CFR)) {
-		struct hfi_vbv_hrd_buf_size hrd;
-
-		/* How far the bitrate may stray, as Qualcomm's driver has it */
-		hrd.buf_size_ms = venc_mbs_per_sec(inst) <= VENC_IRIS1_CBR_MBS_720P30 ?
-				  500 : 1000;
-
-		ptype = HFI_PROPERTY_CONFIG_VENC_VBV_HRD_BUF_SIZE;
-		ret = hfi_session_set_property(inst, ptype, &hrd);
-		if (ret)
-			return ret;
-	}
 
 	if (rate_control == HFI_RATE_CONTROL_CQ && ctr->const_quality) {
 		struct hfi_heic_frame_quality quality = {};
@@ -1067,7 +1043,7 @@ static int venc_set_properties(struct venus_inst *inst)
 
 		ptype = HFI_PROPERTY_CONFIG_VENC_TARGET_BITRATE;
 		brate.bitrate = bitrate;
-		brate.layer_id = IS_IRIS1(inst->core) ? HFI_LAYER_ID_ALL : 0;
+		brate.layer_id = 0;
 
 		ret = hfi_session_set_property(inst, ptype, &brate);
 		if (ret)
@@ -1080,6 +1056,7 @@ static int venc_set_properties(struct venus_inst *inst)
 
 		ptype = HFI_PROPERTY_CONFIG_VENC_MAX_BITRATE;
 		brate.bitrate = bitrate;
+		brate.layer_id = 0;
 
 		ret = hfi_session_set_property(inst, ptype, &brate);
 		if (ret)
@@ -1157,16 +1134,13 @@ static int venc_set_properties(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
-	/* Qualcomm's driver sets IRIS1's only for clients that ask for some */
-	if (ctr->ltr_count || !IS_IRIS1(inst->core)) {
-		ptype = HFI_PROPERTY_PARAM_VENC_LTRMODE;
-		ltr_mode.ltr_count = ctr->ltr_count;
-		ltr_mode.ltr_mode = HFI_LTR_MODE_MANUAL;
-		ltr_mode.trust_mode = 1;
-		ret = hfi_session_set_property(inst, ptype, &ltr_mode);
-		if (ret)
-			return ret;
-	}
+	ptype = HFI_PROPERTY_PARAM_VENC_LTRMODE;
+	ltr_mode.ltr_count = ctr->ltr_count;
+	ltr_mode.ltr_mode = HFI_LTR_MODE_MANUAL;
+	ltr_mode.trust_mode = 1;
+	ret = hfi_session_set_property(inst, ptype, &ltr_mode);
+	if (ret)
+		return ret;
 
 	switch (inst->hfi_codec) {
 	case HFI_VIDEO_CODEC_H264:
@@ -1350,15 +1324,9 @@ static int venc_queue_setup(struct vb2_queue *q,
 		return 0;
 	}
 
-	if (test_bit(0, &core->sys_error)) {
-		if (inst->nonblock)
-			return -EAGAIN;
-
-		ret = wait_event_interruptible(core->sys_err_done,
-					       !test_bit(0, &core->sys_error));
-		if (ret)
-			return ret;
-	}
+	ret = venus_wait_recovered(core, inst->nonblock);
+	if (ret)
+		return ret;
 
 	ret = venc_pm_get(inst);
 	if (ret)

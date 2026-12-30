@@ -163,6 +163,13 @@ properties:
       The DSP firmware expects the Class H tracking level on the DSP's sixth
       input, rather than the monitored boost voltage (VBST).
 
+  cirrus,no-fs-errata:
+    type: boolean
+    description:
+      The DSP firmware was tuned without the errata for the sample rates of the
+      voltage and current monitors and the DSP's inputs and outputs, so leave
+      these rates at their defaults.
+
 required:
   - compatible
   - reg

@@ -5,8 +5,11 @@ Mainline's `wacom_w9000` drives it: position, pressure (12 bits), height,
 tilt, the side button, whether the pen is on the magnets on the tablet's
 back (`SW_PEN_INSERTED`), gestures on the dark screen, and charging the pen.
 
-**Untested on the tablet** so far. The driver was tested against a simulated
-controller only, whose messages follow Samsung's driver.
+On 2026-12-29, with build 181, writing, the button held over the dark screen
+and `SW_PEN_INSERTED` worked on the tablet. The double tap on the dark screen
+did nothing, though it is asked for and read as in Samsung's driver, and the
+charger gave no state for the pen on the back. **To be tested**: the charge
+sequence, which was only run against a simulated controller.
 
 * **Orientation**: it reports in the panel's landscape scan, so its
   coordinates and tilt aren't turned. Stock's device tree inverts y and swaps
@@ -23,8 +26,12 @@ controller only, whose messages follow Samsung's driver.
   the controller sense the tablet's back only.
 * **Charging**: the controller charges the pen on the tablet's back, for its
   button's Bluetooth radio. The power supply `wacom-w9000-pen` says whether it
-  does, and `charge_behaviour` (`auto` or `inhibit-charge`) stops it. Only the
-  pen itself knows its battery's level, and tells it over Bluetooth.
+  does, and `charge_behaviour` (`auto` or `inhibit-charge`) stops it. The
+  charge has to be started: the driver sends what Samsung's software writes to
+  `epen_ble_charging_mode` (5, 3, 8) a second after the pen is put on. From
+  `inhibit-charge` back to `auto`, it resets the pen's radio first (5, 3, 2),
+  which makes a pen forget what it was paired with. Only the pen itself knows
+  its battery's level, and tells it over Bluetooth.
 * **Firmware**: the driver uses what is in the controller, 0x402a, which is
   the newest that stock has (`epen/w9021_gts5l.fw`), so it can't update it.
 * **Keyboard cover**: its magnets and metal bend the digitizer's field, so the
@@ -34,7 +41,14 @@ controller only, whose messages follow Samsung's driver.
 To check: `getevent -lp` lists "Wacom W9021 Digitizer", and `getevent -lt`
 shows its events. With the screen off, the gestures above show there too, and
 `/sys/class/power_supply/wacom-w9000-pen/status` says Charging for a pen on
-the back that isn't full. The hall sensor on GPIO 81 ("hall_wacom") isn't described:
+the back that isn't full. For what the controller sends, and what the charger
+is told and answers (`charger:`), have the driver log it, then read `dmesg`:
+
+    echo 'file wacom_w9000.c +p' > /proc/dynamic_debug/control
+
+A gesture's message starts with a byte that ends in 3, and has the gesture in
+the lower half of its seventh: 2 for hovering, 4 for the double tap (and 3 for
+one tap, by Samsung's driver). The hall sensor on GPIO 81 ("hall_wacom") isn't described:
 stock only shows its state in sysfs.
 
 See also: the AOSP tree's bringup-notes/s-pen.md, for the other tree's side.
@@ -160,3 +174,13 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   with anything but a few errors. Say that there is no data while the
   controller is off, suspended or doesn't answer, so that the pen's presence
   is still told.
+
+- 2026-12-30 `4b61d88ac` **Input: wacom_w9000 - start the pen's charge as Samsung's software does**
+  The driver only ever turned the charger on and off. A pen in its slot was
+  then never told to take the charge, and its radio never reset: on the
+  tablet the charger gave no state for the pen, and Bluetooth didn't find
+  it. Send what Samsung's software does as the pen is put in: off, start,
+  and charge until full, with the time the charger needs in between.
+  Allowing the charge again after it was inhibited resets the pen's radio
+  first, for a pen that is paired with something else. A charger that gives
+  no state is now unknown, rather than an error.

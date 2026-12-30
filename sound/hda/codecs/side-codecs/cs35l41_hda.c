@@ -2020,7 +2020,7 @@ int cs35l41_hda_probe(struct device *dev, const char *device_name, int id, int i
 	if (ret)
 		goto err;
 
-	ret = cs35l41_register_errata_patch(cs35l41->dev, cs35l41->regmap, reg_revid);
+	ret = cs35l41_register_errata_patch(cs35l41->dev, cs35l41->regmap, reg_revid, true);
 	if (ret)
 		goto err;
 

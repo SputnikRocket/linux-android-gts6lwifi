@@ -124,6 +124,8 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
 	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+	/* q6asm streams have their 24-bit samples in S32_LE */
+	bool is_24_bit = snd_mask_test_format(fmt, SNDRV_PCM_FORMAT_S32_LE);
 
 	/*
 	 * DisplayPort: as the stream that starts it, which knows what the
@@ -134,6 +136,10 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	if (cpu_dai->id == DISPLAY_PORT_RX && rate->max) {
 		channels->min = max(channels->min, 2U);
 		channels->max = max(channels->max, 2U);
+		if (is_24_bit) {
+			snd_mask_none(fmt);
+			snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S24_LE);
+		}
 		return 0;
 	}
 
@@ -144,10 +150,9 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	if (cpu_dai->id == QUINARY_MI2S_TX && sm8250_is_cs48l32(codec_dai)) {
 		rate->min = rate->max = rate->min > 48000 ? 96000 : 48000;
 		channels->min = channels->max = 2;
-		if (!snd_mask_test_format(fmt, SNDRV_PCM_FORMAT_S24_LE)) {
-			snd_mask_none(fmt);
-			snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
-		}
+		snd_mask_none(fmt);
+		snd_mask_set_format(fmt, is_24_bit ? SNDRV_PCM_FORMAT_S24_LE :
+						     SNDRV_PCM_FORMAT_S16_LE);
 		return 0;
 	}
 

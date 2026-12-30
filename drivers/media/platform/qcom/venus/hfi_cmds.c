@@ -1278,8 +1278,8 @@ pkt_session_set_property_4xx(struct hfi_session_set_property_pkt *pkt,
 		if (min_qp > 0xff || max_qp > 0xff)
 			return -ERANGE;
 
-		range->min_qp.layer_id = HFI_LAYER_ID_ALL;
-		range->max_qp.layer_id = HFI_LAYER_ID_ALL;
+		range->min_qp.layer_id = 0xFF;
+		range->max_qp.layer_id = 0xFF;
 		range->min_qp.qp_packed = (min_qp & 0xFF) | ((min_qp & 0xFF) << 8) |
 			((min_qp & 0xFF) << 16);
 		range->max_qp.qp_packed = (max_qp & 0xFF) | ((max_qp & 0xFF) << 8) |
@@ -1300,21 +1300,6 @@ pkt_session_set_property_4xx(struct hfi_session_set_property_pkt *pkt,
 			info->plane_format[1] = in->plane_format[1];
 
 		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*info);
-		break;
-	}
-	case HFI_PROPERTY_PARAM_VENC_BITRATE_SAVINGS:
-	case HFI_PROPERTY_PARAM_VENC_LOW_LATENCY_MODE: {
-		struct hfi_enable *in = pdata, *en = prop_data;
-
-		en->enable = in->enable;
-		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*en);
-		break;
-	}
-	case HFI_PROPERTY_CONFIG_VENC_VBV_HRD_BUF_SIZE: {
-		struct hfi_vbv_hrd_buf_size *in = pdata, *hrd = prop_data;
-
-		hrd->buf_size_ms = in->buf_size_ms;
-		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*hrd);
 		break;
 	}
 	case HFI_PROPERTY_CONFIG_HEIC_FRAME_QUALITY: {

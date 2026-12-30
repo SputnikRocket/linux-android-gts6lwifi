@@ -634,9 +634,6 @@ static const struct cs35l41_otp_packed_element_t otp_map_2[] = {
 
 static const struct reg_sequence cs35l41_reva0_errata_patch[] = {
 	{ 0x00003854,			 0x05180240 },
-	{ CS35L41_VIMON_SPKMON_RESYNC,	 0x00000000 },
-	{ 0x00004310,			 0x00000000 },
-	{ CS35L41_VPVBST_FS_SEL,	 0x00000000 },
 	{ CS35L41_OTP_TRIM_30,		 0x9091A1C8 },
 	{ 0x00003014,			 0x0200EE0E },
 	{ CS35L41_BSTCVRT_DCM_CTRL,	 0x00000051 },
@@ -652,9 +649,6 @@ static const struct reg_sequence cs35l41_reva0_errata_patch[] = {
 };
 
 static const struct reg_sequence cs35l41_revb0_errata_patch[] = {
-	{ CS35L41_VIMON_SPKMON_RESYNC,	 0x00000000 },
-	{ 0x00004310,			 0x00000000 },
-	{ CS35L41_VPVBST_FS_SEL,	 0x00000000 },
 	{ CS35L41_BSTCVRT_DCM_CTRL,	 0x00000051 },
 	{ CS35L41_DSP1_YM_ACCEL_PL0_PRI, 0x00000000 },
 	{ CS35L41_DSP1_XM_ACCEL_PL0_PRI, 0x00000000 },
@@ -665,9 +659,6 @@ static const struct reg_sequence cs35l41_revb0_errata_patch[] = {
 };
 
 static const struct reg_sequence cs35l41_revb2_errata_patch[] = {
-	{ CS35L41_VIMON_SPKMON_RESYNC,	 0x00000000 },
-	{ 0x00004310,			 0x00000000 },
-	{ CS35L41_VPVBST_FS_SEL,	 0x00000000 },
 	{ CS35L41_BSTCVRT_DCM_CTRL,	 0x00000051 },
 	{ CS35L41_DSP1_YM_ACCEL_PL0_PRI, 0x00000000 },
 	{ CS35L41_DSP1_XM_ACCEL_PL0_PRI, 0x00000000 },
@@ -675,6 +666,13 @@ static const struct reg_sequence cs35l41_revb2_errata_patch[] = {
 	{ CS35L41_AMP_GAIN_CTRL,	 0x00000000 },
 	{ CS35L41_ASP_TX3_SRC,		 0x00000000 },
 	{ CS35L41_ASP_TX4_SRC,		 0x00000000 },
+};
+
+/* The part of the fs errata that has to be written with the TEST_KEY unlocked */
+static const struct reg_sequence cs35l41_vimon_fs_errata_patch[] = {
+	{ CS35L41_VIMON_SPKMON_RESYNC,	 0x00000000 },
+	{ 0x00004310,			 0x00000000 },
+	{ CS35L41_VPVBST_FS_SEL,	 0x00000000 },
 };
 
 static const struct reg_sequence cs35l41_fs_errata_patch[] = {
@@ -897,7 +895,8 @@ err_otp_unpack:
 EXPORT_SYMBOL_GPL(cs35l41_otp_unpack);
 
 /* Must be called with the TEST_KEY unlocked */
-int cs35l41_register_errata_patch(struct device *dev, struct regmap *reg, unsigned int reg_revid)
+int cs35l41_register_errata_patch(struct device *dev, struct regmap *reg, unsigned int reg_revid,
+				  bool fs_errata)
 {
 	char *rev;
 	int ret;
@@ -923,6 +922,10 @@ int cs35l41_register_errata_patch(struct device *dev, struct regmap *reg, unsign
 		rev = "XX";
 		break;
 	}
+
+	if (!ret && fs_errata)
+		ret = regmap_register_patch(reg, cs35l41_vimon_fs_errata_patch,
+					    ARRAY_SIZE(cs35l41_vimon_fs_errata_patch));
 
 	if (ret)
 		dev_err(dev, "Failed to apply %s errata patch: %d\n", rev, ret);

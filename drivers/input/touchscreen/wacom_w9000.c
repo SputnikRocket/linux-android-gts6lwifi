@@ -68,6 +68,11 @@
 /* The pen's radio is reset, and starts again */
 #define CHARGE_RESET_DELAY_MS	5000
 
+/* The pen is searched this often, not charged and then charged each time */
+#define CHARGE_SEARCHES		20
+#define CHARGE_SEARCH_OFF_MS	1500
+#define CHARGE_SEARCH_ON_MS	800
+
 /* How long to leave the controller without power to reset it */
 #define RESET_OFF_MS		100
 
@@ -128,8 +133,9 @@ struct wacom_w9000_variant {
 /*
  * What Samsung's software sends the charger. A pen that is only put into its
  * slot doesn't charge, or at most for a minute: its charge has to be started,
- * and told to go on. Reset, the pen forgets the host it was paired with, and
- * can be found over Bluetooth again.
+ * and told to go on. Reset, the pen forgets the host it was paired with. It can
+ * then be found over Bluetooth as its charge starts, so Samsung's software
+ * starts and stops that until it has found the pen.
  */
 static const struct {
 	u8 command;
@@ -139,8 +145,12 @@ static const struct {
 	{ CMD_CHARGE_KEEP_OFF, CHARGE_DELAY_MS },
 	{ CMD_CHARGE_START, CHARGE_DELAY_MS + 100 },
 	{ CMD_CHARGE_RESET, CHARGE_RESET_DELAY_MS },
-#define CHARGE_STEP_START	3
+#define CHARGE_STEP_SEARCH	3
+	{ CMD_CHARGE_KEEP_OFF, CHARGE_SEARCH_OFF_MS },
+	{ CMD_CHARGE_START, CHARGE_SEARCH_ON_MS },
+#define CHARGE_STEP_START	5
 	{ CMD_CHARGE_KEEP_OFF, CHARGE_DELAY_MS },
+#define CHARGE_STEP_FOUND	6
 	{ CMD_CHARGE_START, CHARGE_DELAY_MS },
 	{ CMD_CHARGE_FULL, CHARGE_DELAY_MS },
 };
@@ -200,6 +210,8 @@ struct wacom_w9000_data {
 	bool charge_busy;
 	/* The next of wacom_w9000_charge_steps */
 	unsigned int charge_step;
+	/* How often the pen is still to be searched */
+	unsigned int charge_searches;
 	/* When the charger takes its next command, in jiffies */
 	unsigned long charge_time;
 	struct delayed_work charge_work;
@@ -621,8 +633,9 @@ static void wacom_w9000_update_charge(struct wacom_w9000_data *wacom_data)
 
 	if (toggle)
 		WRITE_ONCE(wacom_data->charge_off, inhibit);
-	else
-		wacom_data->charge_step++;
+	else if (++wacom_data->charge_step == CHARGE_STEP_START &&
+		 --wacom_data->charge_searches)
+		wacom_data->charge_step = CHARGE_STEP_SEARCH;
 
 	wacom_data->charge_busy = true;
 	wacom_data->charge_time = jiffies + msecs_to_jiffies(delay_ms);
@@ -1049,10 +1062,15 @@ static int wacom_w9000_charger_set_property(struct power_supply *psy,
 
 	/*
 	 * Userspace has no other way to have a pen found that is paired with
-	 * something else: allowed to charge again, the pen starts afresh
+	 * something else: allowed to charge again, the pen starts afresh. Told
+	 * so once more, it was found, and is only charged from then on.
 	 */
-	if (wacom_data->charge_inhibit && !inhibit)
+	if (wacom_data->charge_inhibit && !inhibit) {
 		wacom_data->charge_step = CHARGE_STEP_RESET;
+		wacom_data->charge_searches = CHARGE_SEARCHES;
+	} else if (!inhibit && wacom_data->charge_step < CHARGE_STEP_START) {
+		wacom_data->charge_step = CHARGE_STEP_FOUND;
+	}
 
 	WRITE_ONCE(wacom_data->charge_inhibit, inhibit);
 

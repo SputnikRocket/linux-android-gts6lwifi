@@ -539,6 +539,7 @@
 #define CS35L41_OTP_SIZE_WORDS		32
 
 #define CS35L41_NUM_SUPPLIES            2
+#define CS35L41_NUM_DSP_RATES		8
 
 #define CS35L41_SCLK_MSTR_MASK		0x10
 #define CS35L41_SCLK_MSTR_SHIFT		4
@@ -824,6 +825,7 @@ struct cs35l41_hw_cfg {
 	struct cs35l41_gpio_cfg gpio2;
 	unsigned int spk_pos;
 	bool dsp_classh_input;
+	bool no_fs_errata;
 
 	enum cs35l41_boost_type bst_type;
 };
@@ -916,7 +918,8 @@ extern struct regmap_config cs35l41_regmap_spi;
 int cs35l41_test_key_unlock(struct device *dev, struct regmap *regmap);
 int cs35l41_test_key_lock(struct device *dev, struct regmap *regmap);
 int cs35l41_otp_unpack(struct device *dev, struct regmap *regmap);
-int cs35l41_register_errata_patch(struct device *dev, struct regmap *reg, unsigned int reg_revid);
+int cs35l41_register_errata_patch(struct device *dev, struct regmap *reg, unsigned int reg_revid,
+				  bool fs_errata);
 int cs35l41_set_channels(struct device *dev, struct regmap *reg,
 			 unsigned int tx_num, const unsigned int *tx_slot,
 			 unsigned int rx_num, const unsigned int *rx_slot);

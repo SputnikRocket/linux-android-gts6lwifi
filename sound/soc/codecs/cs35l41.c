@@ -1156,8 +1156,29 @@ static int cs35l41_handle_pdata(struct device *dev, struct cs35l41_hw_cfg *hw_cf
 	}
 
 	hw_cfg->dsp_classh_input = device_property_read_bool(dev, "cirrus,dsp-classh-input");
+	hw_cfg->no_fs_errata = device_property_read_bool(dev, "cirrus,no-fs-errata");
 
 	hw_cfg->valid = true;
+
+	return 0;
+}
+
+/* The rates that firmware tuned without the fs errata expects */
+static int cs35l41_clear_dsp_rates(struct cs35l41_private *cs35l41)
+{
+	static const unsigned int bases[] = { CS35L41_DSP1_RX1_RATE, CS35L41_DSP1_TX1_RATE };
+	int stride = CS35L41_DSP1_RX2_RATE - CS35L41_DSP1_RX1_RATE;
+	int ret, i, j;
+
+	for (i = 0; i < ARRAY_SIZE(bases); i++) {
+		for (j = 0; j < CS35L41_NUM_DSP_RATES; j++) {
+			ret = regmap_write(cs35l41->regmap, bases[i] + j * stride, 0);
+			if (ret < 0) {
+				dev_err(cs35l41->dev, "Failed to clear DSP rates: %d\n", ret);
+				return ret;
+			}
+		}
+	}
 
 	return 0;
 }
@@ -1175,7 +1196,10 @@ static int cs35l41_dsp_init(struct cs35l41_private *cs35l41)
 
 	cs35l41_configure_cs_dsp(cs35l41->dev, cs35l41->regmap, &dsp->cs_dsp);
 
-	ret = cs35l41_write_fs_errata(cs35l41->dev, cs35l41->regmap);
+	if (cs35l41->hw_cfg.no_fs_errata)
+		ret = cs35l41_clear_dsp_rates(cs35l41);
+	else
+		ret = cs35l41_write_fs_errata(cs35l41->dev, cs35l41->regmap);
 	if (ret < 0)
 		return ret;
 
@@ -1382,7 +1406,8 @@ int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *
 
 	cs35l41_test_key_unlock(cs35l41->dev, cs35l41->regmap);
 
-	ret = cs35l41_register_errata_patch(cs35l41->dev, cs35l41->regmap, reg_revid);
+	ret = cs35l41_register_errata_patch(cs35l41->dev, cs35l41->regmap, reg_revid,
+					    !cs35l41->hw_cfg.no_fs_errata);
 	if (ret)
 		goto err;
 

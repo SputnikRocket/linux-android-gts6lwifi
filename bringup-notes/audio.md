@@ -303,3 +303,20 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-28 `42c3db59a` **ASoC: qdsp6: q6asm: Refuse a session that is in use**
   High-resolution recording and a display's direct sound share the ADSP's last
   free session: only one of them runs at a time.
+
+- 2026-12-30 `f66ecaccb` **ASoC: qdsp6: q6asm-dai: Take 24-bit samples as S32_LE**
+  Build 181's speakers were 45 dB too quiet: the ADSP takes the samples from the
+  upper 24 bits. High-resolution recordings were as much too loud. Needs the
+  AOSP tree's change of the same day: an audio HAL that asks for S24_LE gets no
+  sound card stream at all now. The levels are to be tested.
+
+- 2026-12-30 `45716e338` **ASoC: dt-bindings: cirrus,cs35l41: Add a property to leave out the fs errata**
+  For the next commit.
+
+- 2026-12-30 `fbc31c61d` **ASoC: cs35l41: Support firmware tuned without the fs errata**
+  Mainline always applies it, stock's driver only on request.
+
+- 2026-12-30 `fc5e42902` **arm64: dts: qcom: sm8150-samsung-gts6lwifi: Run the amplifiers without the fs errata**
+  Found by comparing with stock's driver, as the speakers still click from
+  volume step 14 on. Whether this is the cause isn't known: to be tested, with
+  the temperatures in the audio HAL's log (`AHAL_SpeakerAmps`).

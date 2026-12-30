@@ -293,9 +293,9 @@ register interface of stock's driver (`drivers/ccic/s2mm005*.c`,
   switch here: as the host, it connects D+/D- at once. Whether VBUS is a
   charger's or the tablet's own comes from the power role, which a swap can
   change without the data role.
-* The plug's orientation comes from the chip's CC line states, as stock
-  reads it (the orientation GPIO reads the same both ways while the tablet
-  is a source). It goes to the PTN36502 redriver (I2C 0x1a on `i2c10`, its
+* The plug's orientation comes from the chip's CC line states: the line that
+  reads 2 has the plug's CC, with VCONN on the other or not (the orientation
+  GPIO reads the same both ways while the tablet is a source). It goes to the PTN36502 redriver (I2C 0x1a on `i2c10`, its
   1.8 V LDO on GPIO 97) and to the QMP USB 3 and DisplayPort PHY.
 * DisplayPort: the chip discovers and enters the mode itself; the driver
   picks the pin assignment as stock does (D, B, F for a partner that

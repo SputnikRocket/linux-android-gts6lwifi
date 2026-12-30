@@ -14,7 +14,7 @@ each. Commits that only edit the documentation are left out.
 | [Video codecs](video-codecs.md) | 52 |
 | [Cameras](cameras.md) | 38 |
 | [Audio](audio.md) | 34 |
-| [USB-C and DisplayPort](usb-c-and-displayport.md) | 82 |
+| [USB-C and DisplayPort](usb-c-and-displayport.md) | 88 |
 | [Battery and charging](battery-and-charging.md) | 65 |
 | [Wi-Fi](wifi.md) | 51 |
 | [Bluetooth](bluetooth.md) | 15 |

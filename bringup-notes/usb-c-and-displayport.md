@@ -63,15 +63,21 @@ input_current_limit: 0 is off.
 
 With nothing plugged in, the USB controller and its PHYs can sleep while the
 tablet is awake: the AOSP tree allows it, through power/control of
-a600000.usb. Not tested on the tablet, and it changes how every attach works. If
-USB misbehaves, write "on" there. If that doesn't help, suspect the flattened
-node of the controller, whose path in sysfs has lost a6f8800.usb.
+a600000.usb and 88e8000.phy. If USB misbehaves, write "on" there. If that
+doesn't help, suspect the flattened node of the controller, whose path in sysfs
+has lost a6f8800.usb. The sleep worked on the tablet with build 181, with two
+faults: after any unplug, no display worked until a restart, as the DisplayPort
+part of the PHY had no power while the controller slept, and an aborted suspend
+left a clock stuck. Both are fixed, and not tested yet.
 
-Open: an adapter to a full-size DisplayPort connector gives no picture, one to
-HDMI does (2026-12-28). Its cause isn't known yet. Three differences from
-Samsung's drivers, any of which could be it, are gone: which adapters get a pin
-assignment, the hot plug of an adapter that doesn't say that it is connected,
-and the AUX settings to try with a display that doesn't answer. Not tested.
+With build 181, an adapter to a full-size DisplayPort connector gave a picture
+for the first time, but only one way up: without VCONN, the plug's orientation
+was taken from the GPIO, which can't tell. Fixed, and not tested yet.
+
+Open: with the cable in at the start, the S2MM005 often reports that the cable
+shorts VBUS to SBU (function state 0xc9ff421d, with its check done), and charging
+stays at 5 V. As the chip says so itself, the driver believes it, as stock's does.
+Whether it goes away once the cable is plugged in again isn't known.
 
 See also: the AOSP tree's bringup-notes/usb-c-and-displayport.md, for the other tree's side, where it has one.
 
@@ -551,3 +557,22 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 - 2026-12-29 `4fa48721e` **usb: typec: s2mm005: Only believe an SBU short after the chip's check**
   Build 179 warned of a bad cable on each recorded start, which limits charging
   to 5 V.
+
+- 2026-12-30 `b2e3911ee` **usb: typec: s2mm005: Tell the orientation without VCONN**
+  Adapters that take no VCONN gave a picture only one way up.
+
+- 2026-12-30 `602664b45` **drm/msm/dp: Don't take a PHY that failed to initialize as ready**
+  One failure left every display dark until a restart.
+
+- 2026-12-30 `860bbe373` **dt-bindings: phy: qcom,sc8280xp-qmp-usb43dp: Require power-domains on SM8150**
+  For the two changes after it.
+
+- 2026-12-30 `13fa7baa2` **phy: qcom: qmp-combo: Keep the power domain on for DisplayPort**
+  Its clocks didn't start while the USB controller slept, so no display worked
+  after an unplug.
+
+- 2026-12-30 `546afacc3` **arm64: dts: qcom: sm8150: Add the power domain of the USB and DP PHY**
+  The USB controller's, which the PHY's clocks are behind.
+
+- 2026-12-30 `4a51051cb` **usb: dwc3: qcom: Leave a sleeping controller alone in system sleep**
+  An aborted suspend left the controller's clock stuck.

@@ -1025,15 +1025,6 @@ static int venc_set_properties(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
-	if (IS_IRIS1(inst->core)) {
-		/* Qualcomm's driver has it on in every rate control mode */
-		ptype = HFI_PROPERTY_PARAM_VENC_BITRATE_SAVINGS;
-		en.enable = 1;
-		ret = hfi_session_set_property(inst, ptype, &en);
-		if (ret)
-			return ret;
-	}
-
 	if (IS_IRIS1(inst->core) && inst->fmt_cap->pixfmt != V4L2_PIX_FMT_VP8 &&
 	    (rate_control == HFI_RATE_CONTROL_CBR_VFR ||
 	     rate_control == HFI_RATE_CONTROL_CBR_CFR)) {

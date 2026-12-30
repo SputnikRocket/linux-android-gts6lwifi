@@ -1302,7 +1302,6 @@ pkt_session_set_property_4xx(struct hfi_session_set_property_pkt *pkt,
 		pkt->shdr.hdr.size += sizeof(u32) + sizeof(*info);
 		break;
 	}
-	case HFI_PROPERTY_PARAM_VENC_BITRATE_SAVINGS:
 	case HFI_PROPERTY_PARAM_VENC_LOW_LATENCY_MODE: {
 		struct hfi_enable *in = pdata, *en = prop_data;
 

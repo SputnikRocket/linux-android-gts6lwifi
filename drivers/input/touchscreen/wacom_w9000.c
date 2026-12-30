@@ -68,6 +68,11 @@
 /* The pen's radio is reset, and starts again */
 #define CHARGE_RESET_DELAY_MS	5000
 
+/* The pen is searched this often, not charged and then charged each time */
+#define CHARGE_SEARCHES		20
+#define CHARGE_SEARCH_OFF_MS	1500
+#define CHARGE_SEARCH_ON_MS	800
+
 /* How long to leave the controller without power to reset it */
 #define RESET_OFF_MS		100
 
@@ -82,7 +87,6 @@
 #define MSG_GESTURE_BUTTON	BIT(5)		/* byte 0: with the side button */
 #define MSG_GESTURE_ID_MASK	GENMASK(3, 0)	/* byte 6 */
 #define MSG_GESTURE_HOVER	2
-#define MSG_GESTURE_DOUBLE_TAP	4
 
 /* Notices, by byte 1 */
 #define MSG_NOTICE_ERROR	0
@@ -109,7 +113,7 @@
  * @msg_typed: messages say what they are in their first byte's lower half
  * @has_tilt: the query has the tilt's range, and messages have the tilt
  * @has_survey: has survey modes, in which it only senses the pen in its slot,
- *		or also watches for a few gestures of the pen on the screen
+ *		or also watches for the pen's button over the screen
  * @has_charger: charges the pen in its slot, for its button's Bluetooth radio
  * @has_cover: can compensate for the metal and the magnets of a keyboard cover
  */
@@ -128,8 +132,9 @@ struct wacom_w9000_variant {
 /*
  * What Samsung's software sends the charger. A pen that is only put into its
  * slot doesn't charge, or at most for a minute: its charge has to be started,
- * and told to go on. Reset, the pen forgets the host it was paired with, and
- * can be found over Bluetooth again.
+ * and told to go on. Reset, the pen forgets the host it was paired with. It can
+ * then be found over Bluetooth as its charge starts, so Samsung's software
+ * starts and stops that until it has found the pen.
  */
 static const struct {
 	u8 command;
@@ -139,8 +144,12 @@ static const struct {
 	{ CMD_CHARGE_KEEP_OFF, CHARGE_DELAY_MS },
 	{ CMD_CHARGE_START, CHARGE_DELAY_MS + 100 },
 	{ CMD_CHARGE_RESET, CHARGE_RESET_DELAY_MS },
-#define CHARGE_STEP_START	3
+#define CHARGE_STEP_SEARCH	3
+	{ CMD_CHARGE_KEEP_OFF, CHARGE_SEARCH_OFF_MS },
+	{ CMD_CHARGE_START, CHARGE_SEARCH_ON_MS },
+#define CHARGE_STEP_START	5
 	{ CMD_CHARGE_KEEP_OFF, CHARGE_DELAY_MS },
+#define CHARGE_STEP_FOUND	6
 	{ CMD_CHARGE_START, CHARGE_DELAY_MS },
 	{ CMD_CHARGE_FULL, CHARGE_DELAY_MS },
 };
@@ -200,6 +209,8 @@ struct wacom_w9000_data {
 	bool charge_busy;
 	/* The next of wacom_w9000_charge_steps */
 	unsigned int charge_step;
+	/* How often the pen is still to be searched */
+	unsigned int charge_searches;
 	/* When the charger takes its next command, in jiffies */
 	unsigned long charge_time;
 	struct delayed_work charge_work;
@@ -621,8 +632,9 @@ static void wacom_w9000_update_charge(struct wacom_w9000_data *wacom_data)
 
 	if (toggle)
 		WRITE_ONCE(wacom_data->charge_off, inhibit);
-	else
-		wacom_data->charge_step++;
+	else if (++wacom_data->charge_step == CHARGE_STEP_START &&
+		 --wacom_data->charge_searches)
+		wacom_data->charge_step = CHARGE_STEP_SEARCH;
 
 	wacom_data->charge_busy = true;
 	wacom_data->charge_time = jiffies + msecs_to_jiffies(delay_ms);
@@ -766,34 +778,24 @@ static void wacom_w9000_report_tilt(struct wacom_w9000_data *wacom_data,
 }
 
 /*
- * A gesture on the dark screen: the pen's side button pressed over it, to
- * write a note, or a double tap, to turn it on
+ * The pen's side button was pressed over the dark screen, to write a note.
+ * Samsung's driver also knows a double tap, but none of its W9021 firmware
+ * ever reports one.
  */
 static void wacom_w9000_gesture(struct wacom_w9000_data *wacom_data, const u8 *data)
 {
-	unsigned int key;
-
 	/* A message from before the screen was turned on */
 	if (wacom_data->mode != WACOM_W9000_SURVEY_GESTURES)
 		return;
 
-	switch (data[6] & MSG_GESTURE_ID_MASK) {
-	case MSG_GESTURE_HOVER:
-		if (!(data[0] & MSG_GESTURE_BUTTON))
-			return;
-		key = KEY_MEMO;
-		break;
-	case MSG_GESTURE_DOUBLE_TAP:
-		key = KEY_WAKEUP;
-		break;
-	default:
+	if ((data[6] & MSG_GESTURE_ID_MASK) != MSG_GESTURE_HOVER ||
+	    !(data[0] & MSG_GESTURE_BUTTON))
 		return;
-	}
 
 	pm_wakeup_event(&wacom_data->client->dev, 0);
-	input_report_key(wacom_data->input_dev, key, 1);
+	input_report_key(wacom_data->input_dev, KEY_MEMO, 1);
 	input_sync(wacom_data->input_dev);
-	input_report_key(wacom_data->input_dev, key, 0);
+	input_report_key(wacom_data->input_dev, KEY_MEMO, 0);
 	input_sync(wacom_data->input_dev);
 }
 
@@ -1049,10 +1051,15 @@ static int wacom_w9000_charger_set_property(struct power_supply *psy,
 
 	/*
 	 * Userspace has no other way to have a pen found that is paired with
-	 * something else: allowed to charge again, the pen starts afresh
+	 * something else: allowed to charge again, the pen starts afresh. Told
+	 * so once more, it was found, and is only charged from then on.
 	 */
-	if (wacom_data->charge_inhibit && !inhibit)
+	if (wacom_data->charge_inhibit && !inhibit) {
 		wacom_data->charge_step = CHARGE_STEP_RESET;
+		wacom_data->charge_searches = CHARGE_SEARCHES;
+	} else if (!inhibit && wacom_data->charge_step < CHARGE_STEP_START) {
+		wacom_data->charge_step = CHARGE_STEP_FOUND;
+	}
 
 	WRITE_ONCE(wacom_data->charge_inhibit, inhibit);
 
@@ -1277,10 +1284,8 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	 * controller a wakeup source (the I2C core then arms its interrupt to
 	 * wake the system while power/wakeup is enabled)
 	 */
-	if (wacom_data->variant->has_survey && device_can_wakeup(dev)) {
+	if (wacom_data->variant->has_survey && device_can_wakeup(dev))
 		input_set_capability(input_dev, EV_KEY, KEY_MEMO);
-		input_set_capability(input_dev, EV_KEY, KEY_WAKEUP);
-	}
 
 	input_set_abs_params(input_dev, ABS_X, 0, wacom_data->prop.max_x, 4, 0);
 	input_set_abs_params(input_dev, ABS_Y, 0, wacom_data->prop.max_y, 4, 0);

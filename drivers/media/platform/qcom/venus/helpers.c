@@ -1826,6 +1826,7 @@ void venus_helper_vb2_stop_streaming(struct vb2_queue *q)
 	if (inst->streamon_out & inst->streamon_cap) {
 		ret = hfi_session_stop(inst);
 		ret |= hfi_session_unload_res(inst);
+		venus_wait_stopped(core);
 		ret |= venus_helper_unregister_bufs(inst);
 		ret |= venus_helper_intbufs_free(inst);
 		ret |= hfi_session_deinit(inst);

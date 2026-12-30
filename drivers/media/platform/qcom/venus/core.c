@@ -70,10 +70,14 @@ static void venus_event_notify(struct venus_core *core, u32 event)
 
 	mutex_lock(&core->lock);
 	/* The recovery is under way, and turns the interrupt on just once */
-	if (test_and_set_bit(0, &core->sys_error)) {
+	if (test_bit(0, &core->sys_error)) {
 		mutex_unlock(&core->lock);
 		return;
 	}
+	WRITE_ONCE(core->sys_err_stopped, false);
+	/* Whoever sees the error has to wait for the core to be stopped */
+	smp_mb__before_atomic();
+	set_bit(0, &core->sys_error);
 	set_bit(0, &core->dump_core);
 	list_for_each_entry(inst, &core->instances, list)
 		inst->ops->event_notify(inst, EVT_SESSION_ERROR, NULL);
@@ -88,27 +92,92 @@ static const struct hfi_core_ops venus_core_ops = {
 };
 
 #define RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS 10
+#define RECOVERY_MAX_TRIES 3
+
+/* Turn the core off and on once nothing uses it, as far as that comes about */
+static int venus_core_cycle_idle(struct venus_core *core)
+{
+	int i;
+
+	pm_runtime_put_sync(core->dev);
+
+	for (i = 0; i < RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS; i++) {
+		if (!core->pmdomains ||
+		    !pm_runtime_active(core->pmdomains->pd_devs[0]))
+			break;
+		usleep_range(1000, 1500);
+	}
+
+	return pm_runtime_get_sync(core->dev);
+}
+
+static void venus_sys_err_stopped(struct venus_core *core)
+{
+	/* Pairs with that in venus_wait_stopped() */
+	smp_store_release(&core->sys_err_stopped, true);
+	wake_up_all(&core->sys_err_done);
+}
+
+/*
+ * After a system error, wait for the core to be stopped. Until then, it may
+ * still read and write the buffers of its sessions.
+ */
+void venus_wait_stopped(struct venus_core *core)
+{
+	if (!test_bit(0, &core->sys_error))
+		return;
+
+	if (!wait_event_timeout(core->sys_err_done,
+				!test_bit(0, &core->sys_error) ||
+				smp_load_acquire(&core->sys_err_stopped),
+				msecs_to_jiffies(2000)))
+		dev_err(core->dev, "the core wasn't stopped in time\n");
+}
+EXPORT_SYMBOL_GPL(venus_wait_stopped);
+
+/* After a system error, wait for the firmware to run again */
+int venus_wait_recovered(struct venus_core *core, bool nonblock)
+{
+	int ret;
+
+	if (!test_bit(0, &core->sys_error))
+		return 0;
+
+	if (nonblock && READ_ONCE(core->sys_err_tries) < RECOVERY_MAX_TRIES)
+		return -EAGAIN;
+
+	ret = wait_event_interruptible(core->sys_err_done,
+				       !test_bit(0, &core->sys_error) ||
+				       READ_ONCE(core->sys_err_tries) >= RECOVERY_MAX_TRIES);
+	if (ret)
+		return ret;
+
+	return test_bit(0, &core->sys_error) ? -EIO : 0;
+}
+EXPORT_SYMBOL_GPL(venus_wait_recovered);
 
 static void venus_sys_error_handler(struct work_struct *work)
 {
 	struct venus_core *core =
 			container_of(work, struct venus_core, work.work);
-	int ret, i, max_attempts = RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS;
-	const char *err_msg = "";
-	bool failed = false;
+	const char *err_msg;
+	int ret, i;
 
-	ret = pm_runtime_get_sync(core->dev);
+	/* Only turn the power on for now: the firmware may not come up as it is */
+	core->state = CORE_UNINIT;
+
+	ret = pm_runtime_resume_and_get(core->dev);
 	if (ret < 0) {
+		/* Have it try again */
+		pm_runtime_set_suspended(core->dev);
 		err_msg = "resume runtime PM";
-		max_attempts = 0;
-		failed = true;
+		goto failed;
 	}
 
 	core->ops->core_deinit(core);
-	core->state = CORE_UNINIT;
 
 	/* Without waiting for their autosuspend, for the core to be powered off */
-	for (i = 0; i < max_attempts; i++) {
+	for (i = 0; i < RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS; i++) {
 		pm_runtime_suspend(core->dev_dec);
 		pm_runtime_suspend(core->dev_enc);
 		if (!pm_runtime_active(core->dev_dec) && !pm_runtime_active(core->dev_enc))
@@ -120,38 +189,41 @@ static void venus_sys_error_handler(struct work_struct *work)
 
 	venus_shutdown(core);
 
+	ret = -EOPNOTSUPP;
+	if (core->pm_ops->core_power_cycle)
+		ret = core->pm_ops->core_power_cycle(core);
+	if (ret == -EOPNOTSUPP)
+		ret = venus_core_cycle_idle(core);
+	if (ret < 0) {
+		mutex_unlock(&core->lock);
+		/* It stays off, and resumed, so that nothing turns it off twice */
+		core->sys_err_tries = RECOVERY_MAX_TRIES;
+		err_msg = "turn the core on";
+		goto failed;
+	}
+
+	venus_sys_err_stopped(core);
+
 	if (test_bit(0, &core->dump_core)) {
 		venus_coredump(core);
 		clear_bit(0, &core->dump_core);
 	}
 
-	pm_runtime_put_sync(core->dev);
-
-	for (i = 0; i < max_attempts; i++) {
-		if (!core->pmdomains ||
-		    !pm_runtime_active(core->pmdomains->pd_devs[0]))
-			break;
-		usleep_range(1000, 1500);
-	}
-
 	hfi_reinit(core);
 
-	ret = pm_runtime_get_sync(core->dev);
-	if (ret < 0) {
-		err_msg = "resume runtime PM";
-		failed = true;
-	}
-
 	ret = venus_boot(core);
-	if (ret && !failed) {
+	if (ret) {
+		mutex_unlock(&core->lock);
 		err_msg = "boot Venus";
-		failed = true;
+		goto put;
 	}
 
 	ret = hfi_core_resume(core, true);
-	if (ret && !failed) {
+	if (ret) {
+		venus_shutdown(core);
+		mutex_unlock(&core->lock);
 		err_msg = "resume HFI";
-		failed = true;
+		goto put;
 	}
 
 	enable_irq(core->irq);
@@ -159,28 +231,41 @@ static void venus_sys_error_handler(struct work_struct *work)
 	mutex_unlock(&core->lock);
 
 	ret = hfi_core_init(core);
-	if (ret && !failed) {
+	if (ret) {
+		disable_irq_nosync(core->irq);
+		mutex_lock(&core->lock);
+		venus_shutdown(core);
+		mutex_unlock(&core->lock);
 		err_msg = "init HFI";
-		failed = true;
+		goto put;
 	}
 
 	pm_runtime_put_sync(core->dev);
 
-	if (failed) {
-		disable_irq_nosync(core->irq);
-		dev_warn_ratelimited(core->dev,
-				     "System error has occurred, recovery failed to %s\n",
-				     err_msg);
+	dev_warn(core->dev, "system error has occurred (recovered)\n");
+
+	mutex_lock(&core->lock);
+	core->sys_err_tries = 0;
+	clear_bit(0, &core->sys_error);
+	wake_up_all(&core->sys_err_done);
+	mutex_unlock(&core->lock);
+	return;
+
+put:
+	pm_runtime_put_sync(core->dev);
+failed:
+	core->sys_err_tries++;
+	dev_warn(core->dev, "System error has occurred, recovery failed to %s (%d)\n",
+		 err_msg, ret);
+
+	if (core->sys_err_tries < RECOVERY_MAX_TRIES) {
 		schedule_delayed_work(&core->work, msecs_to_jiffies(10));
 		return;
 	}
 
-	dev_warn(core->dev, "system error has occurred (recovered)\n");
-
-	mutex_lock(&core->lock);
-	clear_bit(0, &core->sys_error);
-	wake_up_all(&core->sys_err_done);
-	mutex_unlock(&core->lock);
+	/* The core stays without its firmware, and takes no more sessions */
+	dev_err(core->dev, "giving up on the core until the next start\n");
+	venus_sys_err_stopped(core);
 }
 
 static u32 to_v4l2_codec_type(u32 codec)
@@ -720,7 +805,11 @@ static __maybe_unused int venus_runtime_resume(struct device *dev)
 			return ret;
 	}
 
-	return hfi_core_resume(core, false);
+	ret = hfi_core_resume(core, false);
+	if (ret && pm_ops->core_power)
+		pm_ops->core_power(core, POWER_OFF);
+
+	return ret;
 }
 
 static const struct dev_pm_ops venus_pm_ops = {

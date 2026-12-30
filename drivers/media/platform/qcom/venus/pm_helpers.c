@@ -1212,6 +1212,42 @@ static int core_power_v4(struct venus_core *core, int on)
 	return ret;
 }
 
+/*
+ * Turn a core that hangs off and on again, whichever sessions still use it:
+ * nothing but this stops what it does. The sessions have to be set up anew.
+ */
+static int core_power_cycle_v4(struct venus_core *core)
+{
+	unsigned int coreid_mask = 0;
+	struct venus_inst *inst;
+	int ret;
+
+	lockdep_assert_held(&core->lock);
+
+	if (legacy_binding)
+		return -EOPNOTSUPP;
+
+	if (core->core0_usage_count)
+		coreid_mask |= VIDC_CORE_ID_1;
+	if (core->core1_usage_count)
+		coreid_mask |= VIDC_CORE_ID_2;
+
+	core->core0_usage_count = 0;
+	core->core1_usage_count = 0;
+	list_for_each_entry(inst, &core->instances, list) {
+		inst->clk_data.core_id = VIDC_CORE_ID_DEFAULT;
+		inst->core_acquired = false;
+	}
+
+	poweroff_coreid(core, coreid_mask);
+
+	ret = core_power_v4(core, POWER_OFF);
+	if (ret)
+		dev_warn(core->dev, "failed to reset the core as it was turned off (%d)\n", ret);
+
+	return core_power_v4(core, POWER_ON);
+}
+
 /* What the firmware itself takes for each frame */
 #define IRIS1_FW_CYCLES		760000
 #define IRIS1_FW_VPP_CYCLES	166667
@@ -1378,6 +1414,7 @@ static const struct venus_pm_ops pm_ops_v4 = {
 	.venc_put = venc_put_v4,
 	.venc_power = venc_power_v4,
 	.coreid_power = coreid_power_v4,
+	.core_power_cycle = core_power_cycle_v4,
 	.load_scale = load_scale_v4,
 };
 

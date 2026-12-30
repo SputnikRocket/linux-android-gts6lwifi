@@ -17,6 +17,12 @@ tablet, so it is off: `msm.enable_ifpc=1` in the kernel's command line turns it
 on. If the GPU then hangs, or "fenced register write" or "irq fence poll
 timeout" shows up in the log, it is the first suspect.
 
+At some starts, the log has "Unable to load ... a640_zap.mdt", "gpu hw init
+failed" and "Timeout waiting for GMU OOB set GPU_SET" after about 2.5 seconds.
+Something opened the GPU before the partition with its zap shader was mounted.
+The driver switches the GPU off, without the GMU's answer, and starts it anew
+the next time it is opened. Nothing is wrong afterwards.
+
 Left out, compared with stock:
 
 * Adaptive clock distribution (ACD), which rides out dips of the supply at

@@ -23,6 +23,7 @@ struct venus_pm_ops {
 	int (*venc_power)(struct device *dev, int on);
 
 	int (*coreid_power)(struct venus_inst *inst, int on);
+	int (*core_power_cycle)(struct venus_core *core);
 
 	int (*load_scale)(struct venus_inst *inst);
 };

@@ -101,12 +101,13 @@
 
 /* The function state */
 #define S2MM005_FUNC_PD_STATE		GENMASK(7, 0)
-/* Each CC line's plug state: in the normal orientation CC1 2, CC2 4 */
+/*
+ * Each CC line's plug state: the one that the plug's CC is on reads 2. The
+ * other one reads 4 with VCONN on it, and 1 with nothing.
+ */
 #define S2MM005_FUNC_CC1_STATE		GENMASK(10, 8)
 #define S2MM005_FUNC_CC2_STATE		GENMASK(14, 12)
-/* The CC line the plug's CC is on reads this; the other one, VCONN's, 4 */
 #define S2MM005_CC_STATE_CC		2
-#define S2MM005_CC_STATE_VCONN		4
 #define S2MM005_FUNC_IS_DFP		BIT(26)
 #define S2MM005_FUNC_RP_LEVEL		GENMASK(28, 27)
 /* The cable shorts VBUS to CC, or to SBU */
@@ -515,9 +516,9 @@ static void s2mm005_start_alt_mode(struct s2mm005 *s)
 }
 
 /*
- * The orientation, from the CC lines' plug states, as Samsung's driver
- * takes it: the orientation GPIO reads normal in both orientations while
- * the port is a source. The GPIO is only the fallback.
+ * The orientation, from the CC line that the plug's CC is on: the orientation
+ * GPIO reads normal in both orientations while the port is a source. The GPIO
+ * is only the fallback.
  */
 static enum typec_orientation s2mm005_orientation(struct s2mm005 *s)
 {
@@ -525,9 +526,9 @@ static enum typec_orientation s2mm005_orientation(struct s2mm005 *s)
 	u32 cc2 = FIELD_GET(S2MM005_FUNC_CC2_STATE, s->func_state);
 	int val;
 
-	if (cc1 == S2MM005_CC_STATE_CC && cc2 == S2MM005_CC_STATE_VCONN)
+	if (cc1 == S2MM005_CC_STATE_CC && cc2 != S2MM005_CC_STATE_CC)
 		return TYPEC_ORIENTATION_NORMAL;
-	if (cc1 == S2MM005_CC_STATE_VCONN && cc2 == S2MM005_CC_STATE_CC)
+	if (cc2 == S2MM005_CC_STATE_CC && cc1 != S2MM005_CC_STATE_CC)
 		return TYPEC_ORIENTATION_REVERSE;
 
 	if (!s->orientation)

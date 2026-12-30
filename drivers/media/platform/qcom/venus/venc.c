@@ -1067,7 +1067,7 @@ static int venc_set_properties(struct venus_inst *inst)
 
 		ptype = HFI_PROPERTY_CONFIG_VENC_TARGET_BITRATE;
 		brate.bitrate = bitrate;
-		brate.layer_id = IS_IRIS1(inst->core) ? HFI_LAYER_ID_ALL : 0;
+		brate.layer_id = 0;
 
 		ret = hfi_session_set_property(inst, ptype, &brate);
 		if (ret)
@@ -1080,6 +1080,7 @@ static int venc_set_properties(struct venus_inst *inst)
 
 		ptype = HFI_PROPERTY_CONFIG_VENC_MAX_BITRATE;
 		brate.bitrate = bitrate;
+		brate.layer_id = 0;
 
 		ret = hfi_session_set_property(inst, ptype, &brate);
 		if (ret)
@@ -1157,16 +1158,13 @@ static int venc_set_properties(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
-	/* Qualcomm's driver sets IRIS1's only for clients that ask for some */
-	if (ctr->ltr_count || !IS_IRIS1(inst->core)) {
-		ptype = HFI_PROPERTY_PARAM_VENC_LTRMODE;
-		ltr_mode.ltr_count = ctr->ltr_count;
-		ltr_mode.ltr_mode = HFI_LTR_MODE_MANUAL;
-		ltr_mode.trust_mode = 1;
-		ret = hfi_session_set_property(inst, ptype, &ltr_mode);
-		if (ret)
-			return ret;
-	}
+	ptype = HFI_PROPERTY_PARAM_VENC_LTRMODE;
+	ltr_mode.ltr_count = ctr->ltr_count;
+	ltr_mode.ltr_mode = HFI_LTR_MODE_MANUAL;
+	ltr_mode.trust_mode = 1;
+	ret = hfi_session_set_property(inst, ptype, &ltr_mode);
+	if (ret)
+		return ret;
 
 	switch (inst->hfi_codec) {
 	case HFI_VIDEO_CODEC_H264:

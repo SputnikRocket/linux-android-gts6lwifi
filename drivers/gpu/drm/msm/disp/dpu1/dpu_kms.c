@@ -1039,7 +1039,7 @@ static int dpu_irq_postinstall(struct msm_kms *kms)
 
 static void dpu_kms_mdp_snapshot(struct msm_disp_state *disp_state, struct msm_kms *kms)
 {
-	int i;
+	int i, j;
 	struct dpu_kms *dpu_kms;
 	const struct dpu_mdss_cfg *cat;
 	void __iomem *base;
@@ -1107,6 +1107,20 @@ static void dpu_kms_mdp_snapshot(struct msm_disp_state *disp_state, struct msm_k
 						    base + cat->sspp[i].sblk->csc_blk.base,
 						    "%s_%s", cat->sspp[i].name,
 						    cat->sspp[i].sblk->csc_blk.name);
+
+		if (cat->sspp[i].sblk && cat->sspp[i].sblk->gamut_blk.len > 0)
+			msm_disp_snapshot_add_block(disp_state, cat->sspp[i].sblk->gamut_blk.len,
+						    base + cat->sspp[i].sblk->gamut_blk.base,
+						    "%s_%s", cat->sspp[i].name,
+						    cat->sspp[i].sblk->gamut_blk.name);
+
+		for (j = 0; cat->sspp[i].sblk && j < ARRAY_SIZE(cat->sspp[i].sblk->dgm_blk); j++) {
+			const struct dpu_pp_blk *dgm = &cat->sspp[i].sblk->dgm_blk[j];
+
+			if (dgm->len > 0)
+				msm_disp_snapshot_add_block(disp_state, dgm->len, base + dgm->base,
+							    "%s_%s", cat->sspp[i].name, dgm->name);
+		}
 	}
 
 	/* dump LM sub-blocks HW regs info */

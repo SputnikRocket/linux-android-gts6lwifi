@@ -18,7 +18,14 @@ From the review of the driver against stock's, all to be tested: the driver
 starts the controller again when it reports an error or no longer answers,
 puts it in its charger mode while the port has a charger, and reports palms as
 such, for Android to cancel. The controller decides what a palm is; if it
-takes a finger for one, that touch is lost.
+takes a finger for one, that touch is lost. A palm can count as a touch for the
+moment that the controller takes to tell.
+
+On the tablet (build 181), palms are cancelled, but a finger didn't draw either
+while one was on the screen. The driver lifted every contact that the
+controller had no event for at an interrupt, which Samsung's doesn't. It no
+longer does (to be tested). If a finger is still lost, `getevent -lt` tells
+whether the controller takes it for a palm, too.
 
 Attributes for what the controller can do besides
 (Documentation/ABI/testing/sysfs-driver-input-fts1ba90a), all to be tested on
@@ -215,3 +222,6 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-28 `ba6c75938` **Input: fts1ba90a: Report single taps with the panel off, if asked to**
   For Android's "Tap to check tablet".
+
+- 2026-12-30 `fb9f18483` **Input: fts1ba90a: Don't lift contacts that have no event**
+  A palm's events ended the finger's touch next to it.

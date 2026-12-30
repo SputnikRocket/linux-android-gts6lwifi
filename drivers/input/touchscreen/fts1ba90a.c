@@ -1313,8 +1313,8 @@ static int fts1ba90a_probe(struct i2c_client *client)
 		return dev_err_probe(dev, -EINVAL,
 				     "touchscreen-size-x/y are required\n");
 
-	ret = input_mt_init_slots(ts->input, FTS_MAX_FINGERS,
-				  INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
+	/* The controller reports each release, and not each contact each time */
+	ret = input_mt_init_slots(ts->input, FTS_MAX_FINGERS, INPUT_MT_DIRECT);
 	if (ret)
 		return ret;
 

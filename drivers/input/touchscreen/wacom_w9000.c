@@ -87,7 +87,6 @@
 #define MSG_GESTURE_BUTTON	BIT(5)		/* byte 0: with the side button */
 #define MSG_GESTURE_ID_MASK	GENMASK(3, 0)	/* byte 6 */
 #define MSG_GESTURE_HOVER	2
-#define MSG_GESTURE_DOUBLE_TAP	4
 
 /* Notices, by byte 1 */
 #define MSG_NOTICE_ERROR	0
@@ -114,7 +113,7 @@
  * @msg_typed: messages say what they are in their first byte's lower half
  * @has_tilt: the query has the tilt's range, and messages have the tilt
  * @has_survey: has survey modes, in which it only senses the pen in its slot,
- *		or also watches for a few gestures of the pen on the screen
+ *		or also watches for the pen's button over the screen
  * @has_charger: charges the pen in its slot, for its button's Bluetooth radio
  * @has_cover: can compensate for the metal and the magnets of a keyboard cover
  */
@@ -779,34 +778,24 @@ static void wacom_w9000_report_tilt(struct wacom_w9000_data *wacom_data,
 }
 
 /*
- * A gesture on the dark screen: the pen's side button pressed over it, to
- * write a note, or a double tap, to turn it on
+ * The pen's side button was pressed over the dark screen, to write a note.
+ * Samsung's driver also knows a double tap, but none of its W9021 firmware
+ * ever reports one.
  */
 static void wacom_w9000_gesture(struct wacom_w9000_data *wacom_data, const u8 *data)
 {
-	unsigned int key;
-
 	/* A message from before the screen was turned on */
 	if (wacom_data->mode != WACOM_W9000_SURVEY_GESTURES)
 		return;
 
-	switch (data[6] & MSG_GESTURE_ID_MASK) {
-	case MSG_GESTURE_HOVER:
-		if (!(data[0] & MSG_GESTURE_BUTTON))
-			return;
-		key = KEY_MEMO;
-		break;
-	case MSG_GESTURE_DOUBLE_TAP:
-		key = KEY_WAKEUP;
-		break;
-	default:
+	if ((data[6] & MSG_GESTURE_ID_MASK) != MSG_GESTURE_HOVER ||
+	    !(data[0] & MSG_GESTURE_BUTTON))
 		return;
-	}
 
 	pm_wakeup_event(&wacom_data->client->dev, 0);
-	input_report_key(wacom_data->input_dev, key, 1);
+	input_report_key(wacom_data->input_dev, KEY_MEMO, 1);
 	input_sync(wacom_data->input_dev);
-	input_report_key(wacom_data->input_dev, key, 0);
+	input_report_key(wacom_data->input_dev, KEY_MEMO, 0);
 	input_sync(wacom_data->input_dev);
 }
 
@@ -1295,10 +1284,8 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	 * controller a wakeup source (the I2C core then arms its interrupt to
 	 * wake the system while power/wakeup is enabled)
 	 */
-	if (wacom_data->variant->has_survey && device_can_wakeup(dev)) {
+	if (wacom_data->variant->has_survey && device_can_wakeup(dev))
 		input_set_capability(input_dev, EV_KEY, KEY_MEMO);
-		input_set_capability(input_dev, EV_KEY, KEY_WAKEUP);
-	}
 
 	input_set_abs_params(input_dev, ABS_X, 0, wacom_data->prop.max_x, 4, 0);
 	input_set_abs_params(input_dev, ABS_Y, 0, wacom_data->prop.max_y, 4, 0);

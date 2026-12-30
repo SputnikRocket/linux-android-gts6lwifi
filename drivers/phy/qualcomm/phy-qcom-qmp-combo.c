@@ -4196,6 +4196,14 @@ static int qmp_combo_dp_init(struct phy *phy)
 	const struct qmp_phy_cfg *cfg = qmp->cfg;
 	int ret;
 
+	/*
+	 * AUX needs the clocks as long as the PHY is initialized, not just
+	 * while it is powered on, and the USB controller may be asleep
+	 */
+	ret = pm_runtime_resume_and_get(qmp->dev);
+	if (ret)
+		return ret;
+
 	mutex_lock(&qmp->phy_mutex);
 
 	ret = qmp_combo_com_init(qmp, false);
@@ -4208,6 +4216,9 @@ static int qmp_combo_dp_init(struct phy *phy)
 
 out_unlock:
 	mutex_unlock(&qmp->phy_mutex);
+	if (ret)
+		pm_runtime_put(qmp->dev);
+
 	return ret;
 }
 
@@ -4222,6 +4233,8 @@ static int qmp_combo_dp_exit(struct phy *phy)
 	qmp->dp_init_count--;
 
 	mutex_unlock(&qmp->phy_mutex);
+
+	pm_runtime_put(qmp->dev);
 
 	return 0;
 }
@@ -4920,10 +4933,15 @@ static int qmp_combo_typec_switch_set(struct typec_switch_dev *sw,
 	if (orientation == TYPEC_ORIENTATION_NONE)
 		return 0;
 
-	guard(mutex)(&qmp->phy_mutex);
+	/* Not while the PHY is suspended, or becomes so: its clocks are off then */
+	pm_runtime_get_sync(qmp->dev);
 
-	qmp->typec_orientation = orientation;
-	qmp_combo_typec_apply(qmp);
+	scoped_guard(mutex, &qmp->phy_mutex) {
+		qmp->typec_orientation = orientation;
+		qmp_combo_typec_apply(qmp);
+	}
+
+	pm_runtime_put(qmp->dev);
 
 	return 0;
 }
@@ -4933,8 +4951,6 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 	struct qmp_combo *qmp = typec_mux_get_drvdata(mux);
 	enum qmpphy_mode new_mode;
 	unsigned int svid;
-
-	guard(mutex)(&qmp->phy_mutex);
 
 	if (state->alt)
 		svid = state->alt->svid;
@@ -4963,8 +4979,14 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 		new_mode = QMPPHY_MODE_USB3_ONLY;
 	}
 
-	qmp->typec_mode = new_mode;
-	qmp_combo_typec_apply(qmp);
+	pm_runtime_get_sync(qmp->dev);
+
+	scoped_guard(mutex, &qmp->phy_mutex) {
+		qmp->typec_mode = new_mode;
+		qmp_combo_typec_apply(qmp);
+	}
+
+	pm_runtime_put(qmp->dev);
 
 	return 0;
 }

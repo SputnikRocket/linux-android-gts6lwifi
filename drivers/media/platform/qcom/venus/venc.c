@@ -686,13 +686,7 @@ static void venc_pm_touch(struct venus_inst *inst)
 }
 
 /* 720p at 30 frames per second, in macroblocks (16x16) */
-#define VENC_IRIS1_CBR_MBS_720P30	(DIV_ROUND_UP(1280, 16) * DIV_ROUND_UP(720, 16) * 30)
-
-static u32 venc_mbs_per_sec(struct venus_inst *inst)
-{
-	return DIV_ROUND_UP(inst->out_width, 16) * DIV_ROUND_UP(inst->out_height, 16) *
-	       inst->fps;
-}
+#define VENC_IRIS1_CBR_MBS_ONE_PIPE	(DIV_ROUND_UP(1280, 16) * DIV_ROUND_UP(720, 16) * 30)
 
 /*
  * The encoder runs on both of IRIS1's pipes, as the decoder does, except
@@ -703,10 +697,13 @@ static u32 venc_mbs_per_sec(struct venus_inst *inst)
 static void venc_decide_work_route(struct venus_inst *inst)
 {
 	struct venc_controls *ctr = &inst->controls.enc;
-	u32 route;
+	u32 mbs, route;
 
 	if (!IS_IRIS1(inst->core))
 		return;
+
+	mbs = DIV_ROUND_UP(inst->out_width, 16) * DIV_ROUND_UP(inst->out_height, 16) *
+	      inst->fps;
 
 	route = inst->core->res->num_vpp_pipes;
 	if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_VP8)
@@ -714,7 +711,7 @@ static void venc_decide_work_route(struct venus_inst *inst)
 	else if (ctr->bitrate_mode != V4L2_MPEG_VIDEO_BITRATE_MODE_CQ &&
 		 (ctr->multi_slice_mode == V4L2_MPEG_VIDEO_MULTI_SLICE_MODE_MAX_BYTES ||
 		  (ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CBR &&
-		   venc_mbs_per_sec(inst) <= VENC_IRIS1_CBR_MBS_720P30)))
+		   mbs <= VENC_IRIS1_CBR_MBS_ONE_PIPE)))
 		route = 1;
 
 	inst->clk_data.work_route = route;
@@ -1024,21 +1021,6 @@ static int venc_set_properties(struct venus_inst *inst)
 	ret = hfi_session_set_property(inst, ptype, &rate_control);
 	if (ret)
 		return ret;
-
-	if (IS_IRIS1(inst->core) && inst->fmt_cap->pixfmt != V4L2_PIX_FMT_VP8 &&
-	    (rate_control == HFI_RATE_CONTROL_CBR_VFR ||
-	     rate_control == HFI_RATE_CONTROL_CBR_CFR)) {
-		struct hfi_vbv_hrd_buf_size hrd;
-
-		/* How far the bitrate may stray, as Qualcomm's driver has it */
-		hrd.buf_size_ms = venc_mbs_per_sec(inst) <= VENC_IRIS1_CBR_MBS_720P30 ?
-				  500 : 1000;
-
-		ptype = HFI_PROPERTY_CONFIG_VENC_VBV_HRD_BUF_SIZE;
-		ret = hfi_session_set_property(inst, ptype, &hrd);
-		if (ret)
-			return ret;
-	}
 
 	if (rate_control == HFI_RATE_CONTROL_CQ && ctr->const_quality) {
 		struct hfi_heic_frame_quality quality = {};

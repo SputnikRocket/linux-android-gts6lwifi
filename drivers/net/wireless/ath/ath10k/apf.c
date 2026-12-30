@@ -5,6 +5,10 @@
  * The firmware has an interpreter that runs a program of user space on each
  * received frame, and drops the frame if the program says so. This keeps
  * unwanted broadcast and multicast traffic from waking up the host.
+ *
+ * The program sees the frame in the format that the host has chosen for its
+ * received frames. Programs are written for Ethernet frames, so the filter can
+ * only be offered in that mode.
  */
 
 #include <net/cfg80211.h>
@@ -360,6 +364,7 @@ void ath10k_apf_start(struct ath10k *ar)
 
 	if (ar->running_fw->fw_file.wmi_op_version != ATH10K_FW_WMI_OP_VERSION_TLV ||
 	    !test_bit(WMI_SERVICE_BPF_OFFLOAD, ar->wmi.svc_map) ||
+	    ar->wmi.rx_decap_mode != ATH10K_HW_TXRX_ETHERNET ||
 	    ar->apf.version)
 		return;
 

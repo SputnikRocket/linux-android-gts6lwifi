@@ -2697,7 +2697,14 @@ static int ath10k_core_init_firmware_features(struct ath10k *ar)
 		return -EINVAL;
 	}
 
-	ar->wmi.rx_decap_mode = ATH10K_HW_TXRX_NATIVE_WIFI;
+	/* The firmware of WCN3990 runs the packet filter of user space on frames
+	 * in this format, and the filter expects Ethernet frames.
+	 */
+	if (QCA_REV_WCN3990(ar))
+		ar->wmi.rx_decap_mode = ATH10K_HW_TXRX_ETHERNET;
+	else
+		ar->wmi.rx_decap_mode = ATH10K_HW_TXRX_NATIVE_WIFI;
+
 	switch (ath10k_cryptmode_param) {
 	case ATH10K_CRYPT_MODE_HW:
 		clear_bit(ATH10K_FLAG_RAW_MODE, &ar->dev_flags);

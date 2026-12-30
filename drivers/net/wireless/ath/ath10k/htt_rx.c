@@ -1610,47 +1610,19 @@ static void ath10k_htt_rx_h_undecap_nwifi(struct ath10k *ar,
 	ether_addr_copy(ieee80211_get_SA(hdr), sa);
 }
 
-static void *ath10k_htt_rx_h_find_rfc1042(struct ath10k *ar,
-					  struct sk_buff *msdu,
-					  enum htt_rx_mpdu_encrypt_type enctype)
+/* Put the LLC/SNAP header back that the Ethernet decapsulation took off. A
+ * length in place of the type means that the frame still has its LLC header.
+ */
+static void ath10k_htt_rx_h_push_rfc1042(struct sk_buff *msdu, __be16 proto)
 {
-	struct ieee80211_hdr *hdr;
-	struct ath10k_hw_params *hw = &ar->hw_params;
-	struct htt_rx_desc *rxd;
-	struct rx_msdu_end_common *rxd_msdu_end_common;
-	u8 *rxd_rx_hdr_status;
-	size_t hdr_len, crypto_len;
-	void *rfc1042;
-	bool is_first, is_last, is_amsdu;
-	int bytes_aligned = ar->hw_params.decap_align_bytes;
+	struct rfc1042_hdr *rfc1042;
 
-	rxd = HTT_RX_BUF_TO_RX_DESC(hw,
-				    (void *)msdu->data - hw->rx_desc_ops->rx_desc_size);
+	if (!eth_proto_is_802_3(proto))
+		return;
 
-	rxd_msdu_end_common = ath10k_htt_rx_desc_get_msdu_end(hw, rxd);
-	rxd_rx_hdr_status = ath10k_htt_rx_desc_get_rx_hdr_status(hw, rxd);
-	hdr = (void *)rxd_rx_hdr_status;
-
-	is_first = !!(rxd_msdu_end_common->info0 &
-		      __cpu_to_le32(RX_MSDU_END_INFO0_FIRST_MSDU));
-	is_last = !!(rxd_msdu_end_common->info0 &
-		     __cpu_to_le32(RX_MSDU_END_INFO0_LAST_MSDU));
-	is_amsdu = !(is_first && is_last);
-
-	rfc1042 = hdr;
-
-	if (is_first) {
-		hdr_len = ieee80211_hdrlen(hdr->frame_control);
-		crypto_len = ath10k_htt_rx_crypto_param_len(ar, enctype);
-
-		rfc1042 += round_up(hdr_len, bytes_aligned) +
-			   round_up(crypto_len, bytes_aligned);
-	}
-
-	if (is_amsdu)
-		rfc1042 += sizeof(struct amsdu_subframe_hdr);
-
-	return rfc1042;
+	rfc1042 = skb_push(msdu, sizeof(*rfc1042));
+	ether_addr_copy((u8 *)rfc1042, rfc1042_header);
+	rfc1042->snap_type = proto;
 }
 
 static void ath10k_htt_rx_h_undecap_eth(struct ath10k *ar,
@@ -1663,7 +1635,7 @@ static void ath10k_htt_rx_h_undecap_eth(struct ath10k *ar,
 	struct ieee80211_hdr *hdr;
 	struct ethhdr *eth;
 	size_t hdr_len;
-	void *rfc1042;
+	__be16 proto;
 	u8 da[ETH_ALEN];
 	u8 sa[ETH_ALEN];
 	int l3_pad_bytes;
@@ -1674,10 +1646,6 @@ static void ath10k_htt_rx_h_undecap_eth(struct ath10k *ar,
 	 * [eth header] <-- replaced with 802.11 hdr & rfc1042/llc
 	 * [payload]
 	 */
-
-	rfc1042 = ath10k_htt_rx_h_find_rfc1042(ar, msdu, enctype);
-	if (WARN_ON_ONCE(!rfc1042))
-		return;
 
 	rxd = HTT_RX_BUF_TO_RX_DESC(hw,
 				    (void *)msdu->data - hw->rx_desc_ops->rx_desc_size);
@@ -1690,11 +1658,10 @@ static void ath10k_htt_rx_h_undecap_eth(struct ath10k *ar,
 	eth = (struct ethhdr *)msdu->data;
 	ether_addr_copy(da, eth->h_dest);
 	ether_addr_copy(sa, eth->h_source);
+	proto = eth->h_proto;
 	skb_pull(msdu, sizeof(struct ethhdr));
 
-	/* push rfc1042/llc/snap */
-	memcpy(skb_push(msdu, sizeof(struct rfc1042_hdr)), rfc1042,
-	       sizeof(struct rfc1042_hdr));
+	ath10k_htt_rx_h_push_rfc1042(msdu, proto);
 
 	/* push original 802.11 header */
 	hdr = (struct ieee80211_hdr *)first_hdr;
@@ -3241,6 +3208,51 @@ static void ath10k_htt_rx_h_rx_offload_prot(struct ieee80211_rx_status *status,
 			RX_FLAG_MMIC_STRIPPED;
 }
 
+/* Offloaded frames have no Rx descriptor with the original 802.11 header, so
+ * make one up. They were received without errors, but the Ethernet header can't
+ * tell whether they were protected: say so, as for the ones in native wifi.
+ */
+static bool ath10k_htt_rx_h_offload_undecap_eth(struct ath10k *ar,
+						struct sk_buff *msdu,
+						u32 vdev_id)
+{
+	struct ieee80211_hdr_3addr hdr = {};
+	struct ath10k_vif *arvif;
+	struct ethhdr eth;
+	__le16 fc;
+
+	arvif = ath10k_get_arvif(ar, vdev_id);
+	if (!arvif || msdu->len < sizeof(eth))
+		return false;
+
+	memcpy(&eth, msdu->data, sizeof(eth));
+	fc = cpu_to_le16(IEEE80211_FTYPE_DATA | IEEE80211_STYPE_DATA |
+			 IEEE80211_FCTL_PROTECTED);
+
+	switch (arvif->vif->type) {
+	case NL80211_IFTYPE_STATION:
+		hdr.frame_control = fc | cpu_to_le16(IEEE80211_FCTL_FROMDS);
+		ether_addr_copy(hdr.addr1, eth.h_dest);
+		ether_addr_copy(hdr.addr2, arvif->bssid);
+		ether_addr_copy(hdr.addr3, eth.h_source);
+		break;
+	case NL80211_IFTYPE_AP:
+		hdr.frame_control = fc | cpu_to_le16(IEEE80211_FCTL_TODS);
+		ether_addr_copy(hdr.addr1, arvif->vif->addr);
+		ether_addr_copy(hdr.addr2, eth.h_source);
+		ether_addr_copy(hdr.addr3, eth.h_dest);
+		break;
+	default:
+		return false;
+	}
+
+	skb_pull(msdu, sizeof(eth));
+	ath10k_htt_rx_h_push_rfc1042(msdu, eth.h_proto);
+	memcpy(skb_push(msdu, sizeof(hdr)), &hdr, sizeof(hdr));
+
+	return true;
+}
+
 static void ath10k_htt_rx_h_rx_offload(struct ath10k *ar,
 				       struct sk_buff_head *list)
 {
@@ -3249,6 +3261,7 @@ static void ath10k_htt_rx_h_rx_offload(struct ath10k *ar,
 	struct htt_rx_offload_msdu *rx;
 	struct sk_buff *msdu;
 	size_t offset;
+	u8 vdev_id;
 
 	while ((msdu = __skb_dequeue(list))) {
 		/* Offloaded frames don't have Rx descriptor. Instead they have
@@ -3256,6 +3269,7 @@ static void ath10k_htt_rx_h_rx_offload(struct ath10k *ar,
 		 */
 
 		rx = (void *)msdu->data;
+		vdev_id = rx->vdev_id;
 
 		skb_put(msdu, sizeof(*rx));
 		skb_pull(msdu, sizeof(*rx));
@@ -3267,6 +3281,12 @@ static void ath10k_htt_rx_h_rx_offload(struct ath10k *ar,
 		}
 
 		skb_put(msdu, __le16_to_cpu(rx->msdu_len));
+
+		if (ar->wmi.rx_decap_mode == ATH10K_HW_TXRX_ETHERNET &&
+		    !ath10k_htt_rx_h_offload_undecap_eth(ar, msdu, vdev_id)) {
+			dev_kfree_skb_any(msdu);
+			continue;
+		}
 
 		/* Offloaded rx header length isn't multiple of 2 nor 4 so the
 		 * actual payload is unaligned. Align the frame.  Otherwise
@@ -3286,7 +3306,7 @@ static void ath10k_htt_rx_h_rx_offload(struct ath10k *ar,
 		status->flag |= RX_FLAG_NO_SIGNAL_VAL;
 
 		ath10k_htt_rx_h_rx_offload_prot(status, msdu);
-		ath10k_htt_rx_h_channel(ar, status, NULL, rx->vdev_id);
+		ath10k_htt_rx_h_channel(ar, status, NULL, vdev_id);
 		ath10k_htt_rx_h_queue_msdu(ar, status, msdu);
 	}
 }

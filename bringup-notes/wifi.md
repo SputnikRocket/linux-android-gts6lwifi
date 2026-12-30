@@ -304,3 +304,16 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   Build 179 dropped the firmware's answer, so Wi-Fi RTT was missing. To be
   tested: if "invalid ftm event" is still in the log, the bytes behind it show
   the format.
+
+- 2026-12-30 `08d7ae2c3` **wifi: ath10k: undecap offloaded and A-MSDU frames from Ethernet format**
+  For the next commit.
+
+- 2026-12-30 `faebe964b` **wifi: ath10k: receive Ethernet frames on WCN3990**
+  Build 181 joined networks, but got no address: the firmware's packet filter
+  (`94ab8deba`) runs on the frames in the format that they are received in,
+  802.11's so far, and dropped them all. This changes how every received frame
+  arrives, so check Wi-Fi first in the next test: address, speed, Wi-Fi after
+  sleep. Stock always uses this format.
+
+- 2026-12-30 `381062f62` **wifi: ath10k: only offer the packet filter for Ethernet frames**
+  So that no other mode can bring the fault back.

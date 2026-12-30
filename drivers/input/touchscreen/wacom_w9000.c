@@ -47,13 +47,26 @@
 #define CMD_COVER_ON		0x81	/* compensate for the keyboard cover */
 #define CMD_CHARGE_OFF		0xe8	/* the pen in its slot */
 #define CMD_CHARGE_ON		0xe9	/* the default */
+#define CMD_CHARGE_RESET	0xea	/* the pen's radio, then charge for a minute */
+#define CMD_CHARGE_START	0xeb	/* have the pen take the charge, for a minute */
+#define CMD_CHARGE_KEEP_OFF	0xed
 #define CMD_CHARGE_QUERY	0xee
+#define CMD_CHARGE_FULL		0xf3	/* go on until the pen is full */
 
 /* The controller takes this long to go into the survey mode */
 #define SURVEY_DELAY_MS		300
 
 /* The controller takes this long to stop scanning */
 #define SCAN_STOP_DELAY_MS	50
+
+/* The pen settles in its slot, before its charger is started */
+#define CHARGE_INSERTED_DELAY_MS 1000
+
+/* The charger needs this long between two commands */
+#define CHARGE_DELAY_MS		600
+
+/* The pen's radio is reset, and starts again */
+#define CHARGE_RESET_DELAY_MS	5000
 
 /* How long to leave the controller without power to reset it */
 #define RESET_OFF_MS		100
@@ -112,6 +125,28 @@ struct wacom_w9000_variant {
 	const char *name;
 };
 
+/*
+ * What Samsung's software sends the charger. A pen that is only put into its
+ * slot doesn't charge, or at most for a minute: its charge has to be started,
+ * and told to go on. Reset, the pen forgets the host it was paired with, and
+ * can be found over Bluetooth again.
+ */
+static const struct {
+	u8 command;
+	unsigned int delay_ms;
+} wacom_w9000_charge_steps[] = {
+#define CHARGE_STEP_RESET	0
+	{ CMD_CHARGE_KEEP_OFF, CHARGE_DELAY_MS },
+	{ CMD_CHARGE_START, CHARGE_DELAY_MS + 100 },
+	{ CMD_CHARGE_RESET, CHARGE_RESET_DELAY_MS },
+#define CHARGE_STEP_START	3
+	{ CMD_CHARGE_KEEP_OFF, CHARGE_DELAY_MS },
+	{ CMD_CHARGE_START, CHARGE_DELAY_MS },
+	{ CMD_CHARGE_FULL, CHARGE_DELAY_MS },
+};
+
+#define CHARGE_STEPS_DONE	ARRAY_SIZE(wacom_w9000_charge_steps)
+
 enum wacom_w9000_mode {
 	WACOM_W9000_OFF,
 	/* Powered, sensing the pen in its slot only */
@@ -159,6 +194,15 @@ struct wacom_w9000_data {
 	bool charge_inhibit;
 	/* The controller doesn't charge it: it was told so, or stopped */
 	bool charge_off;
+	/* The pen was put into its slot, or the controller started */
+	bool charge_restart;
+	/* The charger was sent a command, and userspace not told of it yet */
+	bool charge_busy;
+	/* The next of wacom_w9000_charge_steps */
+	unsigned int charge_step;
+	/* When the charger takes its next command, in jiffies */
+	unsigned long charge_time;
+	struct delayed_work charge_work;
 
 	/* The panel is on, or not followed */
 	bool panel_on;
@@ -288,15 +332,17 @@ static void wacom_w9000_report_pen_inserted(struct wacom_w9000_data *wacom_data)
 	}
 
 	if (wacom_data->charger &&
-	    !!test_bit(SW_PEN_INSERTED, wacom_data->input_dev->sw) != !!inserted)
+	    !!test_bit(SW_PEN_INSERTED, wacom_data->input_dev->sw) != !!inserted) {
+		if (inserted)
+			WRITE_ONCE(wacom_data->charge_restart, true);
 		power_supply_changed(wacom_data->charger);
+	}
 
 	input_report_switch(wacom_data->input_dev, SW_PEN_INSERTED, inserted);
 	input_sync(wacom_data->input_dev);
 
-	/* The pen makes no gestures while it is in its slot */
-	if (device_may_wakeup(&wacom_data->client->dev))
-		schedule_work(&wacom_data->update_work);
+	/* The pen is charged in its slot, and makes no gestures there */
+	schedule_work(&wacom_data->update_work);
 }
 
 static void wacom_w9000_enable_irqs(struct wacom_w9000_data *wacom_data)
@@ -335,6 +381,7 @@ static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 	wacom_data->mode = WACOM_W9000_SCAN;
 	wacom_data->cover = false;
 	WRITE_ONCE(wacom_data->charge_off, false);
+	WRITE_ONCE(wacom_data->charge_restart, true);
 	wacom_w9000_enable_irqs(wacom_data);
 
 	return 0;
@@ -507,30 +554,90 @@ static int wacom_w9000_update_cover(struct wacom_w9000_data *wacom_data)
 	return 0;
 }
 
-/* Tell the controller, while it is powered, whether to charge the pen */
-static int wacom_w9000_update_charge(struct wacom_w9000_data *wacom_data)
+/*
+ * Send the pen's charger its next command, if there is one and the controller
+ * is powered, and come back for the one after it
+ */
+static void wacom_w9000_update_charge(struct wacom_w9000_data *wacom_data)
 {
+	struct device *dev = &wacom_data->client->dev;
 	bool inhibit = wacom_data->charge_inhibit;
-	const u8 command = inhibit ? CMD_CHARGE_OFF : CMD_CHARGE_ON;
+	unsigned int delay_ms = CHARGE_DELAY_MS;
+	unsigned long now = jiffies;
+	bool toggle;
+	u8 command;
 	int res;
 
-	if (!wacom_data->charger || wacom_data->mode == WACOM_W9000_OFF ||
-	    READ_ONCE(wacom_data->charge_off) == inhibit)
-		return 0;
+	lockdep_assert_held(&wacom_data->input_dev->mutex);
+
+	/* Goes on with the next update otherwise */
+	if (!wacom_data->charger || wacom_data->suspended ||
+	    wacom_data->mode == WACOM_W9000_OFF)
+		return;
+
+	if (xchg(&wacom_data->charge_restart, false)) {
+		wacom_data->charge_step = CHARGE_STEP_START;
+		wacom_data->charge_time = now + msecs_to_jiffies(CHARGE_INSERTED_DELAY_MS);
+	}
+
+	if (gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio) <= 0)
+		wacom_data->charge_step = CHARGE_STEPS_DONE;
+
+	toggle = READ_ONCE(wacom_data->charge_off) != inhibit;
+	if (!toggle && !wacom_data->charge_busy &&
+	    (inhibit || wacom_data->charge_step == CHARGE_STEPS_DONE))
+		return;
+
+	if (time_before(now, wacom_data->charge_time)) {
+		unsigned long delay = wacom_data->charge_time - now;
+
+		pm_wakeup_event(dev, jiffies_to_msecs(delay));
+		schedule_delayed_work(&wacom_data->charge_work, delay);
+		return;
+	}
+
+	if (toggle) {
+		command = inhibit ? CMD_CHARGE_OFF : CMD_CHARGE_ON;
+	} else if (!inhibit && wacom_data->charge_step < CHARGE_STEPS_DONE) {
+		command = wacom_w9000_charge_steps[wacom_data->charge_step].command;
+		delay_ms = wacom_w9000_charge_steps[wacom_data->charge_step].delay_ms;
+	} else {
+		wacom_data->charge_busy = false;
+		power_supply_changed(wacom_data->charger);
+		return;
+	}
 
 	wacom_w9000_wait_survey(wacom_data);
 
 	res = i2c_master_send(wacom_data->client, &command, sizeof(command));
 	if (res != sizeof(command)) {
-		dev_err(&wacom_data->client->dev, "Failed to turn the pen's charger %s: %d\n",
-			inhibit ? "off" : "on", res);
-		return res < 0 ? res : -EIO;
+		dev_err(dev, "Failed to send the pen's charger %#x: %d\n", command, res);
+		wacom_data->charge_step = CHARGE_STEPS_DONE;
+		wacom_data->charge_busy = false;
+		return;
 	}
 
-	WRITE_ONCE(wacom_data->charge_off, inhibit);
-	power_supply_changed(wacom_data->charger);
+	dev_dbg(dev, "charger: sent %#x\n", command);
 
-	return 0;
+	if (toggle)
+		WRITE_ONCE(wacom_data->charge_off, inhibit);
+	else
+		wacom_data->charge_step++;
+
+	wacom_data->charge_busy = true;
+	wacom_data->charge_time = jiffies + msecs_to_jiffies(delay_ms);
+	pm_wakeup_event(dev, delay_ms);
+	schedule_delayed_work(&wacom_data->charge_work, msecs_to_jiffies(delay_ms));
+}
+
+static void wacom_w9000_charge_work(struct work_struct *work)
+{
+	struct wacom_w9000_data *wacom_data =
+		container_of(to_delayed_work(work), struct wacom_w9000_data, charge_work);
+
+	guard(mutex)(&wacom_data->input_dev->mutex);
+
+	wacom_w9000_update_charge(wacom_data);
 }
 
 /*
@@ -584,7 +691,9 @@ static int wacom_w9000_update(struct wacom_w9000_data *wacom_data, bool open)
 	if (error)
 		return error;
 
-	return wacom_w9000_update_charge(wacom_data);
+	wacom_w9000_update_charge(wacom_data);
+
+	return 0;
 }
 
 static void wacom_w9000_update_work(struct work_struct *work)
@@ -812,10 +921,7 @@ static irqreturn_t wacom_w9000_pen_inserted_interrupt(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-/*
- * Whether the charger says that it charges the pen in the slot, or -ENODATA:
- * the power supply core drops an event whose properties fail to read otherwise
- */
+/* Whether the charger says that it charges the pen in the slot, or -ENODATA */
 static int wacom_w9000_query_charge(struct wacom_w9000_data *wacom_data)
 {
 	/* By the state: off, start, transit, reset, after start, after reset, ... */
@@ -829,6 +935,10 @@ static int wacom_w9000_query_charge(struct wacom_w9000_data *wacom_data)
 
 	if (wacom_data->suspended || wacom_data->mode == WACOM_W9000_OFF)
 		return -ENODATA;
+
+	/* Not to come between the commands that start it */
+	if (wacom_data->charge_busy)
+		return !wacom_data->charge_inhibit;
 
 	wacom_w9000_wait_survey(wacom_data);
 
@@ -845,6 +955,8 @@ static int wacom_w9000_query_charge(struct wacom_w9000_data *wacom_data)
 
 		if (wacom_w9000_recv(wacom_data->client, sizeof(data), data))
 			continue;
+
+		dev_dbg(&wacom_data->client->dev, "charger: %*ph\n", (int)sizeof(data), data);
 
 		if (!((data[0] & MSG_TYPE_MASK) == MSG_TYPE_NOTICE &&
 		      data[1] == MSG_NOTICE_CHARGE) &&
@@ -885,10 +997,13 @@ static int wacom_w9000_charger_get_property(struct power_supply *psy,
 		ret = gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio);
 		if (ret > 0)
 			ret = wacom_w9000_query_charge(wacom_data);
-		if (ret < 0)
+		if (ret == -ENODATA)
+			val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
+		else if (ret < 0)
 			return ret;
-		val->intval = ret ? POWER_SUPPLY_STATUS_CHARGING :
-				    POWER_SUPPLY_STATUS_NOT_CHARGING;
+		else
+			val->intval = ret ? POWER_SUPPLY_STATUS_CHARGING :
+					    POWER_SUPPLY_STATUS_NOT_CHARGING;
 		return 0;
 	case POWER_SUPPLY_PROP_PRESENT:
 		ret = gpiod_get_value_cansleep(wacom_data->pen_inserted_gpio);
@@ -931,6 +1046,13 @@ static int wacom_w9000_charger_set_property(struct power_supply *psy,
 	}
 
 	guard(mutex)(&wacom_data->input_dev->mutex);
+
+	/*
+	 * Userspace has no other way to have a pen found that is paired with
+	 * something else: allowed to charge again, the pen starts afresh
+	 */
+	if (wacom_data->charge_inhibit && !inhibit)
+		wacom_data->charge_step = CHARGE_STEP_RESET;
 
 	WRITE_ONCE(wacom_data->charge_inhibit, inhibit);
 
@@ -1091,6 +1213,12 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	input_set_drvdata(input_dev, wacom_data);
 
 	error = devm_work_autocancel(dev, &wacom_data->update_work, wacom_w9000_update_work);
+	if (error)
+		return error;
+
+	wacom_data->charge_step = CHARGE_STEPS_DONE;
+	error = devm_delayed_work_autocancel(dev, &wacom_data->charge_work,
+					     wacom_w9000_charge_work);
 	if (error)
 		return error;
 

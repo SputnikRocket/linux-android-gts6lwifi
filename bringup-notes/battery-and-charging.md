@@ -436,3 +436,10 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
   Android's health and thermal HALs: it waited for the dock's device to bind
   to a driver, which it never does. Reproduced and fixed in a small kernel on
   a PC with stand-ins for both drivers; not run on the tablet yet.
+
+- 2026-12-30 `5b068aae5` **power: supply: sm5705_fuel_gauge: Start the average over with a charger**
+  On build 181, Android showed no charging time at first, then 11 hours. In a
+  replay of the currents logged then, the time now appears after about 100
+  seconds, at 5 to 10 hours, and settles at 5 to 6. Not run on the tablet yet.
+  The rest is the charger's: its voltage fell to 4.5 V, where the SM5705 takes
+  no more (AICL, bit 0 of the second status in the charger's debug message).

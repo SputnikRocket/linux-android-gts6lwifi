@@ -21,18 +21,29 @@ for encoding 3840x2160 at 60 frames per second (to be tested).
 HEVC Main 10 and VP9 profile 2 are decoded to P010, 10 bits per sample, or to
 NV12 if the client asks (to be tested; needs the AOSP tree's patches).
 The encoder makes HEVC as well, with 10 bits per sample from P010 and HDR10's
-metadata, writes the colours of the pictures into the stream, has a constant
-quality for still pictures, and hands out each picture sooner at a constant
-bitrate (to be tested; Android's part needs the AOSP tree's patches).
+metadata, writes the colours of the pictures into the stream, and has a constant
+quality for still pictures (to be tested; Android's part needs the AOSP tree's
+patches).
 A client that asks for the decoder's compressed format (UBWC) gets the pictures
 it predicts from, without a second copy (to be tested).
 A recording with the Camera app hung the encoder with its first frame, because
-of its variable bitrate: the same settings at a constant one encode. The driver
-now sets up the encoder as Qualcomm's does there too, with the bitrate savings
-that one always has on (to be tested; the firmware doesn't say what it hangs
-on). No video played or recorded after a hang until a restart of the tablet.
-The driver now restarts the firmware when it doesn't answer or
-keeps busy, as Qualcomm's does (to be tested).
+of its variable bitrate: the same settings at a constant one encode. Setting the
+encoder up more as Qualcomm's driver does (bitrate savings, low delay, the layer
+of the bitrate) didn't help, and hung it at a constant one too, in kernel build
+181. The encoder is back to what worked in build 167, and gives a constant
+bitrate to a client that asks for a variable one (to be tested). What the
+firmware hangs on isn't known. One thing left that differs from Qualcomm's
+driver is the second core (CVP), which it powers with the first and this one
+leaves off.
+MPEG-2 hangs the firmware after about two seconds. It is the only format that
+runs on one of the two pipes, as with Qualcomm's driver. The AOSP tree doesn't
+offer it.
+After a hang, the driver restarts the firmware when it doesn't answer or keeps
+busy, as Qualcomm's does. With a video playing that failed over and over, and
+the tablet could restart: the core stayed powered, and buffers were freed while
+it still used them. It is now switched off first, whatever is open, no buffer is
+freed before that, and the driver gives up after three tries until the next
+start of the tablet (to be tested).
 Android's V4L2 codecs look for Venus among /dev/video0 to 9, so the camera
 subsystem is a module loaded after Venus.
 
@@ -272,3 +283,18 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-29 `e35855cb0` **media: venus: venc: Set IRIS1's bitrate and LTR as Qualcomm's driver does**
   What was left that differs from stock in how the bitrate is set up.
+
+- 2026-12-30 `df78c6de7` **Revert "media: venus: venc: Set IRIS1's bitrate and LTR as Qualcomm's driver does"**
+  The encoder gave no frame at all in build 181. One of this and the next two is why.
+
+- 2026-12-30 `a3eef54f8` **Revert "media: venus: venc: Turn on bitrate savings on IRIS1"**
+  The variable bitrate still hung with it.
+
+- 2026-12-30 `27c2ecb40` **Revert "media: venus: venc: Keep the delay low at a constant bitrate"**
+  Its shorter delay is gone again. It was never seen to work.
+
+- 2026-12-30 `f6f994b9a` **media: venus: venc: Give IRIS1 a constant bitrate for a variable one**
+  With a constant bitrate, the Camera app records as other apps do.
+
+- 2026-12-30 `454641883` **media: venus: core: Stop a hung core for certain, and don't retry for good**
+  For a video that plays while the encoder or another video hangs the firmware.

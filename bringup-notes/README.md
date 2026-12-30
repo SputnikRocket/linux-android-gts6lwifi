@@ -11,11 +11,11 @@ each. Commits that only edit the documentation are left out.
 | [Touchscreen](touchscreen.md) | 32 |
 | [S Pen](s-pen.md) | 17 |
 | [GPU](gpu.md) | 12 |
-| [Video codecs](video-codecs.md) | 52 |
+| [Video codecs](video-codecs.md) | 57 |
 | [Cameras](cameras.md) | 38 |
 | [Audio](audio.md) | 34 |
 | [USB-C and DisplayPort](usb-c-and-displayport.md) | 82 |
-| [Battery and charging](battery-and-charging.md) | 65 |
+| [Battery and charging](battery-and-charging.md) | 66 |
 | [Wi-Fi](wifi.md) | 54 |
 | [Bluetooth](bluetooth.md) | 15 |
 | [Remote processors](remote-processors.md) | 7 |

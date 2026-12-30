@@ -16,7 +16,8 @@
  * Samsung's driver does, this one corrects the gauge's calibration for their
  * temperatures and for the current, and sets the resistance that the gauge
  * takes the battery to have, for the state of charge to reach 0 as the
- * voltage does. When the state of charge changed, it tells userspace.
+ * voltage does. When the state of charge changed, it tells userspace. It
+ * averages the current then, too, for how long a charge takes.
  *
  * The gauge doesn't measure the battery's temperature: a thermistor in the
  * battery does, through an ADC of the board's (an IIO channel), if there
@@ -165,6 +166,14 @@
 #define SM5705_FG_UPDATE_MS		30000
 
 /*
+ * The average current is the mean of the last updates' currents, once there
+ * are enough of them since a charger was plugged in or out. The current varies
+ * much from one to the next.
+ */
+#define SM5705_FG_AVG_MIN		3
+#define SM5705_FG_AVG_WINDOW		8
+
+/*
  * Samsung's running corrections (battery0,* of its device tree for the
  * Galaxy Tab S6). Temperatures are in degrees, voltages in uV and currents
  * in uA.
@@ -248,8 +257,9 @@ struct sm5705_fg {
 	bool model_failed;	/* the model couldn't be loaded */
 	unsigned int ocv;	/* the last open-circuit voltage, as the register */
 	int uv;			/* the last voltage */
-	int avg_ua;		/* the average current, as avg_known says */
-	bool avg_known;
+	int avg_ua;		/* the average current */
+	unsigned int avg_count;	/* of the currents in it, up to the window */
+	int supplied;		/* whether plugged in, that it is for */
 	unsigned int ocv_off;	/* checks that found the gauge's voltage off */
 	int percent;		/* the last state of charge, or an error */
 	bool full;	/* charged full, and still plugged in */
@@ -748,8 +758,9 @@ static int sm5705_fg_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		return sm5705_fg_get_current(fg, &val->intval);
 	case POWER_SUPPLY_PROP_CURRENT_AVG:
-		if (!READ_ONCE(fg->avg_known))
-			return sm5705_fg_get_current(fg, &val->intval);
+		if (READ_ONCE(fg->avg_count) < SM5705_FG_AVG_MIN ||
+		    READ_ONCE(fg->supplied) != power_supply_am_i_supplied(psy))
+			return -ENODATA;
 		val->intval = READ_ONCE(fg->avg_ua);
 		return 0;
 	case POWER_SUPPLY_PROP_CYCLE_COUNT:
@@ -797,6 +808,34 @@ static const struct power_supply_desc sm5705_fg_desc = {
 	/* Plugged in or out: the status changes */
 	.external_power_changed = power_supply_changed,
 };
+
+/*
+ * Takes a current into the average, which starts over as a charger is plugged
+ * in or out: the current before tells nothing of the one after. Returns whether
+ * the average has just become known.
+ */
+static bool sm5705_fg_average(struct sm5705_fg *fg, int ua)
+{
+	int supplied = power_supply_am_i_supplied(fg->psy);
+	unsigned int count = fg->avg_count;
+
+	if (supplied != fg->supplied) {
+		/* The current may not have settled yet: leave it out */
+		WRITE_ONCE(fg->avg_count, 0);
+		WRITE_ONCE(fg->supplied, supplied);
+		return false;
+	}
+
+	if (count < SM5705_FG_AVG_WINDOW)
+		count++;
+	WRITE_ONCE(fg->avg_ua, count == 1 ? ua :
+		   fg->avg_ua + (ua - fg->avg_ua) / (int)count);
+	if (count == fg->avg_count)
+		return false;
+
+	WRITE_ONCE(fg->avg_count, count);
+	return count == SM5705_FG_AVG_MIN;
+}
 
 static int sm5705_fg_get_offset(unsigned int val)
 {
@@ -982,6 +1021,7 @@ static void sm5705_fg_work(struct work_struct *work)
 	struct sm5705_fg *fg = container_of(to_delayed_work(work),
 					    struct sm5705_fg, work);
 	int percent, ua, ret;
+	bool changed = false;
 
 	fg->updated = ktime_get_boottime();
 
@@ -989,10 +1029,7 @@ static void sm5705_fg_work(struct work_struct *work)
 	if (!ret)
 		ret = sm5705_fg_get_current(fg, &ua);
 	if (!ret) {
-		/* Samsung's average */
-		WRITE_ONCE(fg->avg_ua, fg->avg_known ? (fg->avg_ua + ua) / 2 : ua);
-		WRITE_ONCE(fg->avg_known, true);
-
+		changed = sm5705_fg_average(fg, ua);
 		ret = sm5705_fg_get_capacity(fg, &percent);
 	}
 	if (!ret && fg->have_model) {
@@ -1007,8 +1044,10 @@ static void sm5705_fg_work(struct work_struct *work)
 		percent = ret;
 	if (percent != fg->percent) {
 		fg->percent = percent;
-		power_supply_changed(fg->psy);
+		changed = true;
 	}
+	if (changed)
+		power_supply_changed(fg->psy);
 
 	queue_delayed_work(system_freezable_power_efficient_wq, &fg->work,
 			   msecs_to_jiffies(SM5705_FG_UPDATE_MS));
@@ -1137,6 +1176,7 @@ static int sm5705_fg_probe(struct i2c_client *client)
 
 	fg->dev = dev;
 	fg->percent = -ENODATA;
+	fg->supplied = -EINPROGRESS;	/* not looked at yet */
 	i2c_set_clientdata(client, fg);
 	INIT_DEFERRABLE_WORK(&fg->work, sm5705_fg_work);
 	ret = devm_mutex_init(dev, &fg->lock);

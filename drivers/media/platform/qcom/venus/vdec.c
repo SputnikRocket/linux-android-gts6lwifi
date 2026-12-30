@@ -1013,15 +1013,9 @@ static int vdec_queue_setup(struct vb2_queue *q,
 		return 0;
 	}
 
-	if (test_bit(0, &core->sys_error)) {
-		if (inst->nonblock)
-			return -EAGAIN;
-
-		ret = wait_event_interruptible(core->sys_err_done,
-					       !test_bit(0, &core->sys_error));
-		if (ret)
-			return ret;
-	}
+	ret = venus_wait_recovered(core, inst->nonblock);
+	if (ret)
+		return ret;
 
 	ret = vdec_pm_get(inst);
 	if (ret)
@@ -1403,6 +1397,8 @@ static void vdec_stop_streaming(struct vb2_queue *q)
 		ret = vdec_stop_output(inst);
 	}
 
+	/* The client may take the buffers back from here on */
+	venus_wait_stopped(inst->core);
 	venus_helper_buffers_done(inst, q->type, VB2_BUF_STATE_ERROR);
 
 	inst->session_error = 0;
@@ -1433,6 +1429,7 @@ static void vdec_session_release(struct venus_inst *inst)
 	abort = (ret && ret != -EINVAL) ? 1 : 0;
 	ret = hfi_session_unload_res(inst);
 	abort = (ret && ret != -EINVAL) ? 1 : 0;
+	venus_wait_stopped(core);
 	ret = venus_helper_unregister_bufs(inst);
 	abort = (ret && ret != -EINVAL) ? 1 : 0;
 	ret = venus_helper_intbufs_free(inst);

@@ -328,22 +328,28 @@ end:
  *
  * Prepare DP PHY for the AUX transactions to succeed.
  *
- * Returns: true if this call has initliazed the PHY and false if the PHY has
- * already been setup beforehand.
+ * Returns: 1 if this call has initialized the PHY, 0 if the PHY has already
+ * been setup beforehand, or a negative error code.
  */
-static bool msm_dp_display_host_phy_init(struct msm_dp_display_private *dp)
+static int msm_dp_display_host_phy_init(struct msm_dp_display_private *dp)
 {
+	int ret;
+
 	drm_dbg_dp(dp->drm_dev, "type=%d core_init=%d phy_init=%d\n",
 		dp->msm_dp_display.connector_type, dp->core_initialized,
 		dp->phy_initialized);
 
-	if (!dp->phy_initialized) {
-		msm_dp_ctrl_phy_init(dp->ctrl);
-		dp->phy_initialized = true;
-		return true;
-	}
+	if (dp->phy_initialized)
+		return 0;
 
-	return false;
+	ret = msm_dp_ctrl_phy_init(dp->ctrl);
+	if (ret) {
+		DRM_ERROR("failed to initialize the PHY: %d\n", ret);
+		return ret;
+	}
+	dp->phy_initialized = true;
+
+	return 1;
 }
 
 static void msm_dp_display_host_phy_exit(struct msm_dp_display_private *dp)
@@ -461,9 +467,9 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 
 	msm_dp_aux_enable_xfers(dp->aux, true);
 
-	msm_dp_display_host_phy_init(dp);
-
-	ret = msm_dp_display_process_hpd_high(dp);
+	ret = msm_dp_display_host_phy_init(dp);
+	if (ret >= 0)
+		ret = msm_dp_display_process_hpd_high(dp);
 
 	drm_dbg_dp(dp->drm_dev, "After, type=%d sink_count=%d\n",
 			dp->msm_dp_display.connector_type,
@@ -688,7 +694,9 @@ static int msm_dp_display_prepare_link(struct msm_dp_display_private *dp)
 
 		dp->link_in_use = true;
 		if (!msm_dp_display->power_on) {
-			msm_dp_display_host_phy_init(dp);
+			rc = msm_dp_display_host_phy_init(dp);
+			if (rc < 0)
+				return rc;
 			force_link_train = true;
 		}
 	}
@@ -949,7 +957,7 @@ enum drm_connector_status msm_dp_bridge_detect(struct drm_bridge *bridge,
 	struct msm_dp_display_private *priv;
 	u8 dpcd[DP_RECEIVER_CAP_SIZE];
 	struct drm_dp_desc desc;
-	bool phy_deinit;
+	int phy_deinit;
 	int ret;
 
 	dp = to_dp_bridge(bridge)->msm_dp_display;
@@ -963,16 +971,19 @@ enum drm_connector_status msm_dp_bridge_detect(struct drm_bridge *bridge,
 		return status;
 	}
 
-	phy_deinit = msm_dp_display_host_phy_init(priv);
-
-	msm_dp_aux_enable_xfers(priv->aux, true);
-
+	/* The controller alone tells this: leave the PHY off for it */
 	ret = msm_dp_aux_is_link_connected(priv->aux);
 	DRM_DEBUG_DP("aux link status: %x\n", ret);
 	if (!priv->plugged && !ret) {
 		DRM_DEBUG_DP("aux not connected\n");
-		goto err_phy;
+		goto out;
 	}
+
+	phy_deinit = msm_dp_display_host_phy_init(priv);
+	if (phy_deinit < 0)
+		goto out;
+
+	msm_dp_aux_enable_xfers(priv->aux, true);
 
 	ret = drm_dp_read_dpcd_caps(priv->aux, dpcd);
 	if (ret) {

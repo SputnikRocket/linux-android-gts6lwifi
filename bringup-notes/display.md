@@ -26,9 +26,15 @@ colour pipelines (`COLOR_PIPELINE`). The planes for video have a matrix, a
 table of 256 entries and a 17x17x17 cube, enough to tone-map HDR; the others
 have a table, a matrix and a table. The AOSP tree's composer uses them. The
 hardware isn't documented: how the tables are read is from Qualcomm's driver.
-Pictures of 10 bits are dithered to the panel's 8. All this has only been
-compiled, and is to be tested: a wrong matrix order shows as red and blue
-swapped, a table that isn't taken over as a wrong or flickering picture.
+Pictures of 10 bits are dithered to the panel's 8. The colours are right on the
+tablet (build 181).
+
+Open: the circles that show touches (Developer options) had a white square
+around them on build 181 when a plane showed them, not when the GPU drew them.
+Reading the code found no wrong setting, so the AOSP tree has the GPU draw them
+for now. To look into it, with `vendor.hwc.drm.compose_cursor_with_gpu` at 0 and
+a finger on the screen, read `state` and `kms` (the registers, with those of the
+colour blocks) in `/sys/kernel/debug/dri/1`.
 
 Left out: reading the screen back while it is shown (concurrent writeback),
 as Android's screenshots and recordings are drawn by the GPU whatever the
@@ -708,3 +714,6 @@ Every commit in this tree that adds or fixes it, oldest first, and what it adds 
 
 - 2026-12-28 `a4ea305e1` **drm/panel: samsung-amsa05rb06: Wait less before switching back on**
   0.75 s off, the shortest that was found to work, instead of 1 s.
+
+- 2026-12-30 `5bf60d98b` **drm/msm/dpu: Add the color blocks to the snapshot**
+  To find out why touch circles have a white square around them.
